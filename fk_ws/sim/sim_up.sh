@@ -53,6 +53,9 @@ TH_REPO="${TH_REPO:-$FK_REPO/../th-system}"
 SS_REPO="${SS_REPO:-$FK_REPO/../ss-system}"
 HVE_REPO="${HVE_REPO:-$FK_REPO/../hve-system}"
 export TH_REPO SS_REPO HVE_REPO  # 生成器も読む（ss の locator・th の nav2。WP-SIM-06）
+# 生成器が th の nav2 の設定を読む場所。既定は記述のあるリポジトリの中を探すので、
+# 記述が本リポジトリの外にあると見つからない（呼ぶ側が既に設定していれば優先）。
+export FK_SIM_NAV2_PARAMS="${FK_SIM_NAV2_PARAMS:-$SIM_DIR/th_src/src/th_bringup/config/nav2_params_sim.yaml}"  # 生成器も読む（WP-SIM-06・WP-SIM-12）
 
 if [ ! -f "$SCENE_YAML" ]; then
   echo "ERROR: シーンがありません: $SCENE_YAML" >&2

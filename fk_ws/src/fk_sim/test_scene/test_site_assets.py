@@ -477,6 +477,32 @@ def test_glb_hierarchy_transform_is_applied(tmp_path):
     glbcheck.check_glb(scene_data, glb_path)  # 通ること
 
 
+def test_walls_floor_edge_inclusive_vs_inset():
+    """walls があるときは床の縁で判定する。無いときは wall_t/2 の内側。"""
+    def data(with_walls):
+        room = {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0}
+        if with_walls:
+            room["walls"] = [{"from": [0.0, 0.0], "to": [10.0, 0.0]}]
+        return {"visibility": "public", "name": "t", "room": room,
+                "panels": [{"id": "P001", "center": [5.0, 7.5], "front_yaw": -1.5707963267948966,
+                            "width": 1.0, "depth": 1.0, "height": 2.35}],
+                "obstacles": [], "lights": []}
+    # 盤の角が床の縁（y = size_y）に接する。walls があるときは通る。
+    model.validate_scene(data(True))
+    # walls が無いときは wall_t/2 の内側で判定するので止まる。
+    with pytest.raises(model.SceneError, match="壁の外"):
+        model.validate_scene(data(False))
+    # walls があっても床の外へ 1 mm 出る盤・障害物は止まる。
+    outside = data(True)
+    outside["panels"][0]["center"] = [5.0, 7.501]
+    with pytest.raises(model.SceneError, match="壁の外"):
+        model.validate_scene(outside)
+    outside_ob = data(True)
+    outside_ob["obstacles"] = [{"center": [5.0, 7.751], "size": [0.5, 0.5, 0.4], "yaw": 0.0}]
+    with pytest.raises(model.SceneError, match="壁の外"):
+        model.validate_scene(outside_ob)
+
+
 def test_assets_validation_errors(tmp_path):
     # ファイルが無い
     data = {"visibility": "public", "name": "t",
@@ -501,6 +527,46 @@ def test_assets_stored_as_absolute_path(tmp_path):
     scene_path, glb_path = glb_scene(tmp_path)
     scene_data = model.load_scene(scene_path)
     assert scene_data["assets"] == [{"glb": os.path.realpath(glb_path)}]
+
+
+def test_sim_up_passes_nav2_params_env(tmp_path, monkeypatch):
+    """sim_up.sh が FK_SIM_NAV2_PARAMS を渡すこと（WP-SIM-12）。
+
+    既定は記述のあるリポジトリの中を探すので、記述が外にあると見つからない。"""
+    with open(os.path.join(SIM_DIR, "sim_up.sh"), encoding="utf-8") as f:
+        text = f.read()
+    assert "FK_SIM_NAV2_PARAMS" in text
+    assert "nav2_params_sim.yaml" in text
+    assert "${FK_SIM_NAV2_PARAMS:-" in text  # 呼ぶ側の設定を優先する
+
+    # 実際に sim_up.sh と同じ env の渡し方で、外の site の記述を生成できること。
+    ss_repo, nav2 = fake_configs(tmp_path)
+    panel = {"id": "P001", "center": [5.0, 5.0], "front_yaw": -1.5707963267948966,
+             "width": 1.0, "depth": 1.0, "height": 2.35,
+             "lugs": [[4.57, 4.57, 2.4], [5.43, 4.57, 2.4],
+                      [4.57, 5.43, 2.4], [5.43, 5.43, 2.4]]}
+    write_glb(os.path.join(str(tmp_path), "asset.glb"), [{"mesh": 0}],
+              [_box_mesh(panel)])
+    data = {"visibility": "site", "name": "outside_room",
+            "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0,
+                     "walls": [{"from": [0.0, 0.0], "to": [10.0, 0.0]}]},
+            "panels": [panel], "assets": [{"glb": "asset.glb"}], "lights": []}
+    scene_path = os.path.join(str(tmp_path), "t.yaml")
+    with open(scene_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f)
+    out = os.path.join(str(tmp_path), "o")
+    # nav2 の場所を渡さないと、外の記述では既定が見つからない。
+    monkeypatch.delenv("FK_SIM_NAV2_PARAMS", raising=False)
+    monkeypatch.delenv("SS_REPO", raising=False)
+    with pytest.raises(start_pose.StartPoseError):
+        scene.build_scene(scene_path, out_dir=out)
+    # sim_up.sh の渡し方（env）で生成できる。
+    monkeypatch.setenv("SS_REPO", ss_repo)
+    monkeypatch.setenv("FK_SIM_NAV2_PARAMS", nav2)
+    monkeypatch.delenv("BLENDER", raising=False)
+    got_out, _ = scene.build_scene(scene_path, out_dir=out)
+    assert os.path.isfile(os.path.join(got_out, "scene.glb"))
+    assert os.path.isfile(os.path.join(got_out, "scene.json"))
 
 
 # --- 5. sim_up.sh の出力先の決め方 ---

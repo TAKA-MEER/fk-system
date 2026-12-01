@@ -398,8 +398,9 @@ def obstacle_corners_xy(ob):
 
 
 def _inside_room(pt, room, what):
-    # 壁は部屋の境界を中心に厚さ wall_t で置くので、内側の面は wall_t/2 入った所。
-    inset = room.get("wall_t", 0.0) / 2
+    # 壁の線分（room.walls）があるときは床の範囲で判定する。無いときは壁が
+    # 部屋の境界を中心に厚さ wall_t で置かれるので、内側の面は wall_t/2 入った所。
+    inset = 0.0 if room.get("walls") else room.get("wall_t", 0.0) / 2
     x, y = pt
     if (x < inset - EPS or x > room["size_x"] - inset + EPS
             or y < inset - EPS or y > room["size_y"] - inset + EPS):
