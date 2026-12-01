@@ -60,8 +60,7 @@ if [ ! -f "$SCENE_YAML" ]; then
 fi
 
 # 名前・出力先・assets の .glb を決める（resolve_scene.py。決め方はそこの docstring）。
-# （Windows の Python は区切りを \ で出すので、bash 側は / に揃える）
-RESOLVE_OUT="$("$PYTHON_BIN" "$SIM_DIR/resolve_scene.py" "$SCENE_YAML" "$FK_REPO" | sed 's#\\#/#g')"
+RESOLVE_OUT="$("$PYTHON_BIN" "$SIM_DIR/resolve_scene.py" "$SCENE_YAML" "$FK_REPO")"
 SCENE_NAME="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^name=//p')"
 OUT_DIR="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^out_dir=//p')"
 ASSET_GLB="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^asset=//p')"
