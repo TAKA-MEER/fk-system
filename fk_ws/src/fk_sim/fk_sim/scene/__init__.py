@@ -2,20 +2,24 @@
 
 使い方: python -m fk_sim.scene build <記述.yaml> [--out <出力先>]
 既定の出力先は <リポジトリ直下>/sim_out/scenes/<name>/。
-環境変数 BLENDER があれば Blender を呼んで scene.glb も作り、Blender の
-外接箱と scene.json が合うかまで確かめる。BLENDER が無いときは scene.glb を
-作らなかったと明示して終える（黙って成功にはしない）。
+記述に `assets` の `.glb` があれば、Blender で組まずにその `.glb` を写す
+（写す前に glbcheck で記述と照合し、食い違えば何も書かずに止める。
+`BLENDER` が無くてもこの道は作れる）。無ければ、環境変数 BLENDER が
+あれば Blender を呼んで scene.glb も作り、Blender の外接箱と scene.json が
+合うかまで確かめる。BLENDER が無いときは scene.glb を作らなかったと
+明示して終える（黙って成功にはしない）。
 """
 
 import argparse
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import sys
 import time
 
-from . import answers, guard, model, start_pose, world
+from . import answers, glbcheck, guard, model, start_pose, world
 
 WORLD_NAME = "world.world"
 ANSWER_NAME = "scene.json"
@@ -102,6 +106,10 @@ def build_scene(scene_path, out_dir=None, blender_exe=None, ss_repo=None, nav2_p
         scene,
         ss_repo or _default_ss_repo(scene_path),
         nav2_params or _default_nav2_params(scene_path))
+    asset_glb = scene["assets"][0]["glb"] if scene.get("assets") else None
+    if asset_glb:
+        # 写す前に照合する（食い違えば world.world・scene.json も書かずに止める）。
+        glbcheck.check_glb(scene, asset_glb)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, WORLD_NAME), "w", encoding="utf-8", newline="\n") as f:
         f.write(world.build_world(scene))
@@ -115,6 +123,11 @@ def build_scene(scene_path, out_dir=None, blender_exe=None, ss_repo=None, nav2_p
     print(f"[scene] visible_panels: {robot['visible_panels']}")
     print(f"[scene] hidden_panels: {robot['hidden_panels']}")
     print(f"[scene] {WORLD_NAME}・{ANSWER_NAME} を書きました")
+    if asset_glb:
+        shutil.copyfile(asset_glb, os.path.join(out, GLB_NAME))
+        print(f"[scene] {GLB_NAME} は assets の {asset_glb} を写しました（照合済み）")
+        print(f"[scene] 合計 {time.monotonic() - t_start:.1f} 秒")
+        return out, None
     exe = blender_exe if blender_exe is not None else os.environ.get("BLENDER")
     if not exe:
         print("[scene] 環境変数 BLENDER が無いので scene.glb は作りませんでした")

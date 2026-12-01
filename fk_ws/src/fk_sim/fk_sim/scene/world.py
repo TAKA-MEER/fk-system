@@ -5,6 +5,8 @@
 gazebo_ros_state のプラグインを入れる（FK-E1 のワールドには無かった）。
 """
 
+import math
+
 from . import model
 
 
@@ -36,22 +38,55 @@ def _box_link(name, size, pose, color, collision=True):
     </model>"""
 
 
+def wall_boxes(scene):
+    """壁の箱の一覧（中心 (x, y)・向き yaw・長さ・厚さ・高さ）。
+
+    `room.walls`（壁の線分）があれば各線分を箱にする。無ければ部屋の四方の壁
+    （部屋の境界を中心に厚さ `wall_t` で置く）。
+    """
+    room = scene["room"]
+    lx, ly = room["size_x"], room["size_y"]
+    wall_h, wall_t = room["wall_h"], room["wall_t"]
+    walls = room.get("walls") or []
+    if walls:
+        boxes = []
+        for w in walls:
+            fx, fy = w["from"]
+            tx, ty = w["to"]
+            length = math.hypot(tx - fx, ty - fy)
+            yaw = math.atan2(ty - fy, tx - fx)
+            boxes.append((((fx + tx) / 2, (fy + ty) / 2), yaw, length,
+                          w["thickness"], w["height"]))
+        return boxes
+    return [((lx / 2, 0.0), 0.0, lx, wall_t, wall_h),
+            ((lx / 2, ly), 0.0, lx, wall_t, wall_h),
+            ((0.0, ly / 2), math.pi / 2, ly, wall_t, wall_h),
+            ((lx, ly / 2), math.pi / 2, ly, wall_t, wall_h)]
+
+
 def build_world(scene):
     """検査済みの scene から world.world の文字列を作る。"""
     room = scene["room"]
     lx, ly = room["size_x"], room["size_y"]
-    wall_h, wall_t = room["wall_h"], room["wall_t"]
     ceiling = room["ceiling_h"]
     parts = [_box_link("floor", [lx, ly, 0.1], [lx / 2, ly / 2, -0.05, 0, 0, 0],
                        room["floor_color"])]
-    parts.append(_box_link("wall_south", [lx, wall_t, wall_h], [lx / 2, 0.0, wall_h / 2, 0, 0, 0],
-                           room["wall_color"]))
-    parts.append(_box_link("wall_north", [lx, wall_t, wall_h], [lx / 2, ly, wall_h / 2, 0, 0, 0],
-                           room["wall_color"]))
-    parts.append(_box_link("wall_west", [wall_t, ly, wall_h], [0.0, ly / 2, wall_h / 2, 0, 0, 0],
-                           room["wall_color"]))
-    parts.append(_box_link("wall_east", [wall_t, ly, wall_h], [lx, ly / 2, wall_h / 2, 0, 0, 0],
-                           room["wall_color"]))
+    if room.get("walls"):
+        # 壁の線分があるときは四方の壁を作らない（線分の箱だけ）。
+        for i, (center, yaw, length, thickness, height) in enumerate(wall_boxes(scene)):
+            parts.append(_box_link(f"wall_{i}", [length, thickness, height],
+                                   [center[0], center[1], height / 2, 0, 0, yaw],
+                                   room["wall_color"]))
+    else:
+        wall_h, wall_t = room["wall_h"], room["wall_t"]
+        parts.append(_box_link("wall_south", [lx, wall_t, wall_h], [lx / 2, 0.0, wall_h / 2, 0, 0, 0],
+                               room["wall_color"]))
+        parts.append(_box_link("wall_north", [lx, wall_t, wall_h], [lx / 2, ly, wall_h / 2, 0, 0, 0],
+                               room["wall_color"]))
+        parts.append(_box_link("wall_west", [wall_t, ly, wall_h], [0.0, ly / 2, wall_h / 2, 0, 0, 0],
+                               room["wall_color"]))
+        parts.append(_box_link("wall_east", [wall_t, ly, wall_h], [lx, ly / 2, wall_h / 2, 0, 0, 0],
+                               room["wall_color"]))
     parts.append(_box_link("ceiling", [lx, ly, 0.1], [lx / 2, ly / 2, ceiling + 0.05, 0, 0, 0],
                            room["wall_color"], collision=False))
     for panel in scene["panels"]:

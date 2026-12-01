@@ -19,7 +19,7 @@ import os
 
 import yaml
 
-from . import model
+from . import model, world as world_mod
 
 EPS = 1e-9
 DISTANCE_MARGIN_M = 0.3   # 探す距離から引く余裕（既定 0.3 m）
@@ -124,10 +124,21 @@ def _point_rect_distance(x, y, center_xy, yaw, half_x, half_y):
 def _fits(x, y, radius, scene):
     """機体の円（半径 radius）が壁・盤・障害物に当たらないか。"""
     room = scene["room"]
-    inset = room.get("wall_t", 0.0) / 2  # 壁の内側の面は wall_t/2 入った所
-    if (x < inset + radius - EPS or x > room["size_x"] - inset - radius + EPS
-            or y < inset + radius - EPS or y > room["size_y"] - inset - radius + EPS):
-        return False
+    if room.get("walls"):
+        # 壁の線分があるときは床（[0, size_x] × [0, size_y]）の中で、
+        # 機体の円が各壁の箱に当たらない所だけが置ける。
+        if (x < radius - EPS or x > room["size_x"] - radius + EPS
+                or y < radius - EPS or y > room["size_y"] - radius + EPS):
+            return False
+        for center, yaw, length, thickness, _h in world_mod.wall_boxes(scene):
+            d = _point_rect_distance(x, y, center, yaw, length / 2, thickness / 2)
+            if d < radius - EPS:
+                return False
+    else:
+        inset = room.get("wall_t", 0.0) / 2  # 壁の内側の面は wall_t/2 入った所
+        if (x < inset + radius - EPS or x > room["size_x"] - inset - radius + EPS
+                or y < inset + radius - EPS or y > room["size_y"] - inset - radius + EPS):
+            return False
     for panel in scene["panels"]:
         d = _point_rect_distance(x, y, panel["center"], model.panel_yaw(panel),
                                  panel["width"] / 2, panel["depth"] / 2)
@@ -142,8 +153,12 @@ def _fits(x, y, radius, scene):
 
 
 def _blockers(scene):
-    """線分を遮りうる箱の一覧（障害物とすべての盤）。"""
+    """線分を遮りうる箱の一覧（壁・障害物とすべての盤）。"""
     boxes = []
+    if scene["room"].get("walls"):
+        # 壁の線分があるときだけ、壁の箱を遮りにする（無いときは今どおり）。
+        for center, yaw, length, thickness, height in world_mod.wall_boxes(scene):
+            boxes.append((center, yaw, length / 2, thickness / 2, 0.0, height))
     for ob in scene["obstacles"]:
         boxes.append((ob["center"], ob["yaw"], ob["size"][0] / 2, ob["size"][1] / 2,
                       0.0, ob["size"][2]))
