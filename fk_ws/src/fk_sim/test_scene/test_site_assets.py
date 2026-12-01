@@ -410,6 +410,8 @@ def _resolve(scene_yaml, fk_repo, env_extra=None):
 
 
 def test_resolve_out_dir_rules(tmp_path):
+    if not os.path.isfile(os.path.join(SIM_DIR, "resolve_scene.py")):
+        pytest.skip("fk_ws/sim がコンテナに無い（ホストで回す試験）")
     fk_repo = os.path.join(str(tmp_path), "repo")
     os.makedirs(fk_repo)
     sub = os.path.join(str(tmp_path), "site")
