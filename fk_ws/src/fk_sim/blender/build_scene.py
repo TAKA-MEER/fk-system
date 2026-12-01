@@ -77,7 +77,9 @@ def load_description(scene_path, out_dir):
             "name": ans["name"], "room": ans["room"],
             "panels": [{"id": p["id"], "center": p["center"], "front_yaw": p["front_yaw"],
                         "width": p["width"], "depth": p["depth"], "height": p["height"],
-                        "label": p.get("label", ""), "lugs": "four" if p.get("lugs") else "none"}
+                        "label": p.get("label", ""),
+                        "lugs": ([lug["ring_center"] for lug in p["lugs"].values()]
+                                 if p.get("lugs") else "none")}
                        for p in ans["panels"]],
             "obstacles": ans["obstacles"], "robot": ans["robot"],
         }
@@ -225,6 +227,18 @@ def build(desc, lug_rgb=LUG_RGB, lug_rough=0.4, lug_metallic=0.0):
                 # 盤の広がる側を決める）。出典: 試作 gen_scene.py 675 行目（9265d2d）。
                 ring_yaw = math.atan2(cy - y, cx - x)
                 add_eyebolt(f"lug_{pid}_{corner}", [x, y, h], ring_yaw, lug_mat)
+        elif isinstance(panel.get("lugs"), (list, tuple)):
+            # 金具の点の列（ワールド [x, y, z]。z はリングの中心の高さ）。
+            for p3 in panel["lugs"]:
+                px, py, pz = float(p3[0]), float(p3[1]), float(p3[2])
+                th = panel_yaw(panel)
+                dx, dy = px - cx, py - cy
+                lx, ly = math.cos(th) * dx + math.sin(th) * dy, -math.sin(th) * dx + math.cos(th) * dy
+                corner = ("FL" if lx < 0 and ly < 0 else "FR" if lx > 0 and ly < 0
+                          else "BL" if lx < 0 else "BR")
+                ring_yaw = math.atan2(cy - py, cx - px)
+                # 座は天面（高さ h）に置く（scene.json の base は [座の x・y, h]）。
+                add_eyebolt(f"lug_{pid}_{corner}", [px, py, h], ring_yaw, lug_mat)
 
     for i, ob in enumerate(desc["obstacles"]):
         cx, cy = ob["center"]
