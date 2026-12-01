@@ -6,8 +6,10 @@ GLB（glTF 2.0 のバイナリ形）のヘッダ・JSON・BIN を読み、ノー
 （Blender で `export_yup=False` で書き出したもの。`blender/build_scene.py` と同じ）。
 
 照合（`check_glb`）。盤ごとに:
-  - 天面の矩形（内側へ 0.05 m 入れた範囲）の上で、高さ `height ± 0.01` の
-    所に頂点があること
+  - 天面の矩形の中の点（中心と、中心から幅・奥行きの ±1/4 ずらした 4 点の
+    計 5 点）について、3 頂点すべて高さ `height ± 0.01` にあり、xy でその点を
+    覆う三角形が 1 つ以上あること（天面そのものを確かめる。金具の座など
+    天面以外の頂点だけでは通さない）
   - 吊り金具ごとに、`ring_center` から 0.05 m 以内に頂点があること
 
 どちらかが合わなければ、盤の id と内容で分かる言葉を付けて `SceneError`。
@@ -20,10 +22,9 @@ import struct
 
 from . import model
 
-TOP_INSET_M = 0.05    # 天面の矩形の内側へ入れる量
 TOP_TOL_M = 0.01      # 天面の高さの許し
 LUG_TOL_M = 0.05      # 金具の点（ring_center）からの距離の許し
-_GRID_CELL_M = 0.5    # 頂点を盤へ振り分ける格子の幅（速さ用）
+_GRID_CELL_M = 0.5    # 頂点・三角形を盤へ振り分ける格子の幅（速さ用）
 
 # 行優先の 4x4 行列（内部表現）。glTF の `matrix` は列優先なので読み替えで変換する。
 _IDENTITY = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0),
@@ -120,35 +121,64 @@ def _read_glb(glb_path):
     return gltf, bin_bytes
 
 
-def _positions_accessor(gltf, bin_bytes, accessor_index, where):
-    """POSITION の accessor から float の並び（x, y, z の繰り返し）を返す。"""
+def _accessor(gltf, accessor_index, where):
     accessors = gltf.get("accessors") or []
-    views = gltf.get("bufferViews") or []
     if not (0 <= accessor_index < len(accessors)):
         raise model.SceneError(f"{where} の accessor {accessor_index} がありません")
-    accessor = accessors[accessor_index]
+    return accessors[accessor_index]
+
+
+def _accessor_offset(gltf, accessor, bin_bytes, where, elem_bytes):
+    """accessor の (BIN の開始位置, 元素数) を返す。範囲外は止める。"""
+    views = gltf.get("bufferViews") or []
+    view_index = accessor.get("bufferView")
+    if view_index is None or not (0 <= view_index < len(views)):
+        raise model.SceneError(f"{where} には bufferView がありません（対象外）")
+    view = views[view_index]
+    count = accessor.get("count")
+    if not isinstance(count, int) or count < 0:
+        raise model.SceneError(f"{where} の count が数ではありません")
+    offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    byte_length = count * elem_bytes
+    if offset + byte_length > len(bin_bytes):
+        raise model.SceneError(f"{where} が BIN の範囲を超えています")
+    return offset, count
+
+
+def _positions_accessor(gltf, bin_bytes, accessor_index, where):
+    """POSITION の accessor から float の並び（x, y, z の繰り返し）を返す。"""
+    accessor = _accessor(gltf, accessor_index, where)
     if accessor.get("componentType") != 5126 or accessor.get("type") != "VEC3":
         raise model.SceneError(
             f"{where} の POSITION は float32 の VEC3 でなければいけません"
             f"（componentType={accessor.get('componentType')}, type={accessor.get('type')}）")
-    view_index = accessor.get("bufferView")
-    if view_index is None or not (0 <= view_index < len(views)):
-        raise model.SceneError(f"{where} の POSITION には bufferView がありません（対象外）")
-    view = views[view_index]
-    count = accessor.get("count")
-    if not isinstance(count, int) or count < 0:
-        raise model.SceneError(f"{where} の POSITION の count が数ではありません")
-    offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-    byte_length = count * 12
-    if view.get("byteLength", 0) < offset - view.get("byteOffset", 0) + byte_length:
-        raise model.SceneError(f"{where} の POSITION がバッファの範囲を超えています")
-    if offset + byte_length > len(bin_bytes):
-        raise model.SceneError(f"{where} の POSITION が BIN の範囲を超えています")
+    offset, count = _accessor_offset(gltf, accessor, bin_bytes, where, 12)
     return struct.unpack_from(f"<{count * 3}f", bin_bytes, offset)
 
 
-def _world_vertices(gltf, bin_bytes, glb_path):
-    """ノードの階層を掛けて、メッシュの POSITION をワールド座標の並びにする。"""
+def _indices_accessor(gltf, bin_bytes, accessor_index, where):
+    """indices の accessor から整数の並びを返す（uint8/16/32 対応）。"""
+    accessor = _accessor(gltf, accessor_index, where)
+    if accessor.get("type") != "SCALAR":
+        raise model.SceneError(
+            f"{where} の indices は SCALAR でなければいけません（type={accessor.get('type')}）")
+    formats = {5121: ("B", 1), 5123: ("H", 2), 5125: ("I", 4)}
+    if accessor.get("componentType") not in formats:
+        raise model.SceneError(
+            f"{where} の indices は uint8/16/32 でなければいけません"
+            f"（componentType={accessor.get('componentType')}）")
+    fmt, elem = formats[accessor["componentType"]]
+    offset, count = _accessor_offset(gltf, accessor, bin_bytes, where, elem)
+    return struct.unpack_from(f"<{count}{fmt}", bin_bytes, offset)
+
+
+def _world_geometry(gltf, bin_bytes, glb_path):
+    """ノードの階層を掛けて、(頂点の並び, 三角形の並び) をワールド座標で返す。
+
+    三角形は頂点座標の 3 つ組。読み方はプリミティブごとに: `indices` があれば
+    その順で 3 つずつ、無ければ頂点の並び順で 3 つずつ。`mode` が TRIANGLES
+    （4 または省略）以外は止める。
+    """
     scenes = gltf.get("scenes") or []
     nodes = gltf.get("nodes") or []
     meshes = gltf.get("meshes") or []
@@ -156,6 +186,7 @@ def _world_vertices(gltf, bin_bytes, glb_path):
         raise model.SceneError(f".glb '{glb_path}' にはシーン（ルートのノード）がありません")
     roots = scenes[0].get("nodes") or []
     vertices = []
+    triangles = []
     stack = [(i, _IDENTITY) for i in roots]
     while stack:
         index, parent = stack.pop()
@@ -168,38 +199,77 @@ def _world_vertices(gltf, bin_bytes, glb_path):
             if not (0 <= mesh_index < len(meshes)):
                 raise model.SceneError(f".glb '{glb_path}' の node {index} の mesh {mesh_index} がありません")
             for prim in meshes[mesh_index].get("primitives") or []:
+                where = f".glb '{glb_path}' の node {index}"
+                mode = prim.get("mode", 4)
+                if mode != 4:
+                    raise model.SceneError(
+                        f"{where} の mode は TRIANGLES（4）でなければいけません（mode={mode}）")
                 attrs = prim.get("attributes") or {}
                 if "POSITION" not in attrs:
-                    raise model.SceneError(
-                        f".glb '{glb_path}' の node {index} のプリミティブに POSITION がありません")
-                xyz = _positions_accessor(gltf, bin_bytes, attrs["POSITION"],
-                                          f".glb '{glb_path}' の node {index}")
+                    raise model.SceneError(f"{where} のプリミティブに POSITION がありません")
+                xyz = _positions_accessor(gltf, bin_bytes, attrs["POSITION"], where)
                 (a, b, c, tx), (d, e, f_, ty), (g, h, i_, tz) = world[0], world[1], world[2]
+                base = len(vertices)
                 for k in range(0, len(xyz), 3):
                     x, y, z = xyz[k], xyz[k + 1], xyz[k + 2]
                     vertices.append((a * x + b * y + c * z + tx,
                                      d * x + e * y + f_ * z + ty,
                                      g * x + h * y + i_ * z + tz))
+                nverts = len(vertices) - base
+                if "indices" in prim:
+                    order = _indices_accessor(gltf, bin_bytes, prim["indices"], where)
+                    if len(order) % 3 != 0:
+                        raise model.SceneError(
+                            f"{where} の indices の数は 3 の倍数でなければいけません（{len(order)}）")
+                    for k in range(0, len(order), 3):
+                        tri = []
+                        for vi in order[k:k + 3]:
+                            if not (0 <= vi < nverts):
+                                raise model.SceneError(
+                                    f"{where} の indices に頂点の範囲外（{vi}）があります")
+                            tri.append(vertices[base + vi])
+                        triangles.append(tuple(tri))
+                else:
+                    if nverts % 3 != 0:
+                        raise model.SceneError(
+                            f"{where} の頂点の数は 3 の倍数でなければいけません（{nverts}）")
+                    for k in range(0, nverts, 3):
+                        triangles.append((vertices[base + k], vertices[base + k + 1],
+                                          vertices[base + k + 2]))
         for child in node.get("children") or []:
             stack.append((child, world))
-    return vertices
+    return vertices, triangles
+
+
+def _covers_xy(tri, x, y):
+    """点 (x, y) が三角形（xy）の内側にあるか（辺の上も含む）。"""
+    (x0, y0, _), (x1, y1, _), (x2, y2, _) = tri
+    den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    if abs(den) < 1e-12:
+        return False  # 退化した三角形は xy の面積が無い
+    a = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / den
+    b = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / den
+    c = 1.0 - a - b
+    return a >= -1e-9 and b >= -1e-9 and c >= -1e-9
 
 
 def check_glb(scene, glb_path):
     """assets の `.glb` と記述が合うか確かめる。食い違えば SceneError。
 
     `scene` は検査済みの dict（`model.load_scene` の戻り値）。盤ごとに:
-      - 天面の内側（0.05 m 入れた範囲）で高さ `height ± 0.01` の頂点があること
+      - 天面の点（中心と中心から幅・奥行きの ±1/4 の計 5 点）を、それぞれ
+        3 頂点すべて高さ `height ± 0.01` にあり xy で覆う三角形が 1 つ以上あること
       - 金具ごとに `ring_center` から 0.05 m 以内に頂点があること
     どちらのどちらが合わないか、盤の id と内容で出す。
     """
     gltf, bin_bytes = _read_glb(glb_path)
-    vertices = _world_vertices(gltf, bin_bytes, glb_path)
+    vertices, triangles = _world_geometry(gltf, bin_bytes, glb_path)
 
     panels = scene["panels"]
-    # 頂点を盤ごとの範囲に先に振り分けるための格子（速さ）。
+    # 頂点・三角形を盤ごとの範囲に先に振り分けるための格子（速さ）。
     grid = {}
     panel_boxes = []
+    sample_points = []
     for idx, panel in enumerate(panels):
         w, d, h = panel["width"], panel["depth"], panel["height"]
         corners = [model.local_to_world(panel, lx, ly)
@@ -212,14 +282,18 @@ def check_glb(scene, glb_path):
         box = (min(xs) - LUG_TOL_M, min(ys) - LUG_TOL_M, h - TOP_TOL_M - LUG_TOL_M,
                max(xs) + LUG_TOL_M, max(ys) + LUG_TOL_M, zmax)
         panel_boxes.append(box)
+        sample_points.append([model.local_to_world(panel, lx, ly) for lx, ly in
+                              ((0.0, 0.0), (w / 4, 0.0), (-w / 4, 0.0),
+                               (0.0, d / 4), (0.0, -d / 4))])
         ix0, ix1 = int(math.floor(box[0] / _GRID_CELL_M)), int(math.floor(box[3] / _GRID_CELL_M))
         iy0, iy1 = int(math.floor(box[1] / _GRID_CELL_M)), int(math.floor(box[4] / _GRID_CELL_M))
         for ix in range(ix0, ix1 + 1):
             for iy in range(iy0, iy1 + 1):
                 grid.setdefault((ix, iy), []).append(idx)
 
-    top_ok = [False] * len(panels)
-    lugs_left = [set(model.lug_positions(p)) for p in panels]
+    lug_positions_list = [model.lug_positions(p) for p in panels]
+    lugs_left = [set(lp) for lp in lug_positions_list]
+    nearest_z = [None] * len(panels)  # 近くで見つかった最も近い高さ（失敗の診断用）
     lug_tol2 = LUG_TOL_M * LUG_TOL_M
     for x, y, z in vertices:
         candidates = grid.get((int(math.floor(x / _GRID_CELL_M)),
@@ -232,25 +306,64 @@ def check_glb(scene, glb_path):
             if x < x0 or x > x1 or y < y0 or y > y1 or z < z0 or z > z1:
                 continue
             h = panel["height"]
-            if not top_ok[idx] and abs(z - h) <= TOP_TOL_M:
-                lx, ly = model.world_to_local(panel, x, y)
-                if (abs(lx) <= panel["width"] / 2 - TOP_INSET_M + 1e-9
-                        and abs(ly) <= panel["depth"] / 2 - TOP_INSET_M + 1e-9):
-                    top_ok[idx] = True
+            dz = abs(z - h)
+            if nearest_z[idx] is None or dz < nearest_z[idx][0]:
+                nearest_z[idx] = (dz, z)
             if lugs_left[idx]:
                 for corner in list(lugs_left[idx]):
-                    rc = model.lug_positions(panel)[corner]["ring_center"]
+                    rc = lug_positions_list[idx][corner]["ring_center"]
                     if (x - rc[0]) ** 2 + (y - rc[1]) ** 2 + (z - rc[2]) ** 2 <= lug_tol2:
                         lugs_left[idx].discard(corner)
 
+    # 天面の覆い: 三角形を盤ごとの範囲へ振り分ける（外接箱と格子）。
+    tri_grid = {}
+    tri_boxes = []
+    for ti, tri in enumerate(triangles):
+        txs = [p[0] for p in tri]
+        tys = [p[1] for p in tri]
+        tri_boxes.append((min(txs), min(tys), max(txs), max(tys)))
+        ix0, ix1 = int(math.floor(min(txs) / _GRID_CELL_M)), int(math.floor(max(txs) / _GRID_CELL_M))
+        iy0, iy1 = int(math.floor(min(tys) / _GRID_CELL_M)), int(math.floor(max(tys) / _GRID_CELL_M))
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                tri_grid.setdefault((ix, iy), []).append(ti)
+    covered = [set() for _ in panels]
+    for idx, panel in enumerate(panels):
+        x0, y0, _, x1, y1, _ = panel_boxes[idx]
+        h = panel["height"]
+        ix0, ix1 = int(math.floor(x0 / _GRID_CELL_M)), int(math.floor(x1 / _GRID_CELL_M))
+        iy0, iy1 = int(math.floor(y0 / _GRID_CELL_M)), int(math.floor(y1 / _GRID_CELL_M))
+        seen = set()
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                for ti in tri_grid.get((ix, iy), ()):
+                    if ti in seen:
+                        continue
+                    seen.add(ti)
+                    tri = triangles[ti]
+                    if any(abs(p[2] - h) > TOP_TOL_M for p in tri):
+                        continue
+                    bx0, by0, bx1, by1 = tri_boxes[ti]
+                    if bx1 < x0 or bx0 > x1 or by1 < y0 or by0 > y1:
+                        continue
+                    for si, (sx, sy) in enumerate(sample_points[idx]):
+                        if si not in covered[idx] and _covers_xy(tri, sx, sy):
+                            covered[idx].add(si)
+
     problems = []
     for idx, panel in enumerate(panels):
-        if not top_ok[idx]:
-            problems.append(
-                f"盤 {panel['id']}: 天面（高さ {panel['height']} m）の内側に"
-                f"高さ {panel['height']}±{TOP_TOL_M} の頂点がありません")
+        h = panel["height"]
+        for si, (sx, sy) in enumerate(sample_points[idx]):
+            if si not in covered[idx]:
+                if nearest_z[idx] is not None:
+                    hint = f"近くで最も近い高さは {nearest_z[idx][1]:.3f} m です"
+                else:
+                    hint = "近くの頂点もありません"
+                problems.append(
+                    f"盤 {panel['id']}: 天面の点 [{sx:.3f}, {sy:.3f}] を覆う高さ {h}±{TOP_TOL_M} の"
+                    f"三角形がありません（{hint}）")
         for corner in sorted(lugs_left[idx]):
-            rc = model.lug_positions(panel)[corner]["ring_center"]
+            rc = lug_positions_list[idx][corner]["ring_center"]
             problems.append(
                 f"盤 {panel['id']}: 金具 {corner}（ring_center [{rc[0]:.3f}, {rc[1]:.3f}, {rc[2]:.3f}]）の"
                 f"{LUG_TOL_M} m 以内に頂点がありません")

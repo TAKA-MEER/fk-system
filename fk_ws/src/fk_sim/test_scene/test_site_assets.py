@@ -47,22 +47,32 @@ def wall_scene(**over):
 
 # --- .glb の書き手（標準ライブラリ。試験用） ---
 
-def write_glb(path, nodes, meshes_positions):
-    """最小の .glb を書く。nodes は glTF の nodes の並び、meshes_positions は
-    メッシュごとに頂点（ワールドでなくノードローカルの [x, y, z]）の並び。"""
+def write_glb(path, nodes, meshes):
+    """最小の .glb を書く。nodes は glTF の nodes の並び、meshes は
+    メッシュごとに {"verts": 頂点（ノードローカルの [x, y, z]）, "indices": [..]（任意）,
+    "mode": 4（任意）} の並び。"""
     bin_data = b""
     accessors, views = [], []
-    for verts in meshes_positions:
+    mesh_objs = []
+    for m in meshes:
+        verts = m["verts"]
         flat = [c for v in verts for c in v]
         blob = struct.pack("<%df" % len(flat), *flat)
         views.append({"buffer": 0, "byteOffset": len(bin_data), "byteLength": len(blob)})
         bin_data += blob
         accessors.append({"bufferView": len(views) - 1, "componentType": 5126,
                           "count": len(verts), "type": "VEC3"})
-    meshes = [{"primitives": [{"attributes": {"POSITION": i}, "mode": 4}]}
-              for i in range(len(meshes_positions))]
+        prim = {"attributes": {"POSITION": len(accessors) - 1}, "mode": m.get("mode", 4)}
+        if m.get("indices") is not None:
+            blob = struct.pack("<%dH" % len(m["indices"]), *m["indices"])
+            views.append({"buffer": 0, "byteOffset": len(bin_data), "byteLength": len(blob)})
+            bin_data += blob
+            accessors.append({"bufferView": len(views) - 1, "componentType": 5123,
+                              "count": len(m["indices"]), "type": "SCALAR"})
+            prim["indices"] = len(accessors) - 1
+        mesh_objs.append({"primitives": [prim]})
     gltf = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-            "nodes": nodes, "meshes": meshes, "accessors": accessors,
+            "nodes": nodes, "meshes": mesh_objs, "accessors": accessors,
             "bufferViews": views, "buffers": [{"byteLength": len(bin_data)}]}
     j = json.dumps(gltf).encode("utf-8")
     j += b" " * ((4 - len(j) % 4) % 4)
@@ -74,18 +84,33 @@ def write_glb(path, nodes, meshes_positions):
         f.write(out)
 
 
-def _panel_glb_vertices(panel, dx=0.0, dz=0.0, drop_lug=None):
-    """盤の天面（内側の頂点）と金具の頂点を作る（ワールド座標）。
+def _box_mesh(panel, dx=0.0, dz=0.0, drop_lug=None, top=True):
+    """盤の箱（頂点は四隅の 8 個）と金具の頂点を作る（ワールド座標）。
 
-    盤は front_yaw=-π/2（θ=0）で独立計算する。"""
+    盤は front_yaw=-π/2（θ=0）で独立計算する。top=False だと天面の板を抜く
+    （底面と側面だけ。金具の座の頂点は天面の高さに残る）。"""
     cx, cy = panel["center"]
     w, d, h = panel["width"], panel["depth"], panel["height"]
-    verts = [(cx, cy, h + dz), (cx + 0.1, cy, h + dz)]  # 天面の内側の頂点 2 個
+    hw, hd = w / 2, d / 2
+    bottom = [(cx - hw, cy - hd, 0.0), (cx + hw, cy - hd, 0.0),
+              (cx + hw, cy + hd, 0.0), (cx - hw, cy + hd, 0.0)]
+    topc = [(x + dx, y, h + dz) for x, y, _ in bottom]
+    verts = bottom + topc
+    idx = [0, 1, 2, 0, 2, 3]  # 底面
+    for i in range(4):  # 側面
+        j = (i + 1) % 4
+        idx += [i, j, j + 4, i, j + 4, i + 4]
+    if top:
+        idx += [4, 5, 6, 4, 6, 7]  # 天面（z = h + dz）
     for i, (lx, ly) in enumerate(((-0.43, -0.43), (0.43, -0.43), (-0.43, 0.43), (0.43, 0.43))):
         if drop_lug == i:
             continue
         verts.append((cx + lx + dx, cy + ly, h + 0.05 + dz))
-    return verts
+    return {"verts": verts, "indices": idx}
+
+
+def _panel_glb_vertices(panel, dx=0.0, dz=0.0, drop_lug=None):
+    return _box_mesh(panel, dx, dz, drop_lug)["verts"]
 
 
 def glb_scene(tmp_path, glb_bytes_name="asset.glb", dx=0.0, dz=0.0, drop_lug=None):
@@ -94,9 +119,9 @@ def glb_scene(tmp_path, glb_bytes_name="asset.glb", dx=0.0, dz=0.0, drop_lug=Non
              "width": 1.0, "depth": 1.0, "height": 2.35,
              "lugs": [[4.57, 4.57, 2.4], [5.43, 4.57, 2.4],
                       [4.57, 5.43, 2.4], [5.43, 5.43, 2.4]]}
-    verts = _panel_glb_vertices(panel, dx, dz, drop_lug)
+    mesh = _box_mesh(panel, dx, dz, drop_lug)
     glb_path = os.path.join(str(tmp_path), glb_bytes_name)
-    write_glb(glb_path, [{"mesh": 0}], [verts])
+    write_glb(glb_path, [{"mesh": 0}], [mesh])
     data = {"visibility": "public", "name": "glb_room",
             "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0},
             "panels": [panel],
@@ -338,25 +363,112 @@ def test_glb_mismatch_stops_and_writes_nothing(tmp_path, monkeypatch, kwargs, ma
     assert not os.path.exists(out), "止めたら何も書いてはいけない"
 
 
+def test_glb_box_with_only_corners_passes(tmp_path, monkeypatch):
+    """素の箱（頂点は四隅だけ）でも天面の三角形が点を覆えば通る。"""
+    monkeypatch.delenv("BLENDER", raising=False)
+    scene_path, _ = glb_scene(tmp_path)  # 箱の頂点は四隅の 8 個（内側の頂点は無い）
+    ss_repo, nav2 = fake_configs(tmp_path)
+    out = os.path.join(str(tmp_path), "o")
+    got_out, _ = scene.build_scene(scene_path, out_dir=out, ss_repo=ss_repo, nav2_params=nav2)
+    assert os.path.isfile(os.path.join(got_out, "scene.glb"))
+
+
+def test_glb_top_removed_but_seats_remain_fails(tmp_path, monkeypatch):
+    """天面の板を抜き金具の座（天面の高さの頂点）だけが残っても止まること。
+
+    旧実装（内側に高さの頂点があるか）はこれを通してしまう。"""
+    monkeypatch.delenv("BLENDER", raising=False)
+    panel = {"id": "P001", "center": [5.0, 5.0], "front_yaw": -1.5707963267948966,
+             "width": 1.0, "depth": 1.0, "height": 2.35,
+             "lugs": [[4.57, 4.57, 2.4], [5.43, 4.57, 2.4],
+                      [4.57, 5.43, 2.4], [5.43, 5.43, 2.4]]}
+    mesh = _box_mesh(panel, top=False)
+    # 金具の座（base）の頂点を高さちょうどに足す（旧実装なら通る頂点）。
+    mesh["verts"] += [(4.57, 4.57, 2.35), (5.43, 4.57, 2.35),
+                      (4.57, 5.43, 2.35), (5.43, 5.43, 2.35)]
+    glb_path = os.path.join(str(tmp_path), "notop.glb")
+    write_glb(glb_path, [{"mesh": 0}], [mesh])
+    data = {"visibility": "public", "name": "glb_room",
+            "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0},
+            "panels": [panel], "assets": [{"glb": "notop.glb"}], "lights": []}
+    scene_path = os.path.join(str(tmp_path), "t.yaml")
+    with open(scene_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f)
+    ss_repo, nav2 = fake_configs(tmp_path)
+    out = os.path.join(str(tmp_path), "o")
+    with pytest.raises(model.SceneError, match="P001"):
+        scene.build_scene(scene_path, out_dir=out, ss_repo=ss_repo, nav2_params=nav2)
+    assert not os.path.exists(out)
+
+
+def test_glb_top_triangle_not_covering_points_fails(tmp_path, monkeypatch):
+    """天面高さの三角形でも、サンプル点を覆わなければ止まること。
+
+    「覆うか」の判定を常に真にする変異で赤になる例（三角形はあるが
+    天面の点のどれも覆っていない）。"""
+    monkeypatch.delenv("BLENDER", raising=False)
+    panel = {"id": "P001", "center": [5.0, 5.0], "front_yaw": -1.5707963267948966,
+             "width": 1.0, "depth": 1.0, "height": 2.35,
+             "lugs": [[4.57, 4.57, 2.4], [5.43, 4.57, 2.4],
+                      [4.57, 5.43, 2.4], [5.43, 5.43, 2.4]]}
+    mesh = _box_mesh(panel, top=False)
+    # 天面の高さで、サンプル点（y=4.75/5.0/5.25 の 5 点）のどれも覆わない小さな三角形
+    mesh["verts"] += [(5.2, 4.5, 2.35), (5.5, 4.5, 2.35), (5.5, 4.6, 2.35)]
+    base_idx = len(mesh["verts"]) - 3
+    mesh["indices"] += [base_idx, base_idx + 1, base_idx + 2]
+    # 金具の頂点
+    mesh["verts"] += [(4.57, 4.57, 2.4), (5.43, 4.57, 2.4),
+                      (4.57, 5.43, 2.4), (5.43, 5.43, 2.4)]
+    glb_path = os.path.join(str(tmp_path), "smalltop.glb")
+    write_glb(glb_path, [{"mesh": 0}], [mesh])
+    data = {"visibility": "public", "name": "glb_room",
+            "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0},
+            "panels": [panel], "assets": [{"glb": "smalltop.glb"}], "lights": []}
+    scene_path = os.path.join(str(tmp_path), "t.yaml")
+    with open(scene_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f)
+    ss_repo, nav2 = fake_configs(tmp_path)
+    out = os.path.join(str(tmp_path), "o")
+    with pytest.raises(model.SceneError, match="P001"):
+        scene.build_scene(scene_path, out_dir=out, ss_repo=ss_repo, nav2_params=nav2)
+    assert not os.path.exists(out)
+
+
+def test_glb_non_triangle_mode_fails(tmp_path):
+    mesh = _box_mesh({"id": "P001", "center": [5.0, 5.0], "front_yaw": 0.0,
+                      "width": 1.0, "depth": 1.0, "height": 2.35}, top=True)
+    mesh = dict(mesh, mode=1)  # LINES
+    glb_path = os.path.join(str(tmp_path), "lines.glb")
+    write_glb(glb_path, [{"mesh": 0}], [mesh])
+    scene_data = model.validate_scene({
+        "visibility": "public", "name": "t",
+        "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0},
+        "panels": [{"id": "P001", "center": [5.0, 5.0], "front_yaw": 0.0,
+                    "width": 1.0, "depth": 1.0, "height": 2.35}], "lights": []})
+    from fk_sim.scene import glbcheck
+    with pytest.raises(model.SceneError, match="TRIANGLES"):
+        glbcheck.check_glb(scene_data, glb_path)
+
+
 def test_glb_hierarchy_transform_is_applied(tmp_path):
     """親の平行移動・回転・拡大を通した頂点で合うこと。"""
     panel = {"id": "P001", "center": [5.0, 5.0], "front_yaw": -1.5707963267948966,
              "width": 1.0, "depth": 1.0, "height": 2.35,
              "lugs": [[4.57, 4.57, 2.4], [5.43, 4.57, 2.4],
                       [4.57, 5.43, 2.4], [5.43, 5.43, 2.4]]}
-    verts = _panel_glb_vertices(panel)
+    mesh = _box_mesh(panel)
     # 親: 1.25 倍拡大 → z 軸 90° 回転 → (1, 1) へ平行移動。子のローカルは逆変換で入れる。
     # 逆変換: p_local = (1/1.25) * Rz(-90) * (p_world - (1,1,0))
     def inv(p):
         dx, dy, dz = p[0] - 1.0, p[1] - 1.0, p[2]
         return [dy / 1.25, -dx / 1.25, dz / 1.25]
-    local = [inv(v) for v in verts]
+    local_mesh = {"verts": [inv(v) for v in mesh["verts"]], "indices": mesh["indices"]}
     glb_path = os.path.join(str(tmp_path), "h.glb")
     nodes = [{"children": [1], "translation": [1.0, 1.0, 0.0],
               "rotation": [0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)],
               "scale": [1.25, 1.25, 1.25]},
              {"mesh": 0}]
-    write_glb(glb_path, nodes, [local])
+    write_glb(glb_path, nodes, [local_mesh])
     scene_data = model.validate_scene({
         "visibility": "public", "name": "t",
         "room": {"size_x": 10.0, "size_y": 8.0, "ceiling_h": 4.0},
