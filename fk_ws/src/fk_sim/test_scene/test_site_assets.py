@@ -533,6 +533,8 @@ def test_sim_up_passes_nav2_params_env(tmp_path, monkeypatch):
     """sim_up.sh が FK_SIM_NAV2_PARAMS を渡すこと（WP-SIM-12）。
 
     既定は記述のあるリポジトリの中を探すので、記述が外にあると見つからない。"""
+    if not os.path.isfile(os.path.join(SIM_DIR, "sim_up.sh")):
+        pytest.skip("fk_ws/sim がコンテナに無い（ホストで回す試験）")
     with open(os.path.join(SIM_DIR, "sim_up.sh"), encoding="utf-8") as f:
         text = f.read()
     assert "FK_SIM_NAV2_PARAMS" in text
