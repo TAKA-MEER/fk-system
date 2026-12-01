@@ -55,7 +55,7 @@ def wall_boxes(scene):
             tx, ty = w["to"]
             length = math.hypot(tx - fx, ty - fy)
             yaw = math.atan2(ty - fy, tx - fx)
-            boxes.append(((fx + tx) / 2, (fy + ty) / 2, yaw, length,
+            boxes.append((((fx + tx) / 2, (fy + ty) / 2), yaw, length,
                           w["thickness"], w["height"]))
         return boxes
     return [((lx / 2, 0.0), 0.0, lx, wall_t, wall_h),
