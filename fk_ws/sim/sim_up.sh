@@ -4,6 +4,7 @@
 # 使い方:
 #   bash fk_ws/sim/sim_up.sh [シーン名]     （既定 public_room）
 #   シーンは fk_ws/src/fk_sim/scenes/<名前>.yaml から探す
+#   bash fk_ws/sim/sim_up.sh <記述のパス>    （.yaml で終わるとき。名前は記述から読む）
 #
 # 起きるもの:
 #   - compose の sim_th（th の Gazebo。像 fk-sim-stack/th:latest）
@@ -16,17 +17,23 @@
 #   TH_REPO   th-system の置き場（既定 ../th-system。import_th_sim.sh へ渡す）
 #   SS_REPO   ss-system の置き場（既定 ../ss-system）
 #   HVE_REPO  hve-system の置き場（既定 ../hve-system）
-#   BLENDER   シーン生成に使う Blender の実行ファイル（生成するのに要る）
+#   BLENDER   シーン生成に使う Blender の実行ファイル（生成するのに要る。記述に assets の .glb があるときは要らない）
+#   SCENE_OUT_DIR  生成物の出力先（あればそこ。無ければ public は sim_out/scenes/<名前>/、
+#               site は <記述のあるフォルダ>/out/<名前>/）
 #
 # 前提: パイプされていないこと（docker が使えること）。ROS_DOMAIN_ID は 78 固定。
 set -euo pipefail
 
-SCENE_NAME="${1:-public_room}"
+SCENE_ARG="${1:-public_room}"
 
 SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FK_REPO="$(cd "$SIM_DIR/../.." && pwd)"
 FK_WS="$FK_REPO/fk_ws"
-SCENE_YAML="$FK_WS/src/fk_sim/scenes/$SCENE_NAME.yaml"
+# .yaml で終わるときは記述のパスとして受ける（現場再現版）。名前は記述から読む。
+case "$SCENE_ARG" in
+  *.yaml) SCENE_YAML="$SCENE_ARG" ;;
+  *) SCENE_YAML="$FK_WS/src/fk_sim/scenes/$SCENE_ARG.yaml" ;;
+esac
 
 export ROS_DOMAIN_ID=78
 
@@ -52,6 +59,17 @@ if [ ! -f "$SCENE_YAML" ]; then
   exit 1
 fi
 
+# 名前・出力先・assets の .glb を決める（resolve_scene.py。決め方はそこの docstring）。
+# （Windows の Python は区切りを \ で出すので、bash 側は / に揃える）
+RESOLVE_OUT="$("$PYTHON_BIN" "$SIM_DIR/resolve_scene.py" "$SCENE_YAML" "$FK_REPO" | sed 's#\\#/#g')"
+SCENE_NAME="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^name=//p')"
+OUT_DIR="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^out_dir=//p')"
+ASSET_GLB="$(printf '%s\n' "$RESOLVE_OUT" | sed -n 's/^asset=//p')"
+if [ -z "$SCENE_NAME" ] || [ -z "$OUT_DIR" ]; then
+  echo "ERROR: 記述から名前・出力先を決められませんでした: $SCENE_YAML" >&2
+  exit 1
+fi
+
 # --- 1. th の取り出し（th_repo のコミットから。静的ファイル） --------------------
 # 生成器が th の nav2_params_sim.yaml（th_src、import_th_sim.sh の出力）を読むので、
 # シーン生成より先に取り出しておく（WP-SIM-06、DetailedDesign-sim.md §3.1）。
@@ -59,7 +77,6 @@ echo "== th の取り出し（$TH_REPO）=="
 TH_REPO="$TH_REPO" bash "$SIM_DIR/import_th_sim.sh"
 
 # --- 2. シーンの生成（world.world・scene.glb・scene.json） ----------------------
-OUT_DIR="$FK_REPO/sim_out/scenes/$SCENE_NAME"
 echo "== scene 生成（$SCENE_NAME）=="
 BLENDER="${BLENDER:-}"
 if [ -z "$BLENDER" ] && [ "$IS_WINDOWS" = "1" ] && [ -f "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe" ]; then
@@ -69,13 +86,23 @@ fi
 if [ -z "$BLENDER" ] && [ "$IS_WINDOWS" = "0" ] && [ -x "$HOME/.local/opt/blender-4.2.2-linux-x64/blender" ]; then
   BLENDER="$HOME/.local/opt/blender-4.2.2-linux-x64/blender"
 fi
-if [ ! -f "$OUT_DIR/scene.json" ] || [ "$SCENE_YAML" -nt "$OUT_DIR/scene.json" ]; then
-  if [ -z "$BLENDER" ]; then
+# 作り直しは、記述だけでなく assets の .glb も新しければ行う。
+NEED_BUILD=0
+if [ ! -f "$OUT_DIR/scene.json" ]; then
+  NEED_BUILD=1
+elif [ "$SCENE_YAML" -nt "$OUT_DIR/scene.json" ]; then
+  NEED_BUILD=1
+elif [ -n "$ASSET_GLB" ] && [ -f "$ASSET_GLB" ] && [ "$ASSET_GLB" -nt "$OUT_DIR/scene.json" ]; then
+  NEED_BUILD=1
+fi
+if [ "$NEED_BUILD" = "1" ]; then
+  # assets の .glb があるときは Blender 無しで写せる（生成器が照合してから写す）。
+  if [ -z "$BLENDER" ] && [ -z "$ASSET_GLB" ]; then
     echo "ERROR: Blender がありません（環境変数 BLENDER を設定して）" >&2
     exit 1
   fi
   (cd "$FK_REPO" && PYTHONPATH=fk_ws/src/fk_sim BLENDER="$BLENDER" \
-    "$PYTHON_BIN" -m fk_sim.scene build "$SCENE_YAML")
+    "$PYTHON_BIN" -m fk_sim.scene build "$SCENE_YAML" --out "$OUT_DIR")
 else
   echo "生成物が残っています（$OUT_DIR。如しき色は再生成しない）"
 fi

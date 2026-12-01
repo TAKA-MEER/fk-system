@@ -13,6 +13,7 @@ DetailedDesign-names.md §8（`fk_ws/sim/th_sim_ref`・`import_th_sim.sh`・
 ```bash
 bash fk_ws/sim/sim_up.sh          # シーン public_room（既定）
 bash fk_ws/sim/sim_up.sh <名前>   # 別のシーン
+bash fk_ws/sim/sim_up.sh <記述のパス>  # .yaml で終わるときは記述のパス。名前は記述から読む
 ```
 
 環境変数（絶対パスで渡す。既定は `../th-system` など）：
@@ -22,7 +23,8 @@ bash fk_ws/sim/sim_up.sh <名前>   # 別のシーン
 | `TH_REPO` | th-system の置き場 | `../th-system` |
 | `SS_REPO` | ss-system の置き場 | `../ss-system` |
 | `HVE_REPO` | hve-system の置き場 | `../hve-system` |
-| `BLENDER` | シーン生成に使う Blender の実行ファイル | Windows のときだけ `C:/Program Files/Blender Foundation/Blender 4.2/blender.exe`。Ubuntu では `~/.local/opt/blender-4.2.2-linux-x64/blender` があればそれ（公式 Linux 版 4.2.2。https://download.blender.org/release/Blender4.2/）。どちらも無ければ失敗 |
+| `BLENDER` | シーン生成に使う Blender の実行ファイル | Windows のときだけ `C:/Program Files/Blender Foundation/Blender 4.2/blender.exe`。Ubuntu では `~/.local/opt/blender-4.2.2-linux-x64/blender` があればそれ（公式 Linux 版 4.2.2。https://download.blender.org/release/Blender4.2/）。どちらも無ければ失敗。記述に `assets` の `.glb` があるときは要らない（その `.glb` を照合して写す） |
+| `SCENE_OUT_DIR` | 生成物の出力先 | あればそこ。無ければ `visibility: public` は `sim_out/scenes/<名前>/`、`visibility: site` は `<記述のあるフォルダ>/out/<名前>/` |
 | `ROS_DOMAIN_ID` | 78 固定 | — |
 
 `ROS_DOMAIN_ID=78`・`network_mode: host`・FastDDS は UDP だけ（th の
@@ -40,6 +42,11 @@ bash fk_ws/sim/sim_up.sh <名前>   # 別のシーン
 シーンの生成物（`world.world`・`scene.glb`・`scene.json`）は
 `sim_out/scenes/<名前>/` に置き、`sim_th` と `sim_hve` へ読み取り専用で
 マウントする。th の取り出し（`fk_ws/sim/th_src/`）は `.gitignore` 済み。
+
+現場再現版（記述のパスを渡す）では、出力先は `<記述のあるフォルダ>/out/<名前>/`
+（`SCENE_OUT_DIR` があればそこ）。作り直しは、記述だけでなく `assets` の
+`.glb` も新しいときに行う。名前と出力先の決め方は
+`fk_ws/sim/resolve_scene.py`（`sim_up.sh` から呼ばれる）。
 
 **始めに同じ名前のコンテナ `ss-system` が既に動いていたら、sim_up.sh は
 実行せず止まる（止めない）。** 別の人の作業かもしれないから。
