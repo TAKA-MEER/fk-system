@@ -191,8 +191,8 @@ def test_departure_check_rejects_goal_and_start_when_occupied_cell_close():
     t = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data))
     cid = goal(t)
     assert t.reply(cid).reject_reason == "corner_obstacle"
-    # 距離の値を 0.3 m にすると同じ場面は通る（値は引数で変えられる）
-    t2 = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data), departure_check_m=0.3)
+    # 内側の円の距離を 0.3 m にすると同じ場面は通る（値は引数で変えられる。WP-AUTO-19）
+    t2 = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data), departure_inner_check_m=0.3)
     cid2 = goal(t2)
     assert t2.reply(cid2).accepted
 

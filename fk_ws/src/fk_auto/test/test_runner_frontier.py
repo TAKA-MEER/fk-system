@@ -170,7 +170,7 @@ def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
     """WP-AUTO-17: 東の通路に機体、西の通路に背面側の立ち位置、間は幅 1.5 m の切れ目だけ。
 
     盤 (-3,0) 奥行き 2 m・正面は東（yaw=0）。正面側の立ち位置は東 (-1.111,0)、
-    背面側の立ち位置は西 (-4.889,0)。その間を x=-4.45 の壁が仕切り、y=2.0..3.5 の
+    背面側の立ち位置は西 (-4.889,0)。その間を x=-4.15 の壁が仕切り、y=2.0..3.5 の
     幅 1.5 m の切れ目だけが通る。西は分からない。切れ目の中（両側から 0.75 m）は
     explore_clear_m=0.95 で境の候補にならない。見通しの候補（切れ目の正面の広い所）
     に着くと地図が広がり、西の立ち位置へ一度に抜ける。発進前の確認（0.689 m）を
@@ -189,11 +189,13 @@ def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
         for col in range(g.width):
             cx = g.origin_x + (col + 0.5) * g.resolution
             cy = g.origin_y + (row + 0.5) * g.resolution
-            if cx < -4.5:
+            # 壁は背面側の立ち位置（-4.889,0）から th の着く所の確認（0.689 m）の外に置く
+            # （WP-AUTO-19 で偽の th が goal_obstacle を出すようになり、壁が円に入ると止まる）
+            if cx < -4.2:
                 data[row * g.width + col] = -1
-            if -4.5 <= cx < -4.4 and not (2.0 <= cy < 3.5):
+            if -4.2 <= cx < -4.1 and not (2.0 <= cy < 3.5):
                 data[row * g.width + col] = 100
-            if -4.5 <= cx < -4.4 and (2.0 <= cy < 3.5):
+            if -4.2 <= cx < -4.1 and (2.0 <= cy < 3.5):
                 data[row * g.width + col] = -1
     # 縁は光線の刻み（0.2 m）より厚くする。薄い縁は光線が飛び越えて範囲の外を数えてしまう。
     for row in range(3):
@@ -226,7 +228,7 @@ def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
         for row in range(gg.height):
             for col in range(gg.width):
                 cx = gg.origin_x + (col + 0.5) * gg.resolution
-                if cx < -4.5:
+                if cx < -4.2:
                     dd[row * gg.width + col] = 0
         model.grid = Grid(gg.resolution, gg.origin_x, gg.origin_y, gg.width, gg.height, dd,
                           gg.origin_yaw)
@@ -240,9 +242,9 @@ def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
         ("P001", "SKIPPED", "no_mechanism", "back"),
     ]
     gs = goals(w)
-    # 中継は切れ目の中（x -4.5..-4.4・y 2.0..3.5 の中）に置かれていない
+    # 中継は切れ目の中（x -4.2..-4.1・y 2.0..3.5 の中）に置かれていない
     for gg in gs:
-        assert not (-4.6 < gg.x < -4.3 and 2.0 < gg.y < 3.5), (gg.x, gg.y)
+        assert not (-4.3 < gg.x < -4.0 and 2.0 < gg.y < 3.5), (gg.x, gg.y)
     # 見通しの候補（切れ目の正面の広い所: x > -4.0・y 2.0..3.5 付近）に着いている
     assert any(gg.x > -4.0 and 2.0 < gg.y < 3.5 for gg in gs), [(gg.x, gg.y) for gg in gs]
     # そのあと西の立ち位置へ一度に抜けている
@@ -322,7 +324,7 @@ def test_waypoint_beyond_frontier_unseen_obstacle_no_departure_rejection():
     corner_obstacle で断る場面が一度も起きず、次の目的地へ進む（WP-AUTO-18）。
 
     地図: x>=4.05 が分からない。機体が x>3.0 まで来たら東が空きになるが、
-    (4.45, -0.85) 付近に塞がったパッチが現れる（境の先の物）。
+    (4.45, -1.7) 付近に塞がったパッチが現れる（境の先の物）。
     中継は境から空きの側へ下がった所に止まるので、発進前の確認（0.689 m）の
     範囲にそのパッチが入らない。"""
     p = Params(mechanism_bypass=True, stand_margin_m=0.5, explore_clear_m=0.95)
@@ -351,8 +353,9 @@ def test_waypoint_beyond_frontier_unseen_obstacle_no_departure_rejection():
                 cy = g.origin_y + (row + 0.5) * g.resolution
                 if cx >= 4.05:
                     data[row * g.width + col] = 0
-                # 着いてから見える物（境の先のパッチ。発進前の確認の距離に入ってはいけない）
-                if 4.3 <= cx < 4.6 and -1.2 <= cy < -0.5:
+                # 着いてから見える物（境の先のパッチ。発進前の確認と着く所の確認の
+                # 距離に入ってはいけない。WP-AUTO-19 で偽の th が goal_obstacle を出す）
+                if 4.3 <= cx < 4.6 and -2.0 <= cy < -1.4:
                     data[row * g.width + col] = 100
         model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
                           g.origin_yaw)
