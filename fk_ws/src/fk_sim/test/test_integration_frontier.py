@@ -24,7 +24,9 @@ def _unknown_beyond(h, x_from=4.05):
 
 
 def _wall_and_unknown_east(h):
-    """x=4.45 の壁（y=2.0..3.5 の幅 1.5 m の切れ目だけ通る）と、その東の分からない所。
+    """x=4.15 の壁（y=2.0..3.5 の幅 1.5 m の切れ目だけ通る）と、その東の分からない所。
+    壁は背面側の立ち位置（4.889,0）から th の着く所の確認（0.689 m）の外に置く
+    （WP-AUTO-19 で偽の th が goal_obstacle を出すようになり、壁が円に入ると止まる）。
     地図の縁のマスは塞がったマスにする。"""
     g = h.fake.model.grid
     data = list(g.data)
@@ -32,11 +34,11 @@ def _wall_and_unknown_east(h):
         for col in range(g.width):
             cx = g.origin_x + (col + 0.5) * g.resolution
             cy = g.origin_y + (row + 0.5) * g.resolution
-            if cx > 4.5:
+            if cx > 4.2:
                 data[row * g.width + col] = -1
-            if 4.4 <= cx < 4.5 and not (2.0 <= cy < 3.5):
+            if 4.1 <= cx < 4.2 and not (2.0 <= cy < 3.5):
                 data[row * g.width + col] = 100
-            if 4.4 <= cx < 4.5 and (2.0 <= cy < 3.5):
+            if 4.1 <= cx < 4.2 and (2.0 <= cy < 3.5):
                 data[row * g.width + col] = -1
     for col in range(g.width):
         data[col] = 100
@@ -56,7 +58,7 @@ def _expand_east(h):
         data = list(g.data)
         for row in range(g.height):
             for col in range(g.width):
-                if g.origin_x + (col + 0.5) * g.resolution > 4.5:
+                if g.origin_x + (col + 0.5) * g.resolution > 4.2:
                     data[row * g.width + col] = 0
         model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
                           g.origin_yaw)
