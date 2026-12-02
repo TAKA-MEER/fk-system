@@ -27,7 +27,7 @@ def result_rows(h):
 
 
 def test_deep_panel_back_after_all_front(make_ss_harness):
-    h = make_ss_harness(panels=[(3.0, 0.0, 2.0), (3.0, 3.0, 1.0)],
+    h = make_ss_harness(panels=[(3.0, 0.0, 2.0), (5.0, 3.0, 1.0)],
                         fake_params=dict(nav_time_ms=300))
     h.enter_auto()
     begin(h)
