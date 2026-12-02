@@ -137,6 +137,27 @@ def test_no_candidate_within_view_range_excludes_that_frontier():
     assert core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), [], p) == []
 
 
+# --- 地図の範囲の外は分からないマス（§2.10・WP-AUTO-24）---
+
+def test_outside_map_is_unknown_empty_map_frontier_candidate_stays_clear_of_edge():
+    # 全部空きの地図（16x16、1 マス 0.25 m、4.0x4.0 m）。分からないマス・塞がった
+    # マスが地図の中に無いので、範囲の外を数えなければ縁のマスも「離れている」
+    # ことになってしまう。距離はマスの中心どうしで数える（_near_bits）。
+    # 東の縁から 1 マスの内側（列 14 の中心 x=3.625）は、範囲の外のマスの中心
+    # （x=4.125）から 0.5 m しかなく explore_clear_m=0.95 未満なので候補にならない。
+    # 候補になるのは範囲の外のマスの中心から 0.95 m 以上のマスで、東から見ると
+    # 列 12 の中心 x=3.125（外の中心から 1.0 m）が一番外側のもの。境（東の列の
+    # 中心 x=3.875、行 7 の中心 y=1.875）から下がった候補はそこ。
+    g = Grid(0.25, 0.0, 0.0, 16, 16, [0] * (16 * 16))
+    out = core.frontier_waypoints(g, (0.125, 1.875), Pose(5.0, 2.0, 0.0), [], Params())
+    assert xy(out) == [(3.125, 1.875)]
+    for p in out:
+        # 範囲の外のマスの中心（-0.125 / 4.125）から 0.95 m 以上離れている
+        d_outside = min(p.x - (-0.125), 4.125 - p.x, p.y - (-0.125), 4.125 - p.y)
+        assert d_outside >= 0.95 - 1e-9
+    assert (3.625, 1.875) not in set(xy(out))    # 縁から 1 マスの内側は外の中心から 0.5 m
+
+
 # --- needs_explore（中継に入る判定。§2.10）---
 
 def test_needs_explore_unknown_stand_with_free_cell_within_known_m_does_not_enter():
@@ -228,6 +249,24 @@ def test_view_candidates_stay_clear_of_unknown_cells():
     for p in out075:
         # 分からないマスの中心（5.25,3.25 ほか）から 0.75 m 以上離れている
         assert math.hypot(p.x - 5.25, p.y - 3.25) >= 0.75 - 1e-9
+
+
+def test_view_candidates_stay_clear_of_outside_map_on_empty_map():
+    # WP-AUTO-24: 全部空きの地図（16x16、1 マス 0.25 m）でも、範囲の外は
+    # 分からないマスなので、縁に近い見通しの候補は外れる。見通しの候補は
+    # explore_view_step_m=0.5 の格子の点で拾う（中心 x=0.125, 0.625, 1.125, ...）。
+    # x=0.625 の点は範囲の外のマスの中心（x=-0.125）から 0.75 m で、x=1.125 の点は
+    # 1.25 m。explore_clear_m=0.95 なので前者は外れ、後者は候補になりうる。
+    # 範囲の外を数えない形に戻すと x=0.625 の点も候補になって落ちる。
+    g = Grid(0.25, 0.0, 0.0, 16, 16, [0] * (16 * 16))
+    p = Params(explore_view_sep_m=0.0, explore_view_min_cells=10)
+    out = core.view_waypoints(g, (0.125, 0.625), Pose(5.0, 2.0, 0.0), [], p)
+    assert _find(out, 0.625, 1.125) is None
+    assert _find(out, 0.125, 1.125) is None
+    assert _find(out, 1.125, 1.125) is not None
+    for q in out:
+        d_outside = min(q.x - (-0.125), 4.125 - q.x, q.y - (-0.125), 4.125 - q.y)
+        assert d_outside >= 0.95 - 1e-9
 
 
 def test_view_rays_stop_at_occupied_cells_wall_beyond_is_not_counted():

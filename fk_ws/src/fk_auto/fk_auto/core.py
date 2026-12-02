@@ -1327,7 +1327,12 @@ def _clear_tables(grid: Grid, params: Params) -> Tuple[List[int], List[int], Lis
 
     候補は空きのマスのうち、塞がったマスから clear_r 以内に無いもの
     （clear_r 以内を数える）で、分からないマスから clear_r 未満でないもの
-    （ちょうど clear_r の点は通す）。地図全体で 1 回の距離の計算。"""
+    （ちょうど clear_r の点は通す）。地図全体で 1 回の距離の計算。
+    地図の範囲の外は分からないマスとして扱う（§2.10・WP-AUTO-24）。範囲の外を
+    「何も無い」とすると、地図の端のすぐ外に壁があるとき端のマスが分からない
+    マスから遠いと見なされてしまう。分からない側の距離表は、地図を 1 マス分
+    ひろげて外周を分からないマスにしてから計算し、内側だけ切り出す。一番近い
+    外のマスは縁のすぐ外なので、1 マス分の外周で足りる（計算の時間はほぼ変わらない）。"""
     p = params
     res = grid.resolution
     width, height = grid.width, grid.height
@@ -1335,7 +1340,12 @@ def _clear_tables(grid: Grid, params: Params) -> Tuple[List[int], List[int], Lis
     if res <= 0:
         return [], free, unk
     near_occ = _near_bits(occ, width, height, res, p.explore_clear_m, strict=False)
-    near_unk = _near_bits(unk, width, height, res, p.explore_clear_m, strict=True)
+    pw, ph = width + 2, height + 2
+    full = (1 << pw) - 1
+    padded_unk = [full] + [((1 << (pw - 1)) | (u << 1) | 1) for u in unk] + [full]
+    near_unk_padded = _near_bits(padded_unk, pw, ph, res, p.explore_clear_m, strict=True)
+    mask = (1 << width) - 1
+    near_unk = [(near_unk_padded[row + 1] >> 1) & mask for row in range(height)]
     out = [free[row] & ~near_occ[row] & ~near_unk[row] for row in range(height)]
     return out, free, unk
 
