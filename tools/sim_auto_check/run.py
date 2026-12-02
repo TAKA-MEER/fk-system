@@ -34,9 +34,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check import (ACTIVE_SCREEN_PERIOD_S, active_screen_fields, classify_end,  # noqa: E402
-                   count_results, expected_visible, format_failures, format_missing,
-                   format_table, match_layout_to_truth, missing_visible)
+from check import (ACTIVE_SCREEN_PERIOD_S, active_screen_fields,  # noqa: E402
+                   classify_end, count_results, DEFAULT_GATE_REJECT_HOLD_S,
+                   expected_visible, format_failures, format_missing,
+                   format_table, GateRejectHold, match_layout_to_truth,
+                   missing_visible)
 
 
 def main():
@@ -49,6 +51,10 @@ def main():
     ap.add_argument("--timeout", type=float, default=600.0, help="全体の上限 [s]")
     ap.add_argument("--goto-retry-s", type=float, default=5.0,
                     help="ui.goto が断られたときの送り直しの間隔 [s]")
+    ap.add_argument("--gate-reject-hold-s", type=float,
+                    default=DEFAULT_GATE_REJECT_HOLD_S,
+                    help="gate_reason が同じ理由のままこの秒数続いたときだけ "
+                         "rejected で終える [s]（WP-SIM-15）")
     args = ap.parse_args()
 
     import rclpy
@@ -194,10 +200,14 @@ def main():
             record("end", {"reason": "auto_start_rejected", **latest})
             return 2
         # 6. 終わりまで記録し続ける
+        # gate_reason の保持の係数はループを通して持ち越し、時刻は今の時刻を
+        # 渡す（WP-SIM-15。渡さなければ一瞬の理由で rejected を返さない）。
+        gate_hold = GateRejectHold(args.gate_reject_hold_s)
         while time.time() < end:
             rclpy.spin_once(node, timeout_sec=0.1)
             results = latest["results"].get("results", [])
-            cls = classify_end(latest["state"], results, selected)
+            cls = classify_end(latest["state"], results, selected,
+                               now=time.time(), gate_hold=gate_hold)
             if cls in ("finished_waiting", "finished_with_failures",
                        "halted", "rejected"):
                 break
