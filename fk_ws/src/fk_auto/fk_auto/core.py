@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
 from enum import Enum
@@ -1161,126 +1162,191 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
 # frontier_waypoints（§2.10・WP-AUTO-16）
 # ---------------------------------------------------------------------------
 
-def _occupied_bytes(grid: Grid, occ_min: int) -> bytes:
-    """塞がったマスを 1、それ以外を 0 とした bytes（候補のまわりの確認を速くするため）。"""
-    return bytes(1 if v >= occ_min else 0 for v in grid.data)
+def _source_bits(grid: Grid, params: Params) -> Tuple[List[int], List[int], List[int]]:
+    """塞がったマス・分からないマス・空きのマスの行ごとのビット列（地図全体で 1 回）。"""
+    p = params
+    width, height = grid.width, grid.height
+    data = grid.data
+    occ_min = p.map_occupied_min
+    occ: List[int] = []
+    unk: List[int] = []
+    free: List[int] = []
+    for row in range(height):
+        o = u = 0
+        f = 0
+        base = row * width
+        for col in range(width):
+            v = data[base + col]
+            if v < 0:
+                u |= 1 << col
+            elif v >= occ_min:
+                o |= 1 << col
+            else:
+                f |= 1 << col
+        occ.append(o)
+        unk.append(u)
+        free.append(f)
+    return occ, unk, free
 
 
-def _clear_of(occ: bytes, width: int, height: int, col: int, row: int,
-              rad: int, res: float, clear_r: float, strict: bool = False) -> bool:
-    """格子座標の点 (col,row) の中心から clear_r 以内に塞がったマスが無いか。
+def _near_bits(src: List[int], width: int, height: int, res: float,
+               clear_r: float, strict: bool) -> List[int]:
+    """「src のマスから clear_r 以内（strict のときは clear_r 未満）のマス」を
+    行ごとのビット列で返す（地図全体で 1 回の距離の計算。WP-AUTO-18）。
 
-    strict=True のときは clear_r 未満（ちょうど clear_r は通す）の塞がったマスだけを
-    数える。分からないマスからの距離は「explore_clear_m 以上離れた」（§2.10）で、
-    ちょうど explore_clear_m の点も候補になるため。"""
-    lx, ly = (col + 0.5) * res, (row + 0.5) * res
-    c0, c1 = max(0, col - rad), min(width - 1, col + rad)
-    for r2 in range(max(0, row - rad), min(height, row + rad + 1)):
-        seg = occ[r2 * width + c0:r2 * width + c1 + 1]
-        idx = seg.find(1)
-        while idx >= 0:
-            ox, oy = (c0 + idx + 0.5) * res, (r2 + 0.5) * res
-            d = math.hypot(ox - lx, oy - ly)
-            if strict:
-                if d < clear_r - 1e-9:
-                    return False
-            elif d <= clear_r + 1e-9:
-                return False
-            idx = seg.find(1, idx + 1)
-    return True
+    塞がったマス・分からないマスから explore_clear_m 以上離れた候補が、境のマスが
+    多い地図でも速く決められるよう、候補ごとのまわりの走査をやめた。円盤の膨張は
+    行（Python の整数としてのビット列）を水平シフトで膨らませ、縦に重ねる。
+    距離はマスの中心どうしのユークリッド距離で数える。
+    """
+    if clear_r < 0:
+        return [0] * height
+    rad = int(math.ceil(clear_r / res)) if res > 0 else 0
 
-def _unknown_bytes(grid: Grid) -> bytes:
-    """分からないマス（負の値）を 1、それ以外を 0 とした bytes。"""
-    return bytes(1 if v < 0 else 0 for v in grid.data)
+    def _blocked(dx: int, dy: int) -> bool:
+        d = res * math.hypot(dx, dy)
+        if strict:
+            return d < clear_r - 1e-9
+        return d <= clear_r + 1e-9
+
+    # 行方向の膨張（半径 a ごとのビット列）
+    hd: List[List[int]] = [list(src)]
+    for a in range(1, rad + 1):
+        prev = hd[-1]
+        hd.append([(prev[r] | ((src[r] << a) & ((1 << width) - 1)) | (src[r] >> a))
+                   for r in range(height)])
+    near = [0] * height
+    for dy in range(rad, -rad - 1, -1):
+        m = rad
+        while m > 0 and not _blocked(m, dy):
+            m -= 1
+        if not _blocked(m, dy):
+            continue
+        hd_m = hd[m]
+        for r in range(height):
+            rs = r - dy
+            if 0 <= rs < height:
+                near[r] |= hd_m[rs]
+    mask = (1 << width) - 1
+    return [n & mask for n in near]
 
 
-def _downhill_candidate(grid: Grid, rep: Tuple[int, int], occ: bytes, unk: bytes,
+def _clear_tables(grid: Grid, params: Params) -> Tuple[List[int], List[int], List[int]]:
+    """(候補にしてよい空きのマス, 空きのマス, 分からないマス) の行ごとのビット列。
+
+    候補は空きのマスのうち、塞がったマスから clear_r 以内に無いもの
+    （clear_r 以内を数える）で、分からないマスから clear_r 未満でないもの
+    （ちょうど clear_r の点は通す）。地図全体で 1 回の距離の計算。"""
+    p = params
+    res = grid.resolution
+    width, height = grid.width, grid.height
+    occ, unk, free = _source_bits(grid, p)
+    if res <= 0:
+        return [], free, unk
+    near_occ = _near_bits(occ, width, height, res, p.explore_clear_m, strict=False)
+    near_unk = _near_bits(unk, width, height, res, p.explore_clear_m, strict=True)
+    out = [free[row] & ~near_occ[row] & ~near_unk[row] for row in range(height)]
+    return out, free, unk
+
+
+def _nearest_clear_cells(grid: Grid, clear_bits: List[int],
+                         params: Params,
+                         targets: Optional[Sequence[int]] = None) -> Tuple[List[int], List[int]]:
+    """各空きのマスから「一番近い置き場のマス」を 1 回の多点の幅優先で求める（WP-AUTO-18）。
+
+    置き場は、境でない空きのマスのうち _clear_tables で候補にしてよいもの。
+    幅優先は空きのマスだけをたどる（境を越えて向こう側の置き場を取らない）。
+    返すのは (置き場のマスの番号, 置き場までの歩数) の地図全体の表。置き場が無い
+    マスは -1。境のマスから下がる探索はこの表を引くだけになる。
+    """
+    p = params
+    width, height = grid.width, grid.height
+    data = grid.data
+    n = width * height
+    src = [-1] * n
+    steps = [-1] * n
+    queue: List[int] = []
+    for row in range(height):
+        bits = clear_bits[row]
+        if not bits:
+            continue
+        for col in range(width):
+            if not (bits >> col & 1):
+                continue
+            # 境のマス（4 近傍に分からないマスがあるか地図の縁のマス）は置き場にしない。
+            if col == 0 or row == 0 or col == width - 1 or row == height - 1:
+                continue
+            if (data[row * width + col - 1] < 0 or data[row * width + col + 1] < 0
+                    or data[(row - 1) * width + col] < 0
+                    or data[(row + 1) * width + col] < 0):
+                continue
+            idx = row * width + col
+            src[idx] = idx
+            steps[idx] = 0
+            queue.append(idx)
+    # 境のマスは全部決まった時点で止める（地図全体を回る必要が無い）。
+    remaining = set(targets) if targets else set()
+    remaining.difference_update(queue)
+    occ_min = p.map_occupied_min
+    head = 0
+    while head < len(queue) and remaining:
+        idx = queue[head]
+        head += 1
+        row, col = divmod(idx, width)
+        d = steps[idx]
+        s = src[idx]
+        for nidx, ncol, nrow in ((idx - 1, col - 1, row), (idx + 1, col + 1, row),
+                                 (idx - width, col, row - 1), (idx + width, col, row + 1)):
+            if not (0 <= ncol < width and 0 <= nrow < height):
+                continue
+            if steps[nidx] >= 0:
+                continue
+            v = data[nidx]
+            if not (0 <= v < occ_min):
+                continue    # 空きのマスだけをたどる
+            src[nidx] = s
+            steps[nidx] = d + 1
+            queue.append(nidx)
+            if nidx in remaining:
+                remaining.discard(nidx)
+    return src, steps
+
+
+def _downhill_candidate(grid: Grid, rep: Tuple[int, int], nearest,
                         params: Params, dest: Optional[Tuple[float, float]] = None) -> Optional[Tuple[float, float]]:
     """境のマスから空きの側へ下がった候補の位置（地図の座標）を返す（§2.10）。
 
     境のマスそのものを候補にしない。境のマスから explore_view_range_m 以内にあり、
     塞がったマスからも分からないマスからも explore_clear_m 以上離れた空きのマスのうち、
-    境のマスに最も近いもの（4 近傍の幅優先で探し、同点は目的地側へ近いもの）を返す。
+    境のマスに最も近いもの（空きの側だけをたどる幅優先の距離で）を返す。
     そういうマスが範囲内に無ければ None（その境は候補にしない）。
+    nearest は _nearest_clear_cells の表（引くだけで済む）。
     """
     p = params
     res = grid.resolution
-    width, height = grid.width, grid.height
-    clear_r = p.explore_clear_m
-    if p.explore_view_range_m <= 0 or clear_r < 0:
+    if p.explore_view_range_m <= 0 or p.explore_clear_m < 0:
         return None
-    clear_rad = int(math.ceil(clear_r / res)) + 1
-
-    def _clear(col: int, row: int) -> bool:
-        return (_clear_of(occ, width, height, col, row, clear_rad, res, clear_r)
-                and _clear_of(unk, width, height, col, row, clear_rad, res, clear_r,
-                              strict=True))
-
+    src, steps = nearest
+    width = grid.width
     rc, rr = rep
-    rx, ry = (rc + 0.5) * res, (rr + 0.5) * res
-    # 幅優先（4 近傍）で境から探す。見つかった距離と同じ距離の候補を集めて、
-    # 直線距離の最も近いものを選ぶ（探索の順に左右されるのを避ける）。
-    max_steps = int(math.ceil(p.explore_view_range_m / res))
-    dist = [-1] * (width * height)
-    dist[rr * width + rc] = 0
-    queue = [rep]
-    head = 0
-    found_dist: Optional[int] = None
-    found: List[Tuple[int, int]] = []
-    while head < len(queue):
-        col, row = queue[head]
-        head += 1
-        d = dist[row * width + col]
-        if found_dist is not None and d > found_dist:
-            break
-        if d > 0:
-            v = grid.data[row * width + col]
-            # 境のマスそのもの（4 近傍に分からないマスがあるか地図の縁のマス）は候補にしない。
-            # 境から空きの側へ下がった、境でない空きのマスだけを候補にする。
-            is_frontier = (col == 0 or row == 0 or col == width - 1 or row == height - 1
-                           or grid.data[row * width + col - 1] < 0
-                           or grid.data[row * width + col + 1] < 0
-                           or grid.data[(row - 1) * width + col] < 0
-                           or grid.data[(row + 1) * width + col] < 0)
-            if (not is_frontier and 0 <= v < p.map_occupied_min and _clear(col, row)):
-                found_dist = d
-                found.append((col, row))
-                continue    # 候補の向こうへは探さない（境に近い候補が欲しい）
-        if d >= max_steps:
-            continue
-        for ncol, nrow in ((col - 1, row), (col + 1, row), (col, row - 1), (col, row + 1)):
-            if not (0 <= ncol < width and 0 <= nrow < height):
-                continue
-            idx = nrow * width + ncol
-            if dist[idx] >= 0:
-                continue
-            v = grid.data[idx]
-            if not (0 <= v < p.map_occupied_min):
-                continue    # 空きのマスだけをたどる（塞がったマス・分からないマスを通らない）
-            # 境から explore_view_range_m を超える候補は使わない
-            nx, ny = (ncol + 0.5) * res, (nrow + 0.5) * res
-            if math.hypot(nx - rx, ny - ry) > p.explore_view_range_m + 1e-9:
-                continue
-            dist[idx] = d + 1
-            queue.append((ncol, nrow))
-    if not found:
+    s = src[rr * width + rc]
+    if s < 0:
         return None
+    d = steps[rr * width + rc]
+    if d <= 0:
+        return None
+    # 境から explore_view_range_m を超える候補は使わない
     gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
 
     def _center(col: int, row: int) -> Tuple[float, float]:
         lx, ly = (col + 0.5) * res, (row + 0.5) * res
         return (grid.origin_x + gc * lx - gs * ly, grid.origin_y + gs * lx + gc * ly)
 
-    # 同じ幅優先の距離の候補の中から、境のマスへの直線距離が最も小さいものを選ぶ。
-    # （直線距離も同じなら目的地へ近いものを。順は決定的にするために位置で並べる）
-    rc_x, rc_y = _center(*rep)
-
-    def _key(c):
-        cx, cy = _center(*c)
-        to_dest = math.hypot(cx - dest[0], cy - dest[1]) if dest else 0.0
-        return (math.hypot(cx - rc_x, cy - rc_y), to_dest, cx, cy)
-
-    return _center(*min(found, key=_key))
+    cx, cy = _center(s % width, s // width)
+    rx, ry = _center(rc, rr)
+    if math.hypot(cx - rx, cy - ry) > p.explore_view_range_m + 1e-9:
+        return None
+    return (cx, cy)
 
 
 def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pose,
@@ -1308,64 +1374,98 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
         lx, ly = (col + 0.5) * res, (row + 0.5) * res
         return (grid.origin_x + gc * lx - gs * ly, grid.origin_y + gs * lx + gc * ly)
 
-    # 境のマス（空きで、4 近傍に分からないマスか地図の縁）
+    # 離れているか・一番近い置き場の表を、地図全体で 1 回求める
+    # （空き・分からないマスのビット列も境のマスの拾いに使う）。
+    clear_bits, free_bits, unk_bits = _clear_tables(grid, p)
+    width, height = grid.width, grid.height
+    # 境のマス（空きで、4 近傍に分からないマスか地図の縁）。ビット列のシフトで拾う。
+    edge_row = (1 << width) - 1
     frontier: List[Tuple[int, int]] = []
-    for row in range(grid.height):
-        for col in range(grid.width):
-            v = grid.data[row * grid.width + col]
-            if not (0 <= v < p.map_occupied_min):
-                continue
-            if col == 0 or row == 0 or col == grid.width - 1 or row == grid.height - 1:
-                frontier.append((col, row))
-                continue
-            if (grid.data[row * grid.width + col - 1] < 0
-                    or grid.data[row * grid.width + col + 1] < 0
-                    or grid.data[(row - 1) * grid.width + col] < 0
-                    or grid.data[(row + 1) * grid.width + col] < 0):
-                frontier.append((col, row))
+    for row in range(height):
+        fr = free_bits[row]
+        if not fr:
+            continue
+        adj = unk_bits[row] | (unk_bits[row] << 1) | (unk_bits[row] >> 1) \
+            | 1 | (1 << (width - 1))    # 地図の縁の列
+        if row > 0:
+            adj |= unk_bits[row - 1]
+        if row + 1 < height:
+            adj |= unk_bits[row + 1]
+        if row == 0 or row == height - 1:
+            adj = edge_row
+        fr &= adj
+        while fr:
+            lsb = fr & -fr
+            frontier.append((lsb.bit_length() - 1, row))
+            fr ^= lsb
     if not frontier:
         return []
     centers = {cell: center(*cell) for cell in frontier}
-    # 境のマスを explore_cluster_m 以内でまとめる（つながりで束ねる）
-    parent = list(range(len(frontier)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
+    # 境のマスを explore_cluster_m 以内でまとめる（つながりで束ねる）。
+    # 行のスライディング窓だけを見る（境のマスが多い地図で総当たりを避ける）。
+    # 同じ成分のペアは距離を数える前に飛ばす（密集した境では大半がそうなる）。
+    n_frontier = len(frontier)
+    comp = list(range(n_frontier))
+    members: List[List[int]] = [[i] for i in range(n_frontier)]
     cluster_r = p.explore_cluster_m
     if cluster_r > 0:
-        # バケットで近所だけを見る（境のマスが多い地図で総当たりを避ける）
-        buckets: Dict[Tuple[int, int], List[int]] = {}
-        for i in range(len(frontier)):
-            xi, yi = centers[frontier[i]]
-            bx, by = int(math.floor(xi / cluster_r)), int(math.floor(yi / cluster_r))
-            for ax in (bx - 1, bx, bx + 1):
-                for ay in (by - 1, by, by + 1):
-                    for j in buckets.get((ax, ay), ()):
-                        xj, yj = centers[frontier[j]]
-                        if abs(xi - xj) > cluster_r or abs(yi - yj) > cluster_r:
-                            continue
-                        if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
-                            parent[find(i)] = find(j)
-            buckets.setdefault((bx, by), []).append(i)
-    else:
-        for i in range(len(frontier)):
-            xi, yi = centers[frontier[i]]
-            for j in range(i + 1, len(frontier)):
-                xj, yj = centers[frontier[j]]
-                if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
-                    parent[find(i)] = find(j)
+        row_cells: List[List[int]] = [[] for _ in range(height)]
+        grid_index = [-1] * (width * height)
+        for i, (col, row) in enumerate(frontier):
+            grid_index[row * width + col] = i
+            row_cells[row].append(col)
+        rad = int(math.ceil(cluster_r / res))
+        limit2 = ((cluster_r + 1e-9) / res) ** 2
+        # 行の隔たり dy ごとに、つながる列の幅（dx² + dy² <= limit2）
+        dxmax = [-1] * (rad + 1)
+        for dy in range(rad + 1):
+            rest = limit2 - dy * dy
+            if rest < 0:
+                continue    # この行の隔たりではつながり得ない
+            m = int(math.sqrt(rest))
+            while (m + 1) * (m + 1) <= rest:
+                m += 1
+            while m * m > rest:
+                m -= 1
+            dxmax[dy] = m
+        for i, (col, row) in enumerate(frontier):
+            ci = comp[i]
+            for r2 in range(max(0, row - rad), row + 1):
+                cols = row_cells[r2]
+                if not cols:
+                    continue
+                w_ = dxmax[row - r2]
+                if w_ < 0:
+                    continue
+                lo = bisect.bisect_left(cols, col - w_)
+                # 境のマスは行優先の順なので、上（同じ行は左）のマスだけが候補
+                hi = bisect.bisect_right(cols, col + w_) if r2 < row \
+                    else bisect.bisect_left(cols, col)
+                if lo >= hi:
+                    continue
+                base = r2 * width
+                for k in range(lo, hi):
+                    j = grid_index[base + cols[k]]
+                    if comp[j] == ci:
+                        continue
+                    # 小さい成分を大きい成分に取り込む
+                    ri, rj = ci, comp[j]
+                    if len(members[ri]) < len(members[rj]):
+                        ri, rj = rj, ri
+                    for m in members[rj]:
+                        comp[m] = ri
+                    members[ri].extend(members[rj])
+                    members[rj] = []
+                    ci = ri
     groups: Dict[int, List[Tuple[int, int]]] = {}
     for i, cell in enumerate(frontier):
-        groups.setdefault(find(i), []).append(cell)
+        groups.setdefault(comp[i], []).append(cell)
     # 置き場は境のマスそのものではなく、そこから空きの側へ下がった離れた空きのマス。
-    occ = _occupied_bytes(grid, p.map_occupied_min)
-    unk = _unknown_bytes(grid)
+    # 離れているか・一番近い置き場は、地図全体で 1 回求めた表を引くだけにする。
+    nearest = _nearest_clear_cells(grid, clear_bits, p,
+                                   targets=[r * width + c for c, r in frontier])
     out: List[Tuple[float, Pose]] = []
-    seen: List[Tuple[float, float]] = []
+    seen = set()
     for cells in groups.values():
         # まとまりごとに候補を 1 つ出す。目的地に最も近い境のマスから置き場を決めるのが
         # 第一候補。その置き場が試した候補に近い・今の位置に近い・前に出した候補と同じときは、
@@ -1375,11 +1475,11 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
                                                          centers[c][1] - destination.y))
         cand = None
         for rep in ordered:
-            c = _downhill_candidate(grid, rep, occ, unk, p,
+            c = _downhill_candidate(grid, rep, nearest, p,
                                     dest=(destination.x, destination.y))
             if c is None:
                 continue    # 境から explore_view_range_m 以内に置き場が無い境は候補にしない
-            if any(abs(c[0] - sx) < 1e-9 and abs(c[1] - sy) < 1e-9 for sx, sy in seen):
+            if c in seen:
                 continue    # 別のまとまりと同じ置き場（近い境どうし）は 1 つだけ出す
             if math.hypot(c[0] - current_xy[0], c[1] - current_xy[1]) \
                     < p.explore_min_move_m - 1e-9:
@@ -1391,7 +1491,7 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
             break
         if cand is None:
             continue
-        seen.append(cand)
+        seen.add(cand)
         cx, cy = cand
         score = (math.hypot(cx - current_xy[0], cy - current_xy[1])
                  + math.hypot(destination.x - cx, destination.y - cy))
@@ -1479,16 +1579,13 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
         return []
     # まわり explore_clear_m 以内に塞がったマスがある点は外す。分からないマスから
     # explore_clear_m 未満の点も外す（境の候補と同じく離れた点だけ）。
-    clear_rad = int(math.ceil(clear_r / res)) + 1 if clear_r > 0 else 0
+    # 離れているかは、地図全体で 1 回求めた距離の表（_clear_tables）を引くだけにする。
+    clear_bits = _clear_tables(grid, p)[0]
     data = grid.data
     width, height = grid.width, grid.height
     occ_min = p.map_occupied_min
-    occ = _occupied_bytes(grid, occ_min)
-    unk = _unknown_bytes(grid)
     kept = [(col, row, wx, wy) for col, row, wx, wy in cand_cells
-            if _clear_of(occ, width, height, col, row, clear_rad, res, clear_r)
-            and _clear_of(unk, width, height, col, row, clear_rad, res, clear_r,
-                          strict=True)]
+            if clear_bits[row] >> col & 1]
     if not kept:
         return []
     # 見える分からないマスの数を数える。光線は格子の座標でたどる（原点の向きを回す）。

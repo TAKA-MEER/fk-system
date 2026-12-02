@@ -306,6 +306,16 @@ def test_view_min_cells_excludes_candidates_seeing_too_little():
     assert out == []
 
 
+def _time_both(g, current_xy, dest):
+    """境の候補と見通しの候補を両方出す時間（候補が無い場合は失敗させる）。"""
+    import time
+    t0 = time.perf_counter()
+    f = core.frontier_waypoints(g, current_xy, dest, [], Params())
+    v = core.view_waypoints(g, current_xy, dest, [], Params())
+    assert f and v
+    return time.perf_counter() - t0
+
+
 def test_view_and_frontier_within_time_budget_on_300x300_map():
     # 300×300 マス (0.05 m) の地図で、境の候補と見通しの候補を合わせて 0.2 s 以内（§2.10）。
     import time
@@ -321,12 +331,65 @@ def test_view_and_frontier_within_time_budget_on_300x300_map():
             if cx >= 10.2:
                 data[row * w + col] = -1
     g = Grid(0.05, 0.0, 0.0, w, h, data)
-    t0 = time.perf_counter()
-    f = core.frontier_waypoints(g, (1.0, 7.0), Pose(12.0, 7.0, 0.0), [], Params())
-    v = core.view_waypoints(g, (1.0, 7.0), Pose(12.0, 7.0, 0.0), [], Params())
-    dt = time.perf_counter() - t0
-    assert f and v
+    # 3 回のうち一番速いものを取る（混雑した機械での単発計測の揺れを避ける。閾値は同じ）
+    dt = min(_time_both(g, (1.0, 7.0), Pose(12.0, 7.0, 0.0)) for _ in range(3))
     assert dt < 0.2, f"{dt:.3f}s"
+
+
+def test_view_and_frontier_within_time_budget_on_dense_frontier_map():
+    # 境のマスが多い地図（実際の 270×275 マス・0.05 m。縁を乱した中央の空き領域が 1/3 くらい、
+    # その中に分からない穴が数十個、幅 1.5 m の通路を数本）で、境の候補と見通しの候補を
+    # 合わせて 0.15 s 以内（WP-AUTO-18）。境のマスが多いと、候補ごとのまわりの走査では
+    # 時間に収まらない（300×300 の試験では境のマスが少なく検出できない）。
+    import random
+    import time
+    rng = random.Random(42)
+    w, h = 270, 275
+    res = 0.05
+    data = [-1] * (w * h)
+    free = [[False] * w for _ in range(h)]
+    cx0, cy0 = 6.5, 6.875
+    ax, ay = 3.0, 4.6
+    rowjit = [rng.uniform(-0.35, 0.35) for _ in range(h)]
+    coljit = [rng.uniform(-0.35, 0.35) for _ in range(w)]
+    for row in range(h):
+        y = (row + 0.5) * res
+        for col in range(w):
+            x = (col + 0.5) * res
+            v = ((x - cx0) / ax) ** 2 + ((y - cy0) / ay) ** 2
+            if v < 1.0 + rowjit[row] * 0.3 + coljit[col] * 0.3:
+                free[row][col] = True
+    for (y0, y1, x0, x1) in [(2.0, 3.5, 3.0, 10.0), (6.0, 7.5, 3.0, 10.0),
+                             (10.0, 11.5, 3.0, 10.0), (2.0, 11.5, 5.75, 7.25)]:
+        for row in range(h):
+            y = (row + 0.5) * res
+            if not (y0 <= y < y1):
+                continue
+            for col in range(w):
+                x = (col + 0.5) * res
+                if x0 <= x < x1:
+                    free[row][col] = True
+    for row in range(h):
+        for col in range(w):
+            if free[row][col]:
+                data[row * w + col] = 0
+    for _ in range(80):
+        hr = rng.randrange(5, h - 15)
+        hc = rng.randrange(5, w - 15)
+        hh = rng.randrange(4, 12)
+        hw = rng.randrange(4, 12)
+        for row in range(hr, min(hr + hh, h)):
+            for col in range(hc, min(hc + hw, w)):
+                if data[row * w + col] == 0:
+                    data[row * w + col] = -1
+    for row in range(60, 110):
+        data[row * w + 100] = 100
+    for col in range(150, 200):
+        data[200 * w + col] = 100
+    g = Grid(res, 0.0, 0.0, w, h, data)
+    # 3 回のうち一番速いものを取る（混雑した機械での単発計測の揺れを避ける。閾値は同じ）
+    dt = min(_time_both(g, (4.0, 6.9), Pose(12.0, 6.9, 0.0)) for _ in range(3))
+    assert dt < 0.15, f"{dt:.3f}s"
 
 
 def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_95():
