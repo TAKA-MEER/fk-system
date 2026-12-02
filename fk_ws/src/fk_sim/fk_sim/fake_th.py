@@ -48,6 +48,7 @@ class FakeThNode(Node):
         self.declare_parameter('status_period_ms', 100)
         self.declare_parameter('nav_time_ms', 1000)
         self.declare_parameter('departure_check_m', 0.689)
+        self.declare_parameter('departure_inner_check_m', 0.589)
         self.declare_parameter('stop_and_go_ms', 0.0)
         self.declare_parameter('stop_and_go_count', 0)
 
@@ -58,6 +59,7 @@ class FakeThNode(Node):
             status_period_ms=self.get_parameter('status_period_ms').value,
             nav_time_ms=self.get_parameter('nav_time_ms').value,
             departure_check_m=self.get_parameter('departure_check_m').value,
+            departure_inner_check_m=self.get_parameter('departure_inner_check_m').value,
             stop_and_go_ms=self.get_parameter('stop_and_go_ms').value,
             stop_and_go_count=self.get_parameter('stop_and_go_count').value)
         self._map_id_published = None
@@ -130,6 +132,7 @@ class FakeThNode(Node):
         msg.pending_command = mo.pending[1] if mo.pending else ''
         msg.pause_reason = ''             # ThModel は理由を持たない
         msg.blocked = mo.state == 'BLOCKED'
+        msg.blocked_reason = mo.status().blocked_reason
         msg.reentry_required = mo.reentry_required
         msg.v_limit_mps = 0.0
         msg.w_limit_radps = 0.0
