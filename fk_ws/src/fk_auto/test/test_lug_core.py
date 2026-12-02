@@ -101,6 +101,35 @@ def test_estimate_adjacent_panels_not_mixed_up():
         assert abs(pn.front_length_m - 1.0) < 0.05
 
 
+def _pairs_at(*xs):
+    """線に沿った座標 xs の金具の線の対（期待値は手で決める。配置は x 方向）。"""
+    line = core._LugLine([lug(x, 0.0, Pose(0, 0, 0)) for x in xs], 0.0)
+    return sorted((round(a.x, 6), round(b.x, 6)) for a, b in core._pairs_on_line(line, P))
+
+
+def test_pairs_three_adjacent_panels():
+    # 隣り合う 3 面: 隙間 0.14 は lug_between_max_m 以下
+    assert _pairs_at(0, 0.56, 0.7, 1.26, 1.4, 1.96) == [(0.0, 0.56), (0.7, 1.26), (1.4, 1.96)]
+
+
+def test_pairs_middle_panel_unseen():
+    # 間の 1 面が見えない: 隙間 0.84 は離れているので通す（隣の盤が無ければ問わない）
+    assert _pairs_at(0, 0.56, 1.4, 1.96) == [(0.0, 0.56), (1.4, 1.96)]
+
+
+def test_pairs_two_distant_panels():
+    # 離れた 2 面: 隙間 1.94 も通す
+    assert _pairs_at(0, 0.56, 2.5, 3.06) == [(0.0, 0.56), (2.5, 3.06)]
+
+
+def test_pairs_missing_lug_does_not_mix_panels():
+    # 1 個欠け（1.26 が欠け）: (0.7, 1.4) と (1.4, 1.96) のどちらとも取れるので
+    # 2 面を混ぜた対 (0.7, 1.4) を出さず、(0, 0.56) だけ残る
+    pairs = _pairs_at(0, 0.56, 0.7, 1.4, 1.96)
+    assert pairs == [(0.0, 0.56)]
+    assert (0.7, 1.4) not in pairs
+
+
 def test_estimate_missing_lug_ambiguous_no_panel():
     # 金具が 1 個欠けて左右どちらとも対になれる区間は盤を出さない。
     lugs = [lug(0.8, -0.4, Pose(0, 0, 0)), lug(0.8, 0.4, Pose(0, 0, 0)),

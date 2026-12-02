@@ -865,6 +865,16 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
     ordered = sorted(line.members, key=lambda l: l.x * ax + l.y * ay)
     n = len(ordered)
     t = [l.x * ax + l.y * ay for l in ordered]
+
+    def _gap_ok(gap: float) -> bool:
+        """隣の対との隙間（前の対の末尾から次の対の頭まで）を通すか。
+
+        lug_between_max_m 以下（隣り合う盤）か lug_pair_min_m 以上（間に見えていない
+        金具・盤がある、または離れている）なら通す。その間は両方の盤の金具を
+        混ぜる分け方になるので通さない。既定値（0.4 / 0.3）では常に通るが、値を
+        変えたときのために条件として残す。隣の対が無ければ問わない。
+        """
+        return gap <= p.lug_between_max_m + 1e-9 or gap >= p.lug_pair_min_m - 1e-9
     from functools import lru_cache
 
     @lru_cache(maxsize=None)
@@ -875,7 +885,7 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
             return (0, 1)
         cnt, ways = best(i + 1, prev_end)          # i を使わない
         if i + 1 < n:
-            gap_ok = prev_end < 0 or (t[i] - t[prev_end]) <= p.lug_between_max_m + 1e-9
+            gap_ok = prev_end < 0 or _gap_ok(t[i] - t[prev_end])
             pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
             if gap_ok and pair_ok:
                 c2, w2 = best(i + 2, i + 1)
@@ -900,7 +910,7 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
         if count + best(i + 1, prev_end)[0] == optimum:
             walk(i + 1, prev_end, chosen, count)   # i を使わない道でも最適に届く
         if i + 1 < n:
-            gap_ok = prev_end < 0 or (t[i] - t[prev_end]) <= p.lug_between_max_m + 1e-9
+            gap_ok = prev_end < 0 or _gap_ok(t[i] - t[prev_end])
             pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
             if gap_ok and pair_ok:
                 if count + best(i + 2, i + 1)[0] + 1 == optimum:
