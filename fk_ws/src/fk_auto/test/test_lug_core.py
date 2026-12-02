@@ -209,3 +209,106 @@ def test_estimate_height_from_lug_ring():
 def test_estimate_height_default_without_ring_height():
     panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
     assert panels[0].top_height_m == core.TOP_HEIGHT_DEFAULT_M
+
+
+# ---------------------------------------------------------------------------
+# WP-AUTO-14 の場面 A〜D（架空の値。期待値は場面の値から手で書く）
+# 列は y 方向。盤の幅 0.7 m（金具の間隔 0.5 m）。手前の線 x=0.8・奥の線 x=1.6。
+# 機体は x=0 側。手前の金具の first_pose は (0, y)、奥の金具は (3, y)。
+# ---------------------------------------------------------------------------
+
+def _row_lugs(xs, ys, pose_x):
+    return [lug(x, y, Pose(pose_x, y, 0)) for x in xs for y in ys]
+
+
+ROW_Y = (-0.25, 0.25, 0.45, 0.95, 1.15, 1.65, 1.85, 2.35)
+ROW_OCC = [(0.7, -0.4, 1.3, 2.5)]
+
+
+def test_scene_a_false_lug_does_not_steal_row_lug():
+    # 場面 A: 手前の線に 4 面分の金具＋線から 0.4 m 外れた偽の金具 1 個（(1.2, 0.25)）。
+    # 偽の金具は (0.8, 0.25) と 2 個の線を作るが、4 面とも出る。
+    # 偽の金具を台帳の先頭に置く（最初に見つかった線に取られる形）
+    false_lug = LedgerLug(1.2, 0.25, None, 5.0, 5, Pose(0, 0.25, 0))
+    lugs = [false_lug] + _row_lugs([0.8], ROW_Y, 0)
+    # 偽の線に組む金具を見えた回数を多くして、回数で先に取れることも確かめる
+    lugs[1] = LedgerLug(0.8, -0.25, None, 5.0, 5, Pose(0, -0.25, 0))
+    panels = estimate_panels(lugs, make_grid(ROW_OCC), [], P)
+    assert len(panels) == 4
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) < -0.9
+
+
+def test_scene_b_mixed_pair_not_made():
+    # 場面 B: 幅 0.7 m の 4 面。手前は 2 面目の右 (0.95) と 3 面目の左 (1.15) が欠け、
+    # 奥の線は 8 個とも見えている。混ぜた幅の盤は出ない。1・4 面目は出て奥と結ぶ。
+    front_y = (-0.25, 0.25, 0.45, 1.65, 1.85, 2.35)
+    lugs = _row_lugs([0.8], front_y, 0) + _row_lugs([1.6], ROW_Y, 3)
+    # 奥の線の先（x>1.6）も塞がっている地図（背中合わせの列の奥）
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.4, 2.0, 2.5)]), [], P)
+    # 混ぜた対 (0.45, 1.65) の幅 1.4 m ほど・中心 y=1.05 の盤は無い
+    assert all(pn.front_length_m < 0.9 for pn in panels)
+    assert all(abs(pn.y - 1.05) > 0.05 or pn.front_length_m < 0.9 for pn in panels)
+    bound = [pn for pn in panels if pn.depth_measured]
+    assert sorted(round(pn.y, 6) for pn in bound) == [0.0, 2.1]
+    for pn in bound:
+        assert pn.depth_measured
+        assert pn.lugs == 4
+        assert abs(2 * pn.front_half_m - 1.0) < 0.05   # 線の距離 0.8 + 2 × inset 0.1
+
+
+def test_scene_c_back_line_outward_opposite_robot():
+    # 場面 C: 奥の金具も機体側 (x=0) から見えている。奥の線の先（x>1.6）も地図で
+    # 塞がっている（見た側も向こう側も空きでない）。背中合わせで外向きは逆になり、
+    # 手前と奥の対が結ばれて奥行きが線の距離＋2×inset になる。
+    lugs = _row_lugs([0.8], (-0.4, 0.4), 0) + _row_lugs([1.6], (-0.4, 0.4), 0)
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.55, 2.0, 0.55)]), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert math.cos(pn.front_yaw) < -0.9
+    assert abs(2 * pn.front_half_m - 1.0) < 0.05
+
+
+def test_scene_d_single_line_outward_is_seen_side():
+    # 場面 D: 平行な線が 1 本だけなら、外向きは見た側のまま。
+    panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
+    assert math.cos(panels[0].front_yaw) < -0.9
+    assert not panels[0].depth_measured
+
+
+def test_overlap_adjacent_panels_all_kept():
+    # 隣り合う盤が「重なる」とみなされて落ちないこと。幅は対の間隔＋2×inset。
+    # 対 (3.55,4.21)・(4.36,4.91)・(5.06,5.61) → 幅 0.86・0.75・0.75、中心 3.88・4.635・5.335
+    ys = (3.55, 4.21, 4.36, 4.91, 5.06, 5.61)
+    panels = estimate_panels(_row_lugs([0.8], ys, 0), make_grid([(0.7, 3.4, 1.3, 5.8)]), [], P)
+    assert len(panels) == 3
+    assert sorted(round(pn.y, 6) for pn in panels) == [3.88, 4.635, 5.335]
+    assert sorted(round(pn.front_length_m, 6) for pn in panels) == [0.75, 0.75, 0.86]
+
+
+def test_overlap_six_panels_front_and_back_lines_all_kept():
+    # 幅0.74mの盤が6面隙間なく並ぶ（中心の間隔0.7m）。手前の線の対は1・2・4・6面目、
+    # 奥の線の対は3・5面目。6面とも出る（3・5面目は奥の線から奥行き不明として）。
+    front_y = (-0.27, 0.27, 0.43, 0.97, 1.83, 2.37, 3.23, 3.77)
+    back_y = (1.13, 1.67, 2.53, 3.07)
+    lugs = _row_lugs([0.8], front_y, 0) + _row_lugs([1.6], back_y, 3)
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.4, 1.7, 3.9)]), [], P)
+    assert len(panels) == 6
+    assert sorted(round(pn.y, 6) for pn in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.74) < 0.05
+        assert not pn.depth_measured
+
+
+def test_overlap_same_panel_front_and_unbound_back_is_one():
+    # 同じ盤の手前の対と結べなかった奥の対（列に沿って同じ位置）は1面にまとまる。
+    # 奥の対の間隔（0.5m）が手前（0.8m）と違い lug_match_width_m を超えるので結ばない。
+    lugs = [lug(0.6, -0.4, Pose(0, 0, 0)), lug(0.6, 0.4, Pose(0, 0, 0)),
+            lug(1.4, -0.25, Pose(3, 0, math.pi)), lug(1.4, 0.25, Pose(3, 0, math.pi))]
+    panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
