@@ -457,6 +457,7 @@ class SsResponse:
     seen_span_rad: Tuple[float, ...] = ()
     # None なら cleanup_delay_ms / 1000 を結果に入れる。human_override のときは 0
     cleanup_limit_s: Optional[float] = None
+    lugs: Tuple[core.SsLug, ...] = ()
 
 
 class FakeSs(SsPort):
@@ -502,7 +503,8 @@ class FakeSs(SsPort):
                 elif limit is None:
                     limit = self.cleanup_delay_ms / 1000.0
                 self._results.append(SsResult(a["id"], resp.reason, resp.panels,
-                                              resp.seen_from_rad, resp.seen_span_rad, limit))
+                                              resp.seen_from_rad, resp.seen_span_rad, limit,
+                                              resp.lugs))
                 a["stage"] = "cleaning"
                 a["reason"] = resp.reason
                 a["cleanup_at"] = now_ms + self.cleanup_delay_ms
@@ -590,6 +592,77 @@ def facing_ss_rect(world_x: float, world_y: float, front_yaw: float, width_m: fl
 
 
 # ---------------------------------------------------------------------------
+# 場面の金具を返す偽の ss（§2.9。WP-AUTO-12）
+# ---------------------------------------------------------------------------
+
+def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=None,
+                        bias_k=0.0, bias_dir=(1.0, 0.0), false_lugs=(), with_height=True,
+                        conf=0.9, inset_m=0.1, height_m=2.39, pos_std_m=0.02,
+                        yaw_std_deg=1.0, reason="completed"):
+    """場面の盤の四隅の金具から、依頼した時点の機体から見えるものを機体基準で返す responder。
+
+    pose_provider は依頼のたびに呼ばれる、依頼した時点の機体の位置（core.Pose）。
+    panels は (cx, cy, front_yaw, width_m, depth_m) の一覧。金具は各盤の天面の四隅から
+    inset_m 内側（対の間隔 = width_m - 2 * inset_m）。盤の矩形も facing_ss_rect で返す。
+    - hide_back: 機体から見て盤の中心より向こう側の金具（奥の 2 個）を返さない。
+    - max_distance_m: この距離より遠い金具を返さない（None なら依頼の max_distance_m）。
+    - bias_k/bias_dir: 金具の位置を、決まった向きに bias_k × d² だけずらす（d は機体の
+      中心からの水平の距離。距離に比例して大きくなるずれ。重みの試験に使う）。
+    - false_lugs: (x, y) の一覧。盤でない物の上の偽の金具（高さなし）。
+    - with_height: 高さの欄を返さない場面は False（None で返す）。
+    """
+    inset = inset_m
+
+    def _to_body(pose, wx, wy):
+        dx, dy = wx - pose.x, wy - pose.y
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        return (c * dx + s * dy, -s * dx + c * dy)
+
+    def responder(rec):
+        pose = pose_provider()
+        lugs = []
+        rects = []
+        for (cx, cy, fyaw, w, d) in panels:
+            fx, fy = math.cos(fyaw), math.sin(fyaw)
+            rx, ry = -fy, fx
+            half_along = max(0.0, w / 2.0 - inset)
+            half_depth = max(0.0, d / 2.0 - inset)
+            corners = []
+            for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                corners.append((cx + sa * half_along * rx - sd * half_depth * fx,
+                                cy + sa * half_along * ry - sd * half_depth * fy))
+            for (wx, wy) in corners:
+                # 盤の中心より向こう側か（機体から見て）
+                past_center = ((wx - cx) * (pose.x - cx) + (wy - cy) * (pose.y - cy)) < 0.0
+                if hide_back and past_center:
+                    continue
+                dist = math.hypot(wx - pose.x, wy - pose.y)
+                limit = max_distance_m if max_distance_m is not None else (rec.max_distance_m or 5.0)
+                if dist > limit:
+                    continue
+                bx, by = _to_body(pose, wx, wy)
+                rel = (math.atan2(by, bx) - rec.azimuth_from_rad) % (2.0 * math.pi)
+                if rec.azimuth_span_rad < 2.0 * math.pi - 1e-6 and rel > rec.azimuth_span_rad:
+                    continue
+                # 距離に比例して大きくなるずれ（決まった向きに d² に比例）
+                if bias_k:
+                    bx += bias_dir[0] * bias_k * dist * dist
+                    by += bias_dir[1] * bias_k * dist * dist
+                lugs.append(core.SsLug(bx, by, height_m if with_height else None, conf))
+            # 矩形は今までどおり返す
+            rect = facing_ss_rect(cx, cy, fyaw, w, d, pose, pos_std_m=pos_std_m,
+                                  yaw_std_deg=yaw_std_deg)
+            if math.hypot(rect.x_m, rect.y_m) <= (rec.max_distance_m or 5.0):
+                rects.append(rect)
+        for (wx, wy) in false_lugs:
+            bx, by = _to_body(pose, wx, wy)
+            lugs.append(core.SsLug(bx, by, None, conf))
+        return SsResponse(reason if (lugs or rects) else "no_lugs", tuple(rects),
+                          (rec.azimuth_from_rad,), (rec.azimuth_span_rad,), lugs=tuple(lugs))
+    return responder
+
+
+# ---------------------------------------------------------------------------
 # FakeArm（AT_PANEL の行を試験するための小さな測定機構。Python の中だけの名前）
 # ---------------------------------------------------------------------------
 
@@ -605,6 +678,7 @@ class FakeArm(ArmPort):
         self.stowed: Optional[bool] = True
         self.starts: List[str] = []
         self.start_sides: List[str] = []
+        self.start_depth_known: List[bool] = []
         self.cancels = 0
         self.pauses: List[bool] = []
         self._now = 0.0
@@ -632,9 +706,10 @@ class FakeArm(ArmPort):
     def arm_stowed(self) -> Optional[bool]:
         return self.stowed
 
-    def start_work(self, panel_id: str, side: str = "front") -> bool:
+    def start_work(self, panel_id: str, side: str = "front", depth_known: bool = True) -> bool:
         self.starts.append(panel_id)
         self.start_sides.append(side)
+        self.start_depth_known.append(depth_known)
         self._work = {"due": self._now + self.work_ms,
                       "result": ArmResult(panel_id, self.outcome[0], self.outcome[1])}
         return True

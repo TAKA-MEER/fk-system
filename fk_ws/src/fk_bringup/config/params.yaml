@@ -40,3 +40,19 @@ auto_runner:
     row_gap_max_m: 0.3
     footprint_half_m: 0.275
     map_occupied_min: 1
+    lug_layout: false
+    lug_conf_min: 0.5
+    lug_merge_m: 0.08
+    lug_sigma0_m: 0.01
+    lug_sigma_k: 0.001
+    lug_line_tol_m: 0.05
+    lug_face_max_m: 0.3
+    lug_pair_min_m: 0.3
+    lug_pair_max_m: 1.4
+    lug_between_max_m: 0.4
+    lug_match_along_m: 0.1
+    lug_match_width_m: 0.1
+    lug_edge_inset_m: 0.1
+    lug_inside_check_m: 0.2
+    lug_ring_above_top_m: 0.04
+    panel_depth_min_m: 0.5

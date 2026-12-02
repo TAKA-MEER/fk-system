@@ -216,6 +216,8 @@ class Runner:
         self._survey_rects: Dict[str, core.MapRect] = {}   # 配置図の盤ごとの矩形（盤前の補い用）
         self._rows: List[List[str]] = []
         self._unseen: List[Tuple[float, float]] = []
+        self._lug_ledger: List[core.LedgerLug] = []       # 金具の台帳（§2.9。地図の座標）
+        self._lug_map_id = ""                              # 台帳を持っている地図の世代
 
         self._reentry_seen = False
         self._stop_id: Optional[str] = None
@@ -438,7 +440,8 @@ class Runner:
         if self._arm is None:
             return None
         if command == "arm.start":
-            return "ok" if self._arm.start_work(kw["panel_id"], kw.get("side", "front")) else None
+            return "ok" if self._arm.start_work(kw["panel_id"], kw.get("side", "front"),
+                                               kw.get("depth_known", True)) else None
         if command == "arm.cancel":
             self._arm.cancel_work()
             return "ok"
@@ -608,6 +611,7 @@ class Runner:
         self._job = None
         self._abort = None
         self._back_wait = []          # 入り直しで配置図を作り直したら背面側の待ちも捨てる
+        self._lug_ledger, self._lug_map_id = [], ""   # 地図を作り直したら台帳も捨てる（§2.9）
         self._phase = "REENTRY"
 
     def _to_idle(self) -> None:
@@ -620,6 +624,7 @@ class Runner:
         self._cur, self._queue, self._queue_side, self._cur_side, self._back_wait = "", [], [], "", []
         self._layout_map_id, self._layout_panels, self._core_panels = "", [], {}
         self._survey_rects = {}
+        self._lug_ledger, self._lug_map_id = [], ""
         self._rows, self._unseen = [], []
         self._survey_reason = ""
         self._abort = None
@@ -853,6 +858,9 @@ class Runner:
             front_doubt=edge.front_doubt, row_id=row_id, depth_measured=rect.depth_measured)
 
     def _set_layout(self, snap, result: Optional[SsResult], th_req: Optional[core.ThStatus]) -> None:
+        if self.p.lug_layout:                # §2.9。ss の矩形を使わず金具から盤を推定する
+            self._set_layout_lug(snap, result, th_req)
+            return
         self._layout_panels, self._core_panels, self._rows, self._unseen = [], {}, [], []
         self._survey_rects = {}
         self._layout_map_id = th_req.map_instance_id if th_req is not None else (
@@ -875,6 +883,60 @@ class Runner:
             self._layout_panels.append(self._panel_view(pid, ss_rect, rect, edge, row_of.get(pid, "")))
             self._core_panels[pid] = cp
             self._survey_rects[pid] = rect
+
+    # --- 配置図（金具の道。§2.9） ---
+
+    def _lug_grid(self) -> core.Grid:
+        grid = self._th.grid() if self._th else None
+        if grid is not None:
+            return grid
+        # 地図が無いときは分からないマスだけの地図（盤を捨てない。奥行きの見当はつかない）
+        return core.Grid(0.5, -25.0, -25.0, 100, 100, [-1] * (100 * 100))
+
+    def _lug_view(self, panel: core.Panel, row_id: str) -> PanelView:
+        return PanelView(
+            panel_id=panel.panel_id, x=panel.x, y=panel.y, front_yaw=panel.front_yaw,
+            width_m=panel.front_length_m, depth_m=2.0 * panel.front_half_m,
+            top_height_m=panel.top_height_m, pos_std_m=0.0, yaw_std_deg=0.0, lugs=panel.lugs,
+            confident=True, ss_front_known=False, ss_front_yaw=0.0, front_doubt=False,
+            row_id=row_id, depth_measured=panel.depth_measured)
+
+    def _set_layout_lug(self, snap, result: Optional[SsResult],
+                        th_req: Optional[core.ThStatus]) -> None:
+        prev_panels = list(self._core_panels.values())
+        self._layout_panels, self._core_panels, self._rows, self._unseen = [], {}, [], []
+        self._survey_rects = {}
+        self._layout_map_id = th_req.map_instance_id if th_req is not None else (
+            snap.th.map_instance_id if snap.th is not None else "")
+        if result is None:
+            return
+        req = Pose(th_req.x, th_req.y, th_req.yaw)
+        mp = core.to_map(result.panels, req, result.seen_from_rad, result.seen_span_rad)
+        self._unseen = list(mp.unseen)
+        # ID の引き継ぎは estimate_panels が行う（前の盤で渡す。_lug_panels は現在の
+        # _core_panels を使うので、ここでは prev を渡し直す）
+        map_id = self._layout_map_id
+        if map_id != self._lug_map_id:
+            self._lug_ledger, self._lug_map_id = [], map_id
+        new_lugs = [core.lug_to_map(l, req) for l in result.lugs
+                    if l.conf >= self.p.lug_conf_min]
+        self._lug_ledger = core.merge_lugs(self._lug_ledger, new_lugs, self.p, first_pose=req)
+        panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev_panels, self.p)
+        cps = []
+        for pn in panels:
+            if pn.panel_id:
+                pid = pn.panel_id
+            else:
+                self._panel_seq += 1
+                pid = f"P{self._panel_seq:03d}"
+            cps.append(core.Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m,
+                                  pn.front_length_m, pn.depth_measured, pn.lugs,
+                                  pn.top_height_m))
+        self._rows = core.group_rows(cps, self.p.row_yaw_tol_rad, self.p.row_gap_max_m)
+        row_of = {pid: f"R{i + 1}" for i, r in enumerate(self._rows) for pid in r}
+        for cp in cps:
+            self._layout_panels.append(self._lug_view(cp, row_of.get(cp.panel_id, "")))
+            self._core_panels[cp.panel_id] = cp
 
     # --- GOAL ---
 
@@ -946,6 +1008,9 @@ class Runner:
             self._gate_reason = "camera_pose_unknown"
             return
         req = Pose(done.th_req.x, done.th_req.y, done.th_req.yaw)
+        if self.p.lug_layout:                # §2.9。台帳に足して作り直す
+            self._recheck_lug(req, res)
+            return
         mp = core.to_map(res.panels, req, res.seen_from_rad, res.seen_span_rad)
         if not mp.panels:
             self._skip(SkipEvent.TOP_NOT_FOUND)
@@ -977,6 +1042,62 @@ class Runner:
         # 着いたあとの位置合わせは盤前の作業の側が直接制御の動きで行う（Spec-auto.md §1）。
         # 立ち位置を求め直しても目的地は出し直さず、そのまま盤前の作業へ進む。
         self._enter("AT_PANEL")
+
+    def _recheck_lug(self, req: Pose, res: SsResult) -> None:
+        """背面側・正面側とも同じ（§2.9）。台帳に足して作り直し、引き継いだ ID の盤が
+        あればその盤（無ければ top_not_found）。背面側で奥の金具が見えて
+        depth_measured が真になれば奥の点を測る。偽のままなら top_not_found
+        （背面側の点は「届かず」）。"""
+        map_id = self._layout_map_id
+        if map_id != self._lug_map_id:
+            self._lug_ledger, self._lug_map_id = [], map_id
+        new_lugs = [core.lug_to_map(l, req) for l in res.lugs
+                    if l.conf >= self.p.lug_conf_min]
+        self._lug_ledger = core.merge_lugs(self._lug_ledger, new_lugs, self.p, first_pose=req)
+        prev = list(self._core_panels.values())
+        panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev, self.p)
+        cur = next((pn for pn in panels if pn.panel_id == self._cur), None)
+        if cur is None:
+            self._skip(SkipEvent.TOP_NOT_FOUND)
+            return
+        if self._cur_side == "back" and not cur.depth_measured:
+            self._skip(SkipEvent.TOP_NOT_FOUND)
+            return
+        # 作り直した盤のうち、ID を引き継いだ盤は新しい値で置き換え、新しく出た盤は
+        # 新しい ID を付けて足す（SURVEY と同じ）。作り直しで出なくなった盤は、
+        # 選択と回る順・結果がその ID を持っているので前の値のまま残す。
+        # 列（group_rows）も作り直して配信し直す。回る順（待ちの並び）は変えない。
+        fresh = []
+        for pn in panels:
+            if pn.panel_id:
+                fresh.append(core.Panel(pn.panel_id, pn.x, pn.y, pn.front_yaw, pn.front_half_m,
+                                        pn.front_length_m, pn.depth_measured, pn.lugs,
+                                        pn.top_height_m))
+            else:
+                self._panel_seq += 1
+                fresh.append(core.Panel(f"P{self._panel_seq:03d}", pn.x, pn.y, pn.front_yaw,
+                                        pn.front_half_m, pn.front_length_m, pn.depth_measured,
+                                        pn.lugs, pn.top_height_m))
+        fresh_ids = {pn.panel_id for pn in fresh}
+        for pn in fresh:
+            self._core_panels[pn.panel_id] = pn
+        # 作り直しで出なくなった盤は _core_panels に残る（前の値のまま消さない）
+        all_panels = [self._core_panels[pid] for pid in self._ordered_pids(fresh)]
+        self._rows = core.group_rows(all_panels, self.p.row_yaw_tol_rad, self.p.row_gap_max_m)
+        row_of = {pid: f"R{i + 1}" for i, r in enumerate(self._rows) for pid in r}
+        views = []
+        for pn in all_panels:
+            views.append(self._lug_view(pn, row_of.get(pn.panel_id, "")))
+        self._layout_panels = views
+        self._enter("AT_PANEL")
+
+    def _ordered_pids(self, fresh: List[core.Panel]) -> List[str]:
+        """配置図の盤の並び（今あった順に、新しい盤を末尾に足す）。"""
+        ids = [v.panel_id for v in self._layout_panels]
+        for pn in fresh:
+            if pn.panel_id not in ids:
+                ids.append(pn.panel_id)
+        return ids
 
     def _recheck_back(self, old, mp, res) -> None:
         """背面側の認識し直し（§2.6）。match_back で選び、merge_back で配置図の盤を直す。
@@ -1015,8 +1136,11 @@ class Runner:
 
     def _do_at_panel(self, snap):
         if not self._work_started:
-            if core._mechanism_absent(snap, self.p) or self._emit("arm.start", snap, panel_id=self._cur,
-                                                           side=self._cur_side or "front") is None:
+            cur_panel = self._core_panels.get(self._cur)
+            depth_known = cur_panel.depth_measured if cur_panel is not None else True
+            if core._mechanism_absent(snap, self.p) or self._emit(
+                    "arm.start", snap, panel_id=self._cur, side=self._cur_side or "front",
+                    depth_known=depth_known) is None:
                 self._maybe_queue_back()       # 正面側の AT_PANEL が終わった（測定機構なしの道）
                 self._skip(SkipEvent.MECHANISM_ABSENT)   # 測定機構なしの道（設計書 §2.3）
                 return

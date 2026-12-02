@@ -51,6 +51,7 @@ class SsResult:
     seen_from_rad: Tuple[float, ...] = ()
     seen_span_rad: Tuple[float, ...] = ()
     cleanup_limit_s: Optional[float] = None   # 後片付けの完了を待ってよい上限（s）。None は知らされていない
+    lugs: Tuple[core.SsLug, ...] = ()         # 拾った吊り金具（§2.9。依頼した時点の機体基準）
 
 
 @dataclass(frozen=True)
@@ -152,8 +153,10 @@ class ArmPort(ABC):
         今のところ使わない。"""
 
     @abstractmethod
-    def start_work(self, panel_id: str, side: str = "front") -> bool:
-        """盤前の作業を始める。side は訪問の側（front / back）。受けなければ False。"""
+    def start_work(self, panel_id: str, side: str = "front", depth_known: bool = True) -> bool:
+        """盤前の作業を始める。side は訪問の側（front / back）。depth_known は奥行きが
+        分かっているか（§2.9。正面側で奥行きが分からなければ手前の 2 隅だけ測る）。
+        受けなければ False。"""
 
     @abstractmethod
     def cancel_work(self) -> None:
@@ -187,7 +190,7 @@ class NoMechanism(ArmPort):
     def arm_stowed(self) -> Optional[bool]:
         return True   # 腕は無い（腕の条件は満たしているとみなす。Spec-auto.md §7）
 
-    def start_work(self, panel_id: str, side: str = "front") -> bool:
+    def start_work(self, panel_id: str, side: str = "front", depth_known: bool = True) -> bool:
         return False
 
     def cancel_work(self) -> None:
