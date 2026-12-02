@@ -1063,11 +1063,41 @@ class Runner:
         if self._cur_side == "back" and not cur.depth_measured:
             self._skip(SkipEvent.TOP_NOT_FOUND)
             return
-        self._core_panels[self._cur] = cur
-        for k, v in enumerate(self._layout_panels):
-            if v.panel_id == self._cur:
-                self._layout_panels[k] = self._lug_view(cur, v.row_id)
+        # 作り直した盤のうち、ID を引き継いだ盤は新しい値で置き換え、新しく出た盤は
+        # 新しい ID を付けて足す（SURVEY と同じ）。作り直しで出なくなった盤は、
+        # 選択と回る順・結果がその ID を持っているので前の値のまま残す。
+        # 列（group_rows）も作り直して配信し直す。回る順（待ちの並び）は変えない。
+        fresh = []
+        for pn in panels:
+            if pn.panel_id:
+                fresh.append(core.Panel(pn.panel_id, pn.x, pn.y, pn.front_yaw, pn.front_half_m,
+                                        pn.front_length_m, pn.depth_measured, pn.lugs,
+                                        pn.top_height_m))
+            else:
+                self._panel_seq += 1
+                fresh.append(core.Panel(f"P{self._panel_seq:03d}", pn.x, pn.y, pn.front_yaw,
+                                        pn.front_half_m, pn.front_length_m, pn.depth_measured,
+                                        pn.lugs, pn.top_height_m))
+        fresh_ids = {pn.panel_id for pn in fresh}
+        for pn in fresh:
+            self._core_panels[pn.panel_id] = pn
+        # 作り直しで出なくなった盤は _core_panels に残る（前の値のまま消さない）
+        all_panels = [self._core_panels[pid] for pid in self._ordered_pids(fresh)]
+        self._rows = core.group_rows(all_panels, self.p.row_yaw_tol_rad, self.p.row_gap_max_m)
+        row_of = {pid: f"R{i + 1}" for i, r in enumerate(self._rows) for pid in r}
+        views = []
+        for pn in all_panels:
+            views.append(self._lug_view(pn, row_of.get(pn.panel_id, "")))
+        self._layout_panels = views
         self._enter("AT_PANEL")
+
+    def _ordered_pids(self, fresh: List[core.Panel]) -> List[str]:
+        """配置図の盤の並び（今あった順に、新しい盤を末尾に足す）。"""
+        ids = [v.panel_id for v in self._layout_panels]
+        for pn in fresh:
+            if pn.panel_id not in ids:
+                ids.append(pn.panel_id)
+        return ids
 
     def _recheck_back(self, old, mp, res) -> None:
         """背面側の認識し直し（§2.6）。match_back で選び、merge_back で配置図の盤を直す。
