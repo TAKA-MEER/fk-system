@@ -187,12 +187,15 @@ def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
                 data[row * g.width + col] = 100
             if -4.5 <= cx < -4.4 and (2.0 <= cy < 3.5):
                 data[row * g.width + col] = -1
-    for col in range(g.width):
-        data[col] = 100
-        data[(g.height - 1) * g.width + col] = 100
+    # 縁は光線の刻み（0.2 m）より厚くする。薄い縁は光線が飛び越えて範囲の外を数えてしまう。
+    for row in range(3):
+        for col in range(g.width):
+            data[row * g.width + col] = 100
+            data[(g.height - 1 - row) * g.width + col] = 100
     for row in range(g.height):
-        data[row * g.width] = 100
-        data[row * g.width + g.width - 1] = 100
+        for col in range(3):
+            data[row * g.width + col] = 100
+            data[row * g.width + g.width - 1 - col] = 100
     w.th.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
                            g.origin_yaw)
     rejected = []

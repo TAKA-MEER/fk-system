@@ -98,6 +98,7 @@ class Params:
     explore_view_range_m: float = 6.0
     explore_view_rays: int = 72
     explore_view_min_cells: int = 40
+    explore_view_sep_m: float = 1.5
 
 
 # ---------------------------------------------------------------------------
@@ -1331,8 +1332,11 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
       explore_clear_m 以内に塞がったマスがある点は外す（境の候補と同じ）。
     - その点から explore_view_range_m 以内に見える分からないマスの数
       （explore_view_rays 本の光線を地図の上でたどり、塞がったマスで止める）を
-      数え、explore_view_min_cells 以上のものを返す。
+      数え、explore_view_min_cells 以上のものを返す。光線が地図の範囲の外へ
+      出たら、そこから先は範囲の外のマス（解像度と同じ大きさ）として数える。
     - 順は見える数の多い順、同じなら今の位置から近い順。向きは目的地へ向く。
+    - 見える数の多い順に取り、すでに取った候補から explore_view_sep_m 以内の
+      候補は外す（同じあたりで explore_max_goals を使い切らないため）。
     - 今の位置から explore_min_move_m 未満、試した候補から explore_tried_m 以内
       の点は外す（境の候補と同じ）。
     """
@@ -1373,9 +1377,9 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
         return []
     # 見える分からないマスの数を数える。光線は格子の座標でたどる（原点の向きを回す）。
     n_rays = int(p.explore_view_rays)
-    # 光線は少なくとも 0.1 m 刻みでたどる（細かい地図で計算の時間が膨らむため。
+    # 光線は少なくとも 0.2 m 刻みでたどる（細かい地図で計算の時間が膨らむため。
     # 計算の時間。§2.10）。1 マスの地図では刻みは 1 マスそのものになる。
-    ray_step = max(res, 0.1)
+    ray_step = max(res, 0.2)
     max_steps = int(math.ceil(p.explore_view_range_m / ray_step))
     step_cells = ray_step / res
     # 世界の向きの光線を格子の座標へ回す（格子座標 = 回転 -origin_yaw をかけたもの）。
@@ -1390,11 +1394,13 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
     range_rad = int(math.ceil(p.explore_view_range_m / res)) + 1
     scored: List[Tuple[int, float, float, float]] = []
     for col, row, wx, wy in kept:
-        # 見通し範囲の正方形に分からないマスが min_cells 未満なら光線をたどらない
-        # （正方形は円を含むので、見える数の上限になる）
+        # 見通し範囲の正方形に分からないマス（範囲の外のマスを含む）が min_cells
+        # 未満なら光線をたどらない（正方形は円を含むので、見える数の上限になる）
         c0, c1 = max(0, col - range_rad), min(width - 1, col + range_rad)
-        ub = 0
-        for r2 in range(max(0, row - range_rad), min(height, row + range_rad + 1)):
+        r0c, r1c = max(0, row - range_rad), min(height - 1, row + range_rad)
+        side = 2 * range_rad + 1
+        ub = side * side - (c1 - c0 + 1) * (r1c - r0c + 1)  # 範囲の外のマス
+        for r2 in range(r0c, r1c + 1):
             ub += unk[r2 * width + c0:r2 * width + c1 + 1].count(1)
             if ub >= p.explore_view_min_cells:
                 break
@@ -1402,28 +1408,36 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
             continue
         seen = set()
         seen_add = seen.add
+        floor = math.floor
         for sx, sy in ray_steps:
             x, y = col + 0.5, row + 0.5
             for _step in range(max_steps):
                 x += sx
                 y += sy
-                if x < 0 or y < 0:
-                    break
-                c2, r2 = int(x), int(y)
-                if c2 >= width or r2 >= height:
-                    break
-                idx = r2 * width + c2
-                val = data[idx]
-                if val >= occ_min:
-                    break
-                if val < 0:
-                    seen_add(idx)
+                c2, r2 = floor(x), floor(y)
+                if 0 <= c2 < width and 0 <= r2 < height:
+                    idx = r2 * width + c2
+                    val = data[idx]
+                    if val >= occ_min:
+                        break
+                    if val < 0:
+                        seen_add(idx)
+                else:
+                    # 地図の範囲の外: 解像度と同じ大きさの分からないマスとして数える
+                    seen_add((c2, r2))
         if len(seen) >= p.explore_view_min_cells:
             dist = math.hypot(wx - current_xy[0], wy - current_xy[1])
             scored.append((len(seen), dist, wx, wy))
     scored.sort(key=lambda e: (-e[0], e[1]))
+    # 見える数の多い順に取り、すでに取った候補から explore_view_sep_m 以内のものは外す
+    sep = p.explore_view_sep_m
+    taken: List[Tuple[float, float]] = []
     out: List[Pose] = []
     for _cnt, _dist, wx, wy in scored:
+        if sep > 0 and any((wx - tx) ** 2 + (wy - ty) ** 2 < (sep - 1e-9) ** 2
+                           for tx, ty in taken):
+            continue
+        taken.append((wx, wy))
         yaw = wrap_angle(math.atan2(destination.y - wy, destination.x - wx))
         out.append(Pose(wx, wy, yaw))
     return out

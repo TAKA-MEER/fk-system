@@ -134,7 +134,8 @@ def test_needs_explore_outside_map_enters():
 
 def _gap_grid():
     """1 マス 0.5 m、20×12。x=5 の壁（塞がった列）に幅 1.5 m の切れ目（y=2.5..4.0）。
-    西（x>5）は分からない、東は空き。"""
+    西（x>5）は分からない、東は空き。縁のマスは塞がったマスにする
+    （縁の外の分からないマスで北や南の点が候補にならないように）。"""
     w, h = 20, 12
     data = [0] * (w * h)
     for r in range(h):
@@ -143,6 +144,12 @@ def _gap_grid():
                 data[r * w + c] = -1 if r in (5, 6, 7) else 100
             elif c > 10:
                 data[r * w + c] = -1
+    for c in range(w):
+        data[c] = 100
+        data[(h - 1) * w + c] = 100
+    for r in range(h):
+        data[r * w] = 100
+        data[r * w + w - 1] = 100
     return Grid(0.5, 0.0, 0.0, w, h, data)
 
 
@@ -163,8 +170,9 @@ def _find(poses, x, y):
 
 def test_view_candidate_in_front_of_gap_ranks_above_far_point():
     # 切れ目の正面の点 (4.75,3.25) は切れ目から見える分からないマスが多いので先頭。
-    # 同じ y で遠い点 (1.25,3.25) より上位になる。
-    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    # 同じ y で遠い点 (1.25,3.25) より上位になる。間引きは別に縛るので sep=0.5 で回す。
+    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [],
+                              _view_params(explore_view_sep_m=0.5))
     near = _find(out, 4.75, 3.25)
     far = _find(out, 1.25, 3.25)
     assert near == 0
@@ -185,8 +193,9 @@ def test_view_rays_stop_at_occupied_cells_wall_beyond_is_not_counted():
     for r in range(g.height):
         data[r * g.width + 10] = -1
     g2 = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data, g.origin_yaw)
-    out2 = core.view_waypoints(g2, (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
-    assert _find(out2, 4.75, 0.75) is not None
+    out2 = core.view_waypoints(g2, (0.25, 3.25), Pose(8.0, 3.25, 0.0), [],
+                               _view_params(explore_view_sep_m=0.5))
+    assert _find(out2, 4.75, 1.25) is not None
 
 
 def test_view_rays_stop_at_solid_wall_no_candidate_behind_it():
@@ -200,9 +209,46 @@ def test_view_rays_stop_at_solid_wall_no_candidate_behind_it():
                 data[r * w + c] = 100
             elif c > 10:
                 data[r * w + c] = -1
+    for c in range(w):
+        data[c] = 100
+        data[(h - 1) * w + c] = 100
+    for r in range(h):
+        data[r * w] = 100
+        data[r * w + w - 1] = 100
     g = Grid(0.5, 0.0, 0.0, w, h, data)
     out = core.view_waypoints(g, (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
     assert out == []
+
+
+def test_view_candidate_in_front_of_gap_beyond_map_edge_ranks_first():
+    """地図の範囲の西の端が切れ目の途中にある場面（切れ目の向こうは範囲の外）。
+
+    1 マス 0.5 m、12×12。西端の 2 列（x<1.0）が壁で、y=3.0..3.5 の 1 マスの切れ目だけ
+    通る。西（x<0）は地図の範囲の外。縁のマスは塞がったマスにする。切れ目の正面の点
+    (1.25,3.25) は切れ目を通って範囲の外の分からないマスを一番多く見るので 1 番目になる。
+    """
+    w, h = 12, 12
+    data = [0] * (w * h)
+    for r in range(h):
+        for c in range(w):
+            if c <= 1:
+                data[r * w + c] = 0 if r == 6 else 100
+            if r == 0 or r == h - 1 or c == w - 1:
+                data[r * w + c] = 100
+    g = Grid(0.5, 0.0, 0.0, w, h, data)
+    out = core.view_waypoints(g, (4.75, 3.25), Pose(-2.0, 3.25, 0.0), [], _view_params())
+    assert out, "切れ目の向こうが範囲の外でも候補が出ない"
+    assert (round(out[0].x, 2), round(out[0].y, 2)) == (1.25, 3.25), [
+        (round(p.x, 2), round(p.y, 2)) for p in out]
+
+
+def test_view_candidates_are_separated_by_explore_view_sep_m():
+    # 返る候補どうしが explore_view_sep_m（既定 1.5 m）以上離れている
+    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    assert len(out) >= 2
+    for i, a in enumerate(out):
+        for b in out[i + 1:]:
+            assert math.hypot(a.x - b.x, a.y - b.y) >= 1.5 - 1e-9, (a, b)
 
 
 def test_view_min_cells_excludes_candidates_seeing_too_little():
