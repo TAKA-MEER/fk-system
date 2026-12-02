@@ -101,6 +101,35 @@ def test_disappeared_panel_stays_in_layout():
     assert by_id["P002"].x == before["P002"].x
 
 
+def test_front_recheck_with_corridor_false_lugs_keeps_id_to_at_panel():
+    # 正面側の RECHECK で、通路の偽の金具（手前の線から機体側へ 0.6 m の所に
+    # 列に沿って 2 対）を含む金具が返っても、その盤の ID が引き継がれ AT_PANEL へ
+    # 進む（top_not_found にならない）。AT_PANEL の進み方は、測定機構なしの道で
+    # front の結果が no_mechanism で出ることで確かめる。
+    w = World([], params=LUG_PARAMS)
+    w.th.model.grid = make_grid(GRID2)
+    base_front = scene_lug_responder(w.pose, PANELS2, hide_back=True)
+    corridor = scene_lug_responder(w.pose, PANELS2, hide_back=True,
+                                   false_lugs=[(2.0, -0.5), (2.0, 0.5), (2.0, 0.9), (2.0, 1.9)])
+
+    def responder(rec):
+        is_recheck = rec.azimuth_span_rad < 2 * math.pi - 1e-6
+        return (corridor if is_recheck else base_front)(rec)
+    w.ss.responder = responder
+    w.to_select()
+    assert w.ids() == ["P001", "P002"]
+    w.start(["P001"])
+    # RECHECK で ID を引き継いで AT_PANEL へ進めば front の結果が出る。
+    # 引き継げなければ top_not_found になる。
+    w.until(lambda: w.results_side()[:1] == [("P001", "SKIPPED", "no_mechanism", "front")])
+    assert w.ids() == ["P001", "P002"]
+    layout = w.runner.get_layout()
+    by_id = {p.panel_id: p for p in layout.panels}
+    assert abs(by_id["P001"].y - 0.0) < 0.1
+    assert by_id["P001"].lugs == 2
+    assert not by_id["P001"].depth_measured
+
+
 def test_survey_from_lugs_and_back_recheck_measures_depth():
     w = lug_world(hide_back=True)
     w.to_select()
