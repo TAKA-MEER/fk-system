@@ -168,6 +168,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_layout` | — | `false` | 2026-12-02（[-auto.md](DetailedDesign-auto.md) §2.9。`true` で ss の金具から盤を推定する。ss が金具を返す版が入ったら既定を `true` にし、この設定ごと消す） |
 | `lug_conf_min` | — | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた） |
 | `lug_merge_m` | m | 0.08 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。別の場所から見た同じ金具の差は 5 cm 以内だった） |
+| `lug_sigma0_m` | m | 0.01 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。金具の位置の重みの σ の距離によらない分。sim で近くの誤差が約 1 cm） |
+| `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
 | `lug_face_max_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。外向きを地図で確かめる距離） |
 | `lug_pair_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。1 面の金具の対の間隔の下限） |
