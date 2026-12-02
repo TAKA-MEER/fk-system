@@ -451,27 +451,32 @@ def test_chooses_grid_point_clear_of_walls_and_panels_and_is_deterministic():
     assert first["pose_source"] == "auto"
     assert first["visible_panels"] == ["P001"]
     x, y, yaw = first["pose"]
-    # 壁の内側の面（wall_t/2=0.075）から半径（0.36+0.2=0.56）離れていること。
-    assert 0.075 + 0.56 <= x <= 10.0 - 0.075 - 0.56
-    assert 0.075 + 0.56 <= y <= 8.0 - 0.075 - 0.56
+    # 壁の内側の面（wall_t/2=0.075）から置ける円の半径
+    # （th の確認の距離 0.689 と robot_radius 0.36 の大きい方 + 余裕 0.2 = 0.889）だけ離れていること。
+    assert 0.075 + 0.889 <= x <= 10.0 - 0.075 - 0.889
+    assert 0.075 + 0.889 <= y <= 8.0 - 0.075 - 0.889
     # 盤の箱（x 4.5〜5.5, y 4.5〜5.5）に半径分当たっていないこと（独立計算）。
     dx = max(abs(x - 5.0) - 0.5, 0.0)
     dy = max(abs(y - 5.0) - 0.5, 0.0)
-    assert math.hypot(dx, dy) >= 0.56
+    assert math.hypot(dx, dy) >= 0.889
     # 向きは盤の中心（5, 5）へ（独立計算）。
     assert abs(yaw - math.atan2(5.0 - y, 5.0 - x)) < 1e-9
     # 見える盤 1 枚のときの置き場は、盤までの距離が短い所が勝つ。
-    # (5, 3.75) は盤の中心まで 1.25 m で当たらない（下に計算）。
-    assert math.hypot(5.0 - x, 5.0 - y) <= math.hypot(5.0 - 5.0, 5.0 - 3.75) + 1e-9
+    # (5, 3.75) は盤の矩形まで hypot(0, 0.75) = 0.75 m で、0.889 未満なので置けない。
+    # (5, 3.5) は盤の矩形まで 1.0 m で当たらない。
+    assert math.hypot(5.0 - x, 5.0 - y) <= math.hypot(5.0 - 5.0, 5.0 - 3.5) + 1e-9
 
 
 def test_tie_break_picks_nearest_max_distance_point():
     # 左右対称の 2 枚。両方見えて、見える盤までのいちばん遠い距離が短い所は
-    # 中心軸の直下 (5, 4)（中心までの距離 sqrt(1^2+1^2)=1.414...）。
+    # 中心軸の直下 (5, 3.75)（中心までの距離 sqrt(1^2+1.25^2)）。
+    # (5, 4) の方が中心までの距離（sqrt(2)）は短いが、盤の矩形まで
+    # hypot(0.5, 0.5) = 0.707 m で 0.889 未満なので置けない（独立計算）。
+    # (5, 3.75) は盤の矩形まで hypot(0.5, 0.75) = 0.901 m で当たらない。
     scene_data = pose_scene([axis_panel("P001", 4.0, 5.0), axis_panel("P002", 6.0, 5.0)])
     robot = start_pose.choose_start_pose(scene_data, 5.0, 3.1, 0.36)
     assert robot["visible_panels"] == ["P001", "P002"]
-    assert robot["pose"][:2] == [5.0, 4.0], robot["pose"]
+    assert robot["pose"][:2] == [5.0, 3.75], robot["pose"]
 
 
 def test_given_pose_is_used_unchanged_with_reasons():
@@ -522,7 +527,7 @@ def test_build_scene_auto_and_given_writes_robot_keys(tmp_path, monkeypatch):
 
 def test_chosen_pose_clear_of_obstacle_by_radius():
     # 盤にいちばん近い良い所（格子順で最初に当たる (3.75, 5.0)）を台車が占める。
-    # 障害物を無視するとそこが選ばれるが、選ばれた置き場は半径（0.36+0.2）だけ離れる。
+    # 障害物を無視するとそこが選ばれるが、選ばれた置き場は半径（0.889）だけ離れる。
     scene_data = pose_scene(
         [axis_panel("P001", 5.0, 5.0)],
         obstacles=[{"center": [3.75, 5.0], "size": [1.0, 1.0, 0.4], "yaw": 0.0}])
@@ -532,17 +537,17 @@ def test_chosen_pose_clear_of_obstacle_by_radius():
     # 障害物の矩形（x 3.25〜4.25, y 4.5〜5.5）までの距離（独立計算。回転なし）。
     dx = max(abs(x - 3.75) - 0.5, 0.0)
     dy = max(abs(y - 5.0) - 0.5, 0.0)
-    assert math.hypot(dx, dy) >= 0.56 - 1e-9, robot["pose"]
+    assert math.hypot(dx, dy) >= 0.889 - 1e-9, robot["pose"]
 
 
 def test_chosen_pose_clear_of_wall_by_radius():
     # 盤を西の壁際に置く。壁に寄るほど盤に近くなるが、壁の内側の面
-    # （x=0.075）から半径（0.36+0.2）だけ離れた所までが置ける。
+    # （x=0.075）から半径（0.889）だけ離れた所までが置ける。
     scene_data = pose_scene([axis_panel("P001", 1.6, 4.0)])
     robot = start_pose.choose_start_pose(scene_data, 5.0, 3.1, 0.36)
     assert robot["visible_panels"] == ["P001"]
     x = robot["pose"][0]
-    assert x - 0.075 >= 0.56 - 1e-9, robot["pose"]
+    assert x - 0.075 >= 0.889 - 1e-9, robot["pose"]
 
 
 def test_own_panel_box_does_not_block_when_camera_below_top():
@@ -558,3 +563,90 @@ def test_own_panel_box_does_not_block_when_camera_below_top():
     scene_data = pose_scene([axis_panel("P001", 5.0, 5.0)])
     visible, hidden = start_pose.visible_panels_at(scene_data, 5.0, 3.0, 5.0, 2.0)
     assert visible == ["P001"] and hidden == [], (visible, hidden)
+
+
+# --- WP-SIM-14: 置ける所の円を th の発進前の確認の距離の外にする ---
+
+
+def test_start_pose_keeps_th_clearance_in_narrow_single_row_room():
+    # 盤が 1 列の狭い部屋（盤は幅 0.8・奥行 1.0、中心 (5, 2)。西の面は x=4.6）。
+    # 格子点 (4.0, 2.0) は盤の面から 0.6 m で、昔の半径（0.36+0.2=0.56）なら置けるが、
+    # 新しい円（0.889）では置けない（独立計算: 盤の矩形までの距離 0.6 m）。
+    panel = {"id": "P001", "center": [5.0, 2.0], "front_yaw": -1.5707963267948966,
+             "width": 0.8, "depth": 1.0, "height": 2.35, "label": ""}
+    scene_data = pose_scene(
+        [panel],
+        obstacles=[{"center": [8.0, 3.0], "size": [1.0, 1.0, 0.4], "yaw": 0.0}],
+        size=(10.0, 4.0))
+    robot = start_pose.choose_start_pose(scene_data, 5.0, 3.1, 0.36)
+    assert robot["visible_panels"] == ["P001"]
+    x, y = robot["pose"][:2]
+    assert robot["pose"][:2] != [4.0, 2.0], robot["pose"]  # 0.6 m の所に置かない
+    # 選ばれた置き場の機体の中心から、盤・壁・障害物の箱まで 0.889 m 以上（独立計算）。
+    # 盤の矩形（x 4.6〜5.4, y 1.5〜2.5）:
+    dx = max(abs(x - 5.0) - 0.4, 0.0)
+    dy = max(abs(y - 2.0) - 0.5, 0.0)
+    assert math.hypot(dx, dy) >= 0.889 - 1e-9, robot["pose"]
+    # 壁の内側の面（壁の厚さ 0.15 の半分。部屋 x 0〜10, y 0〜4）:
+    assert x - 0.075 >= 0.889 - 1e-9 and 10.0 - 0.075 - x >= 0.889 - 1e-9, robot["pose"]
+    assert y - 0.075 >= 0.889 - 1e-9 and 4.0 - 0.075 - y >= 0.889 - 1e-9, robot["pose"]
+    # 障害物の矩形（x 7.5〜8.5, y 2.5〜3.5。回転なし）:
+    dx = max(abs(x - 8.0) - 0.5, 0.0)
+    dy = max(abs(y - 3.0) - 0.5, 0.0)
+    assert math.hypot(dx, dy) >= 0.889 - 1e-9, robot["pose"]
+
+
+def test_robot_radius_larger_than_clear_distance_wins():
+    # robot_radius（0.9 m）が th の確認の距離（0.689 m）より大きいときは、
+    # そちらに余裕を足した半径（0.9+0.2=1.1 m）が使われる。
+    scene_data = pose_scene([axis_panel("P001", 5.0, 5.0)])
+    robot = start_pose.choose_start_pose(scene_data, 5.0, 3.1, 0.9)
+    assert robot["visible_panels"] == ["P001"]
+    x, y = robot["pose"][:2]
+    # 盤の箱（x 4.5〜5.5, y 4.5〜5.5）まで 1.1 m 以上（独立計算）。
+    dx = max(abs(x - 5.0) - 0.5, 0.0)
+    dy = max(abs(y - 5.0) - 0.5, 0.0)
+    assert math.hypot(dx, dy) >= 1.1 - 1e-9, robot["pose"]
+    # 壁の内側の面（x=0.075）から 1.1 m 以上。
+    assert x - 0.075 >= 1.1 - 1e-9, robot["pose"]
+    # 誤って 0.889 の円で置けば 1.1 未満の所に置けるはずの所に、置かれていること。
+    # (3.5, 5.0) は盤の矩形まで 1.0 m: 0.889 の円なら当たらないが、1.1 の円では当たる。
+    assert robot["pose"][:2] != [3.5, 5.0], robot["pose"]
+
+
+def test_given_pose_unchanged_via_resolve(tmp_path):
+    # 記述に robot があるときは今までどおり（置き場を変えない）。
+    ss_repo, nav2 = fake_configs(tmp_path)
+    scene_data = pose_scene([axis_panel("P001", 5.0, 5.0)],
+                            robot={"pose": [6.0, 1.0, 0.5]})
+    robot = start_pose.resolve_robot(scene_data, ss_repo, nav2)
+    assert robot["pose"] == [6.0, 1.0, 0.5]
+    assert robot["pose_source"] == "given"
+
+
+def test_public_room_pose_satisfies_new_clearance(tmp_path, monkeypatch):
+    # public_room は記述に robot が無い。生成器が選んだ置き場が、
+    # 新しい決まり（盤・壁・障害物の箱まで 0.889 m 以上）で置ける所であること。
+    monkeypatch.delenv("BLENDER", raising=False)
+    ss_repo, nav2 = fake_configs(tmp_path)
+    out, _ = scene.build_scene(PUBLIC_ROOM, out_dir=os.path.join(str(tmp_path), "pr_o"),
+                               ss_repo=ss_repo, nav2_params=nav2)
+    answer = json.load(open(os.path.join(out, "scene.json"), encoding="utf-8"))
+    assert answer["robot"]["pose_source"] == "auto"
+    x, y = answer["robot"]["pose"][:2]
+    # 盤の箱は scene.json の天面四隅の外接矩形（90 度回転なので盤の矩形そのもの）。
+    for p in answer["panels"]:
+        xs = [c[0] for c in p["top_corners"].values()]
+        ys = [c[1] for c in p["top_corners"].values()]
+        dx = max(min(xs) - x, 0.0, x - max(xs))
+        dy = max(min(ys) - y, 0.0, y - max(ys))
+        assert math.hypot(dx, dy) >= 0.889 - 1e-9, (p["id"], answer["robot"]["pose"])
+    # 壁の内側の面。記述の部屋は x 0〜12, y 0〜8、壁の厚さ 0.15（内側の面は 0.075）。
+    assert x - 0.075 >= 0.889 - 1e-9 and 12.0 - 0.075 - x >= 0.889 - 1e-9
+    assert y - 0.075 >= 0.889 - 1e-9 and 8.0 - 0.075 - y >= 0.889 - 1e-9
+    # 障害物は記述の矩形（回転なし）。
+    for ob in yaml.safe_load(open(PUBLIC_ROOM, encoding="utf-8"))["obstacles"]:
+        cx, cy = ob["center"]
+        dx = max(abs(x - cx) - ob["size"][0] / 2, 0.0)
+        dy = max(abs(y - cy) - ob["size"][1] / 2, 0.0)
+        assert math.hypot(dx, dy) >= 0.889 - 1e-9, answer["robot"]["pose"]

@@ -12,6 +12,13 @@ Blender も ROS 2 も要らない。`build_scene`（`__main__.py`）から呼ば
 （`load_locator_params`）。機体の半径は th の `nav2_params_sim.yaml` の
 `robot_radius`（`load_robot_radius`）。読めなければ止める（既定の数字で
 黙って進めない）。
+
+置ける所の円（`_fits` の radius）は、th の Gazebo の `robot_radius` と
+th の発進・旋回前の確認の距離（0.689 m。角が描く円の外接半径 0.389 m
+＋ 0.3 m）の大きい方に余裕 0.2 m を足したもの（DetailedDesign-sim.md
+§3.1、WP-SIM-14）。確認の距離は th の設定から読める所が無いため
+定数で持つ（出どころ: th `Spec-measure.md` §4.4・fk `Spec-open.md`
+`FK-V7`）。
 """
 
 import math
@@ -24,6 +31,10 @@ from . import model, world as world_mod
 EPS = 1e-9
 DISTANCE_MARGIN_M = 0.3   # 探す距離から引く余裕（既定 0.3 m）
 FOOTPRINT_MARGIN_M = 0.2  # 機体の半径に足す余裕（既定 0.2 m）
+# th の発進・旋回前の確認の距離（機体の中心から。角が描く円の外接半径 0.389 m ＋ 0.3 m）。
+# th の設定から読める所が無いので定数で持つ
+# （出どころ: th Spec-measure.md §4.4・fk Spec-open.md `FK-V7`）。
+TH_CLEAR_DISTANCE_M = 0.689
 GRID_STEP_M = 0.25        # 置ける所を探す格子の幅（既定 0.25 m）
 
 
@@ -223,7 +234,9 @@ def choose_start_pose(scene, search_distance_m, camera_height_m, robot_radius_m,
     → 格子の順（x が外側、内側が y。どちらも昇順）。向きは見える盤の中心の
     平均へ。同じ記述からは同じ置き場。
     """
-    radius = robot_radius_m + footprint_margin_m
+    # 置ける所の円: th の発進前の確認の距離（0.689 m）と `robot_radius` の大きい方 ＋ 余裕。
+    # 確認の距離より近いと、最初の指示を th が `corner_obstacle` で断る（WP-SIM-14）。
+    radius = max(robot_radius_m, TH_CLEAR_DISTANCE_M) + footprint_margin_m
     room = scene["room"]
     xs = _grid_values(room["size_x"], grid_step_m)
     ys = _grid_values(room["size_y"], grid_step_m)
