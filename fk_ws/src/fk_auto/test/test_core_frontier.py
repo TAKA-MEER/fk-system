@@ -22,23 +22,26 @@ def xy(poses):
     return [(round(p.x, 3), round(p.y, 3)) for p in poses]
 
 
-def test_only_frontier_cells_are_candidates():
-    # 左 3 列が空き、右 3 列が分からない。境は x=2 の列か地図の縁（x=0 の列）だけ。
-    # 中の空き（x=1）は候補に含まれない。
+def test_candidates_are_downhill_of_frontier_not_frontier_cells():
+    # 左 3 列が空き、右 3 列が分からない（WP-AUTO-18）。候補は境のマスそのものではなく、
+    # 境から空きの側へ下がった、境でない空きのマス（x=1 の列・縁でない行）。境の列
+    # (x=2.5) でも地図の縁 (x=0.5) でもない。分からないマス（x>=3 の列の中心 3.5）から
+    # すべて explore_clear_m=0.5 以上（実際は 2.0 m）離れている。
     g = grid(["...???"] * 6)
     out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), [], P)
-    got = xy(out)
-    assert (2.5, 2.5) in got and (0.5, 2.5) in got
-    assert (1.5, 2.5) not in got          # 中の空きマス（境でない）
+    got = set(xy(out))
+    assert got == {(1.5, 1.5), (1.5, 2.5), (1.5, 3.5), (1.5, 4.5)}
+    for x, y in got:
+        assert x != 2.5 and x != 0.5          # 境のマスでも縁でもない
+        assert math.hypot(x - 3.5, 0.0) >= 0.5
     # 向きは目的地へ向く
     for p in out:
         assert abs(core.wrap_angle(p.yaw - math.atan2(2.5 - p.y, 5.5 - p.x))) < 1e-9
 
 
-def test_occupied_near_candidate_excludes_it_unknown_does_not():
-    # 境の列 x=2 の y=2（中心 2.5,2.5）のまわり 0.5 m に塞がったマス（1.5,2.5）がある候補は外す。
-    # ほかの候補は残る。分からないマス（x>=3）は塞がったマスとして数えないので、
-    # そのせいで外れる候補は無い。
+def test_candidates_stay_clear_of_occupied_and_unknown_cells():
+    # 塞がったマス（中心 1.5,2.5）のまわり 0.5 m の候補は外れる。分からないマスからも
+    # explore_clear_m 未満の候補は外れる。候補はそのどちらからも 0.5 m 以上離れる。
     g = grid([
         "...???",
         "...???",
@@ -48,59 +51,90 @@ def test_occupied_near_candidate_excludes_it_unknown_does_not():
         "...???",
     ])
     out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), [], P)
-    got = xy(out)
-    assert (2.5, 2.5) not in got          # 塞がったマスがまわりにある
-    assert (2.5, 1.5) in got              # 塞がったマスから 1.0 m 離れている
-    assert (2.5, 3.5) in got
+    for p in out:
+        assert math.hypot(p.x - 1.5, p.y - 2.5) > 0.5          # 塞がったマスから
+        assert math.hypot(p.x - 3.5, p.y - 2.5) >= 0.5        # 分からないマスから
+    # 塞がったマスに隣接する内側のマス (1.5,2.5) は塞がったマスそのものなので候補でない
+    assert (1.5, 2.5) not in set(xy(out))
+
+
+def test_border_with_unseen_occupied_beyond_keeps_candidates_clear_of_it():
+    # 境の先（分からない列の次）0.5 m に見えていない塞がったマスがある場面（WP-AUTO-18）。
+    # 1 マス 1.0 m、10×10。cols 0-3 が空き、col 4 が分からない、col 5 が塞がり、
+    # cols 6-9 が分からない。候補は分からない列（中心 4.5）からも塞がったマス
+    # （中心 5.5）からも explore_clear_m=0.95 以上離れるので、発進前の確認の
+    # 距離 0.689 m よりも離れている。境のマス（中心 3.5）は候補にしない。
+    w = 10
+    data = []
+    for r in range(10):
+        row = []
+        for c in range(10):
+            row.append(0 if c <= 3 else 100 if c == 5 else -1)
+        data.extend(row)
+    g = Grid(1.0, 0.0, 0.0, w, 10, data)
+    out = core.frontier_waypoints(g, (0.5, 4.5), Pose(9.5, 4.5, 0.0), [], Params())
+    assert out
+    occ_cx, occ_cy = 5.5, 4.5
+    for p in out:
+        assert p.x != 3.5                       # 境のマスそのものは候補でない
+        assert math.hypot(p.x - occ_cx, p.y - occ_cy) >= 0.689
+        assert math.hypot(p.x - 4.5, p.y - 4.5) >= 0.95 - 1e-9   # 分からないマスから
 
 
 def test_order_is_current_to_candidate_plus_candidate_to_destination():
-    # 1 行の地図。境の候補は (2.5,0.5) と縁の (0.5,0.5)。今の位置 (0.5,0.5)・目的地 (5.5,0.5) では
-    # (2.5,0.5): 2.0 + 3.0 = 5.0、(0.5,0.5) は今の位置から 0.5 m 未満なので外れる（次の試験）。
-    # 目的地を逆向きにすると順が変わることも確かめる。
-    g = grid(["...???"] * 3)
-    out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 0.5, 0.0), [], P)
-    # (1.5,0.5) と (2.5,0.5) は同点（1.0+4.0 = 2.0+3.0 = 5.0）で先頭 2 つになる
-    assert set(xy(out)[:2]) == {(1.5, 0.5), (2.5, 0.5)}
-    out2 = core.frontier_waypoints(g, (5.5, 0.5), Pose(0.5, 0.5, 0.0), [], P)
-    # (0.5,0.5) は目的地そのもの（今の位置からは遠い）で先頭になる:
-    # (0.5,0.5): 5.0 + 0.0 = 5.0、(2.5,0.5): 3.0 + 2.0 = 5.0。同点なので順は問わない。
-    assert xy(out2)[0] == (0.5, 0.5)      # 目的地そのもの（5.0+0.0）が最短
-    assert set(xy(out2)[:2]) == {(0.5, 0.5), (1.5, 0.5)}
+    # 6×6 の地図。候補は (1.5,1.5)〜(1.5,4.5)。今の位置 (0.5,0.5)・目的地 (5.5,5.5) での
+    # スコアは候補ごとに (今の位置→候補) + (候補→目的地)。y が小さいほど先になる。
+    g = grid(["...???"] * 6)
+    out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 5.5, 0.0), [], P)
+    assert xy(out) == [(1.5, 1.5), (1.5, 2.5), (1.5, 3.5), (1.5, 4.5)]
+    # 順はスコアの小さい順になる（目的地を逆側にすると逆に近い候補が先になる）
+    out2 = core.frontier_waypoints(g, (5.5, 5.5), Pose(0.5, 5.5, 0.0), [], P)
+    # (1.5,4.5): 4.12 + 1.0 = 5.12 と最も小さい（目的地に近い候補が先になる）
+    assert xy(out2)[0] == (1.5, 4.5)
 
 
 def test_tried_candidate_within_tried_m_is_excluded():
-    g = grid(["...???"] * 3)
-    tried = [Pose(2.5, 1.5, 0.0)]
-    out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 1.5, 0.0), tried, P)
-    got = xy(out)
-    assert (2.5, 1.5) not in got          # 試した候補そのもの（0 m 以内）
-    assert (2.5, 0.5) in got              # 1.0 m 離れている（tried_m=0.5 の外）
+    g = grid(["...???"] * 6)
+    tried = [Pose(1.5, 2.5, 0.0)]
+    out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), tried, P)
+    got = set(xy(out))
+    assert (1.5, 2.5) not in got               # 試した候補そのもの（0 m 以内）
+    assert (1.5, 1.5) in got                   # 1.0 m 離れている（tried_m=0.5 の外）
+    assert (1.5, 3.5) in got
     # tried_m を 1.0 にすると 1.0 m 離れた候補も外れる（「以内は外す」）
     p2 = Params(explore_cluster_m=0.5, explore_clear_m=0.5,
                 explore_min_move_m=0.5, explore_tried_m=1.0)
-    got2 = xy(core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 1.5, 0.0), tried, p2))
-    assert (2.5, 0.5) not in got2
+    got2 = set(xy(core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), tried, p2)))
+    assert (1.5, 1.5) not in got2 and (1.5, 3.5) not in got2
+    assert (1.5, 4.5) in got2                  # 2.0 m 離れている
 
 
 def test_candidate_closer_than_min_move_to_current_is_excluded():
-    g = grid(["...???"])
-    # 今の位置 (2.4,0.5) から境の候補 (2.5,0.5) は 0.1 m（min_move_m=0.5 未満）なので外れる
-    out = core.frontier_waypoints(g, (2.4, 0.5), Pose(5.5, 0.5, 0.0), [], P)
-    assert (2.5, 0.5) not in xy(out)
+    g = grid(["...???"] * 6)
+    # 今の位置 (1.4,2.5) から候補 (1.5,2.5) は 0.1 m（min_move_m=0.5 未満）なので外れる
+    out = core.frontier_waypoints(g, (1.4, 2.5), Pose(5.5, 2.5, 0.0), [], P)
+    assert (1.5, 2.5) not in set(xy(out))
+    assert (1.5, 1.5) in set(xy(out))          # 1.0 m 離れている
 
 
-def test_cluster_picks_cell_closest_to_destination_and_no_frontier_returns_empty():
-    # cluster_m=1.5 で境のマスを 1 つにまとめると、目的地に最も近い 1 マスだけが候補になる
+def test_cluster_picks_cell_closest_to_destination():
+    # cluster_m=1.5 で境のマスを 1 つにまとめると候補は 1 つになる。目的地に最も近い
+    # 境のマス（中心 2.5,2.5）から下がった (1.5,2.5)（縁の行なので (1.5,1.5) になる）。
     g = grid(["...???"] * 3)
     p = Params(explore_cluster_m=1.5, explore_clear_m=0.5,
                explore_min_move_m=0.5, explore_tried_m=0.5)
     out = core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), [], p)
-    # 上下の縁のマスがつないで境は 1 まとまり。目的地に最も近い (2.5,2.5) だけが候補
-    assert xy(out) == [(2.5, 2.5)]
-    # 今の位置が候補の上にある候補は min_move 未満で外れる
-    out2 = core.frontier_waypoints(g, (2.5, 2.5), Pose(5.5, 2.5, 0.0), [], p)
-    assert (2.5, 2.5) not in xy(out2)
+    assert xy(out) == [(1.5, 1.5)]
+
+
+def test_no_candidate_within_view_range_excludes_that_frontier():
+    # 置き場が境から explore_view_range_m 以内に出ない境は候補にしない。range を 0.5 m に
+    # すると、境（x=2 の列）から置き場（x=1 の列の中心）までの 1.0 m が範囲の外で、
+    # 候補は 1 つも出ない。
+    g = grid(["...???"] * 6)
+    p = Params(explore_cluster_m=0.5, explore_clear_m=0.5, explore_min_move_m=0.5,
+               explore_tried_m=0.5, explore_view_range_m=0.5)
+    assert core.frontier_waypoints(g, (0.5, 0.5), Pose(5.5, 2.5, 0.0), [], p) == []
 
 
 # --- needs_explore（中継に入る判定。§2.10）---
@@ -179,6 +213,21 @@ def test_view_candidate_in_front_of_gap_ranks_above_far_point():
     assert far is not None and far > near
     # 向きは目的地へ向く
     assert abs(core.wrap_angle(out[0].yaw - math.atan2(3.25 - out[0].y, 8.0 - out[0].x))) < 1e-9
+
+
+def test_view_candidates_stay_clear_of_unknown_cells():
+    # WP-AUTO-18: 分からないマスから explore_clear_m 未満の点は見通しの候補にならない。
+    # 切れ目の正面の点 (4.75,3.25) は分からないマスの中心（5.25,3.25）から 0.5 m。
+    # explore_clear_m=0.5（ちょうど）では候補に残り、0.75 では外れる。
+    out05 = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [],
+                                _view_params(explore_view_sep_m=0.5))
+    assert _find(out05, 4.75, 3.25) is not None
+    out075 = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [],
+                                 _view_params(explore_clear_m=0.75, explore_view_sep_m=0.5))
+    assert _find(out075, 4.75, 3.25) is None
+    for p in out075:
+        # 分からないマスの中心（5.25,3.25 ほか）から 0.75 m 以上離れている
+        assert math.hypot(p.x - 5.25, p.y - 3.25) >= 0.75 - 1e-9
 
 
 def test_view_rays_stop_at_occupied_cells_wall_beyond_is_not_counted():
@@ -298,12 +347,16 @@ def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_95():
     dest = Pose(3.0, 1.0, 0.0)
     p72 = Params(explore_clear_m=0.72)
     out = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p72)
-    # 切れ目の中（x=1.875 の境）に候補が出る。両側の塞がったマスの中心から 0.75 m > 0.72
-    assert any(round(p.x, 3) == 1.875 for p in out), xy(out)
-    # 既定（0.95。WP-AUTO-17）では切れ目の中の候補が 1 つも出ない（0.75 < 0.95 で外れる）
+    # WP-AUTO-18: 候補は境のマス（x=1.875）ではなく、空きの側へ下がったマス。
+    # (1.375, 0.875) は分からない列の中心（2.125）から 0.75 m、塞がった行の中心
+    # （y=0.125 / 1.875）から 0.75 m で、どちらも 0.72 m 以上離れている。
+    assert any(round(p.x, 3) == 1.375 for p in out), xy(out)
+    assert not any(round(p.x, 3) == 1.875 for p in out), xy(out)
+    # 既定（0.95）では、切れ目の内側のどの候補も塞がった行から 0.75 m しか離れず、
+    # 候補が 1 つも出ない（WP-AUTO-17 の意図。狭い所に中継を置かない）。
     out_def = core.frontier_waypoints(g, (0.125, 1.0), dest, [], Params())
-    assert not any(round(p.x, 3) == 1.875 for p in out_def), xy(out_def)
+    assert out_def == []
     # 0.89 でも同じ（0.75 < 0.89 で外れる）
     p89 = dataclasses.replace(Params(), explore_clear_m=0.89)
     out89 = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p89)
-    assert not any(round(p.x, 3) == 1.875 for p in out89), xy(out89)
+    assert out89 == []
