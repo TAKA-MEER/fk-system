@@ -80,6 +80,7 @@ class ThModel:
         self.corner_direction_obstacle = False  # 試験用: 走り出す向きに物がある（受けて BLOCKED）
         self._blocked_reason = ""        # BLOCKED の理由（th §6.9。BLOCKED でない間は空）
         self._goal_dir = 0.0             # 走り出す向き（目的地への方位）
+        self._departure_pending = False  # 走り出す向きの確認を次に済ませるか（止まった状態からのみ）
         self.pending: Optional[Tuple[str, str]] = None   # (command_id, command) 目的地を持っている間
         self.pending_command_id = ""
         self._seen_ids: set = set()        # 受理した command_id（th が動いている間は覚える）
@@ -144,17 +145,21 @@ class ThModel:
             # 止まっては進む: 止まった時間のあと NAV に戻って走行を続ける
             # （塞がっている・地図の外のときは戻らない）
             self._blocked_until = None
-            if not self.blocked and not self._goal_unplannable \
-                    and not self._goal_blocked() and not self._direction_blocked():
+            if not self.blocked and not self._goal_unplannable and not self._goal_blocked():
                 self.state = "NAV"
                 self._blocked_reason = ""
+                self._departure_pending = True   # BLOCKED から走り直す前にも向きを確認する
         if self.mode == "AUTO_MEASURE" and self.state in ("NAV", "ALIGN"):
             if self.state == "NAV":
-                # 着く所の確認・走り出す向きの確認（th §6.9）。走行中も着く所は見る
+                # 着く所の確認（走行中も見る）・走り出す向きの確認（止まった状態からのみ。th §6.9）
                 if self._goal_blocked():
                     self._enter_blocked("goal_obstacle")
-                elif self._direction_blocked():
+                    self._departure_pending = False
+                elif self._departure_pending and self._direction_blocked():
                     self._enter_blocked("corner_obstacle")
+                    self._departure_pending = False
+                elif self._departure_pending:
+                    self._departure_pending = False   # 向きの確認は出発のとき一度だけ
                 elif self.blocked or self._goal_unplannable:
                     self._enter_blocked("path_unknown" if self._goal_unplannable
                                         else "path_blocked")
@@ -441,13 +446,16 @@ class ThModel:
             v = core._grid_cell(self.grid, args["x"], args["y"])
             self._goal_unplannable = v is None or v < 0   # 地図の外・分からない所へは引かない
             self.state = "NAV"              # 塞がっていれば次の周期で BLOCKED
+            self._departure_pending = True
             return
         if cmd == "meas.reroute":
             self.state = "NAV"              # 目的地はもとの指示のまま。塞がっていれば次で BLOCKED
+            self._departure_pending = True
         elif cmd == "meas.start":
             # 止める前が NAV・BLOCKED なら NAV、ALIGN なら ALIGN、ほかは WAIT（th §6.2）
             prev = self._prev_state
             self.state = "NAV" if prev in ("NAV", "BLOCKED") else "ALIGN" if prev == "ALIGN" else "WAIT"
+            self._departure_pending = self.state == "NAV"
             self._prev_state = None
         elif cmd == "meas.stop":
             self._pause()
