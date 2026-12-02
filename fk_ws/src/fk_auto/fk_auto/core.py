@@ -615,8 +615,10 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
     線からの外れが lug_line_tol_m 以内の金具を同じ線にする。2 個以上の線をまず抽出し、
     残った 1 個は「L 字の 3 個（奥が 1 個）」の段 5 のため、1 個だけの線として残す
     （その線の向きは段 5 で手前の線の向きと平行なものとして扱う）。
-    候補の取り方は、見た側に空きがある線（盤の列の線）を先に取る。盤を横切る
-    対角の線（前と奥の金具を結ぶ線）は、見た側が盤の内側で空きが無いので後回しになる。
+    候補の取り方は、最も多くの金具が並ぶ線（段 1）を先に取る。列の線から外れた
+    偽の金具と組んだ短い線に列の金具を取らせないため。同じ数の線の中では、
+    見た側に空きがある線（盤の列の線）を先に取る。盤を横切る対角の線（前と奥の
+    金具を結ぶ線）は、見た側が盤の内側で空きが無いので後回しになる。
     """
     remaining = list(lugs)
     lines: List[_LugLine] = []
@@ -643,9 +645,11 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
                     wrap_angle(cand_dir - math.pi / 2.0)
                 good = _has_free_toward(grid, members, seen_normal, p)
                 mean_count = sum(l.count for l in members) / len(members)
-                # （見た側に空き, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
-                score = (1 if good else 0, mean_count, len(pairs),
-                         -(len(members) - 2 * len(pairs)), len(members))
+                # （見た側に空き, 金具の数, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
+                # 見た側に空きのある線を先に取る（横切る線は見た側が盤の内側で空きが無い）。
+                # その中で最も多くの金具が並ぶ線を先に取る（段 1。短い線に列の金具を取らせない）。
+                score = (1 if good else 0, len(members), mean_count, len(pairs),
+                         -(len(members) - 2 * len(pairs)))
                 if best is None or score > best[0]:
                     best = (score, members, cand_dir)
         if best is None:
@@ -656,6 +660,57 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
     for l in remaining:
         lines.append(_LugLine([l], 0.0))
     return lines
+
+
+def _back_to_back(lines: Sequence[_LugLine], p: Params):
+    """背中合わせの線の組（段 2）を返す。
+
+    {id(line): (outward, [counterpart lugs])}。平行な別の線が
+    panel_depth_min_m〜panel_depth_max_m の距離にあれば背中合わせとし、外向きは
+    相手の線と逆の側（相手の線からこの線への法線）にする。候補が複数あれば
+    距離の最も近い線で外向きを決める。対の内側の確かめ（段 3）には、距離の
+    範囲内にある全候補の金具を使う。
+    """
+    result = {}
+    cents = {}
+    for line in lines:
+        cents[id(line)] = (sum(l.x for l in line.members) / len(line.members),
+                           sum(l.y for l in line.members) / len(line.members))
+    for line in lines:
+        d = line.dir_rad
+        nx, ny = math.cos(wrap_angle(d + math.pi / 2.0)), math.sin(wrap_angle(d + math.pi / 2.0))
+        cx, cy = cents[id(line)]
+        found = []
+        for other in lines:
+            if other is line:
+                continue
+            diff = abs(angle_diff(other.dir_rad, d))
+            if diff > p.row_yaw_tol_rad and abs(math.pi - diff) > p.row_yaw_tol_rad:
+                continue
+            ox, oy = cents[id(other)]
+            dist = abs((cx - ox) * nx + (cy - oy) * ny)
+            if not (p.panel_depth_min_m - 1e-9 <= dist <= p.panel_depth_max_m + 1e-9):
+                continue
+            # 列に沿った金具の範囲が重なる線だけを同じ盤の背中合わせとする
+            # （隣の盤の線は距離が範囲内でも、列に沿って離れている）
+            ax, ay = math.cos(d), math.sin(d)
+            ts = [l.x * ax + l.y * ay for l in line.members]
+            to = [l.x * ax + l.y * ay for l in other.members]
+            if max(min(ts), min(to)) > min(max(ts), max(to)) + 1e-9:
+                continue
+            found.append((dist, other))
+        if not found:
+            continue
+        found.sort(key=lambda e: e[0])
+        _, nearest = found[0]
+        ox, oy = cents[id(nearest)]
+        sign = 1.0 if (cx - ox) * nx + (cy - oy) * ny >= 0.0 else -1.0
+        outward = math.atan2(sign * ny, sign * nx)
+        counterparts = []
+        for _, other in found:
+            counterparts.extend(other.members)
+        result[id(line)] = (outward, counterparts)
+    return result
 
 
 def _line_outward(grid: Grid, line: _LugLine, p: Params) -> float:
@@ -674,7 +729,7 @@ def _line_outward(grid: Grid, line: _LugLine, p: Params) -> float:
     return normals[seen]
 
 
-def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
+def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset()) -> List[Tuple[LedgerLug, LedgerLug]]:
     """線の上の金具を線に沿って並べ、隣り合う 2 個を 1 面の対にする（段 3）。
 
     対の間隔は lug_pair_min_m〜lug_pair_max_m、隣の対との隙間は lug_between_max_m 以下
@@ -708,7 +763,7 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
         if i + 1 < n:
             gap_ok = prev_end < 0 or _gap_ok(t[i] - t[prev_end])
             pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
-            if gap_ok and pair_ok:
+            if gap_ok and pair_ok and (i, i + 1) not in forbidden:
                 c2, w2 = best(i + 2, i + 1)
                 c2 += 1
                 if c2 > cnt:
@@ -733,7 +788,7 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
         if i + 1 < n:
             gap_ok = prev_end < 0 or _gap_ok(t[i] - t[prev_end])
             pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
-            if gap_ok and pair_ok:
+            if gap_ok and pair_ok and (i, i + 1) not in forbidden:
                 if count + best(i + 2, i + 1)[0] + 1 == optimum:
                     chosen.append((i, i + 1))
                     walk(i + 2, i + 1, chosen, count + 1)
@@ -745,6 +800,43 @@ def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug
     for sol in optimal[1:]:
         common &= set(sol)
     return [(ordered[i], ordered[j]) for (i, j) in sorted(common)]
+
+
+def _pairs_on_line_filtered(line: _LugLine, counterparts: Sequence[LedgerLug],
+                            p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
+    """2 面を混ぜた対を捨て、ほかの分け方を探し直す（段 3）。
+
+    背中合わせの線（counterparts）の金具が、対の内側（列に沿って両端から
+    lug_match_along_m より内）に 2 個以上入る対は、隣り合う 2 面を混ぜた対として
+    捨てる。その対を禁止して分け方を探し直す。同 じ盤の奥の金具なら両端と
+    そろうので内側に入らない。1 個だけの内側の金具は、列に沿ってずれた奥の
+    対の金具でも起こるため捨てない（場面 B は 2 面の境目の 2 個で起こる）。
+    """
+    if not counterparts:
+        return _pairs_on_line(line, p)
+    d = line.dir_rad
+    ax, ay = math.cos(d), math.sin(d)
+    ordered = sorted(line.members, key=lambda l: l.x * ax + l.y * ay)
+    index_of = {id(l): k for k, l in enumerate(ordered)}
+    ct = sorted(l.x * ax + l.y * ay for l in counterparts)
+    forbidden = set()
+    while True:
+        pairs = _pairs_on_line(line, p, frozenset(forbidden))
+        bad = []
+        for pair in pairs:
+            t0 = pair[0].x * ax + pair[0].y * ay
+            t1 = pair[1].x * ax + pair[1].y * ay
+            lo, hi = min(t0, t1), max(t0, t1)
+            inside = sum(1 for t in ct if lo + p.lug_match_along_m < t < hi - p.lug_match_along_m)
+            if inside >= 2:
+                bad.append((index_of[id(pair[0])], index_of[id(pair[1])]))
+        if not bad:
+            return pairs
+        new = [b for b in bad if b not in forbidden and (b[1], b[0]) not in forbidden]
+        if not new:
+            return pairs
+        forbidden.update(new)
+        forbidden.update((b[1], b[0]) for b in new)
 
 
 def _pair_mid(pair) -> Tuple[float, float]:
@@ -811,18 +903,27 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
     p = params
     lugs = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
     lines = _lug_lines(lugs, grid, p)
-    for line in lines:
-        if len(line.members) >= 2:
-            line.dir_rad = _line_dir(line.members)
+    pair_lines0 = [ln for ln in lines if len(ln.members) >= 2]
+    for line in pair_lines0:
+        line.dir_rad = _line_dir(line.members)
+    back_to_back = _back_to_back(pair_lines0, p)
+    for line in pair_lines0:
+        if id(line) in back_to_back:
+            line.outward_rad = back_to_back[id(line)][0]
+        else:
             line.outward_rad = _line_outward(grid, line, p)
     # 1 個だけの線は段 5 で手前の線と平行なものとして扱う（向きは結ぶときに見る）
     one_lines = [ln for ln in lines if len(ln.members) == 1]
     pair_lines = [ln for ln in lines if len(ln.members) >= 2]
     # 対ごとに盤の候補を作る（段 3・4・8）
     # cand = dict(line, pair, mid, spacing, front_cx, front_cy, outward, lugs_in_pair)
+    def _pairs_for(line):
+        counterparts = back_to_back.get(id(line), (None, []))[1]
+        return _pairs_on_line_filtered(line, counterparts, p)
+
     cands = []
     for line in pair_lines:
-        for pair in _pairs_on_line(line, p):
+        for pair in _pairs_for(line):
             if _inside_free(grid, pair, line.outward_rad, p):
                 continue
             mx, my = _pair_mid(pair)
@@ -855,7 +956,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
             dist_line = abs((other.members[0].x - line.members[0].x) * nx
                             + (other.members[0].y - line.members[0].y) * ny)
-            for opair in _pairs_on_line(other, p):
+            for opair in _pairs_for(other):
                 omx, omy = _pair_mid(opair)
                 ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
                 along = abs((omx - cand["mid"][0]) * ax + (omy - cand["mid"][1]) * ay)
