@@ -191,8 +191,8 @@ def test_departure_check_rejects_goal_and_start_when_occupied_cell_close():
     t = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data))
     cid = goal(t)
     assert t.reply(cid).reject_reason == "corner_obstacle"
-    # 距離の値を 0.3 m にすると同じ場面は通る（値は引数で変えられる）
-    t2 = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data), departure_check_m=0.3)
+    # 内側の円の距離を 0.3 m にすると同じ場面は通る（値は引数で変えられる。WP-AUTO-19）
+    t2 = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data), departure_inner_check_m=0.3)
     cid2 = goal(t2)
     assert t2.reply(cid2).accepted
 
@@ -483,3 +483,83 @@ def test_status_freeze_stops_read_time():
     t.m.status_frozen = True
     t.tick(1000)
     assert t.m.status().read_ms == before
+
+
+# --- BLOCKED の理由（WP-AUTO-19。th DetailedDesign-measure.md §6.9） ---------------
+
+def _grid_cell_at(cx, cy, res=0.25, size=80):
+    """中心が (cx, cy) のマスだけ塞がった地図。原点は -10,-10。"""
+    from fk_auto.core import Grid
+    data = [0] * (size * size)
+    col = int(round((cx + 10.0) / res - 0.5))
+    row = int(round((cy + 10.0) / res - 0.5))
+    data[row * size + col] = 100
+    return Grid(res, -10.0, -10.0, size, size, data)
+
+
+def test_ring_obstacle_accepts_goal_then_blocked_corner_obstacle():
+    # 塞がった中心 (0.625,0.125): 機体から 0.637 m（内側 0.589 の外・外側 0.689 の内）、東向き
+    # 目的地 (2,0) からは遠い（着く所の円に入らない）
+    t = entered(grid=_grid_cell_at(0.625, 0.125))
+    cid = goal(t, x=2.0, y=0.0)
+    assert t.reply(cid).accepted               # 受けるときは内側の円だけを確かめる
+    for _ in range(5):
+        t.tick()
+    assert t.m.state == "BLOCKED"
+    assert t.m.status().blocked_reason == "corner_obstacle"
+
+
+def test_obstacle_behind_does_not_block_east_departure():
+    # 塞がった中心 (-0.625,0.125): 同じ距離でも走り出す向き（東）から 90° を超えて離れている
+    t = entered(grid=_grid_cell_at(-0.625, 0.125))
+    cid = goal(t)
+    assert t.reply(cid).accepted
+    for _ in range(30):
+        t.tick()
+    assert t.m.state != "BLOCKED"
+    assert [r.result for r in t.res(cid)] == ["ARRIVED"]
+    assert t.m.status().blocked_reason == ""
+
+
+def test_goal_obstacle_blocks_with_reason():
+    # 着く所 (1,0) の 0.689 m の円に塞がったマス（中心 (1.125,0.125)）。機体からは遠い
+    t = entered(grid=_grid_cell_at(1.125, 0.125))
+    cid = goal(t)
+    assert t.reply(cid).accepted
+    for _ in range(5):
+        t.tick()
+    assert t.m.state == "BLOCKED"
+    assert t.m.status().blocked_reason == "goal_obstacle"
+
+
+def test_blocked_reason_empty_when_not_blocked():
+    t = entered()
+    assert t.m.status().blocked_reason == ""
+    cid = goal(t)
+    for _ in range(30):
+        t.tick()
+    assert [r.result for r in t.res(cid)] == ["ARRIVED"]
+    assert t.m.status().blocked_reason == ""
+
+
+def test_goal_unplannable_reason_is_path_unknown():
+    data = [0] * (20 * 20)
+    for row in range(20):
+        for col in range(20):
+            if col >= 12:
+                data[row * 20 + col] = -1
+    from fk_auto.core import Grid
+    t = entered(grid=Grid(1.0, -10.0, -10.0, 20, 20, data))
+    cid = goal(t, x=3.0, y=0.0)
+    for _ in range(10):
+        t.tick()
+    assert t.m.state == "BLOCKED"
+    assert t.m.status().blocked_reason == "path_unknown"
+
+
+def test_path_blocked_reason_for_blocked_flag():
+    t = entered()
+    cid = goal(t)
+    t.m.set_blocked(True)
+    assert t.m.state == "BLOCKED"
+    assert t.m.status().blocked_reason == "path_blocked"

@@ -43,7 +43,8 @@ class ThModel:
     def __init__(self, interface_version: str = "1", measure_link_timeout_ms: float = 1000,
                  status_period_ms: float = 100, nav_time_ms: float = 1000,
                  command_latency_ms: float = 0, grid: Optional[core.Grid] = None,
-                 departure_check_m: float = 0.689, stop_and_go_ms: float = 0.0,
+                 departure_check_m: float = 0.689, departure_inner_check_m: float = 0.589,
+                 stop_and_go_ms: float = 0.0,
                  stop_and_go_count: int = 0):
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
@@ -56,10 +57,16 @@ class ThModel:
         # （着いた瞬間に跳ねるのではなく、nav_time_ms で線形に近づく）。既定（0）は止まらない。
         self.stop_and_go_ms = stop_and_go_ms
         self.stop_and_go_count = stop_and_go_count
-        # 発進前の確認（WP-AUTO-17）。機体の中心からこの距離以内に地図の塞がったマスが
-        # あれば meas.goal・meas.start を corner_obstacle で断る（本物の th と同じ）。
-        # 0 なら確認しない。
+        # 発進前の確認（WP-AUTO-17・WP-AUTO-19）。機体の中心からこの距離（外側の円。
+        # 本物の th の corner_clear_radius_m 0.689 m）以内に地図の致死マスがあれば、
+        # 走り出す向きに物がある。内側の円（departure_inner_check_m。本物の th の
+        # corner_inner_radius_m 0.589 m）以内なら meas.goal・meas.start を
+        # corner_obstacle で断る。内側は空きで外側に物が走り出す向きにある場合は
+        # 受けてから BLOCKED（corner_obstacle）になる（th §6.9）。着く所の
+        # 外側の円にも同じ距離で致死マスを見て BLOCKED（goal_obstacle）になる。
+        # departure_check_m が 0 なら地図の確認はしない（既存の場面の既定）。
         self.departure_check_m = departure_check_m
+        self.departure_inner_check_m = departure_inner_check_m
         self.grid = grid or core.Grid(0.1, -10.0, -10.0, 200, 200, [0] * (200 * 200))
 
         self.mode = "IDLE"
@@ -69,7 +76,11 @@ class ThModel:
         self.map_instance_id = ""
         self.reentry_required = False
         self.blocked = False             # 試験用: 手前の経路が塞がっている
-        self.corner_obstacle = False     # 試験用: 角の円の中に障害物がある（goal・start を拒否）
+        self.corner_obstacle = False     # 試験用: 内側の円の中に障害物がある（goal・start を拒否）
+        self.corner_direction_obstacle = False  # 試験用: 走り出す向きに物がある（受けて BLOCKED）
+        self._blocked_reason = ""        # BLOCKED の理由（th §6.9。BLOCKED でない間は空）
+        self._goal_dir = 0.0             # 走り出す向き（目的地への方位）
+        self._departure_pending = False  # 走り出す向きの確認を次に済ませるか（止まった状態からのみ）
         self.pending: Optional[Tuple[str, str]] = None   # (command_id, command) 目的地を持っている間
         self.pending_command_id = ""
         self._seen_ids: set = set()        # 受理した command_id（th が動いている間は覚える）
@@ -134,11 +145,24 @@ class ThModel:
             # 止まっては進む: 止まった時間のあと NAV に戻って走行を続ける
             # （塞がっている・地図の外のときは戻らない）
             self._blocked_until = None
-            if not self.blocked and not self._goal_unplannable:
+            if not self.blocked and not self._goal_unplannable and not self._goal_blocked():
                 self.state = "NAV"
+                self._blocked_reason = ""
+                self._departure_pending = True   # BLOCKED から走り直す前にも向きを確認する
         if self.mode == "AUTO_MEASURE" and self.state in ("NAV", "ALIGN"):
-            if self.state == "NAV" and (self.blocked or self._goal_unplannable):
-                self.state = "BLOCKED"        # reroute・goal のあと塞がっていれば次の周期で BLOCKED
+            if self.state == "NAV":
+                # 着く所の確認（走行中も見る）・走り出す向きの確認（止まった状態からのみ。th §6.9）
+                if self._goal_blocked():
+                    self._enter_blocked("goal_obstacle")
+                    self._departure_pending = False
+                elif self._departure_pending and self._direction_blocked():
+                    self._enter_blocked("corner_obstacle")
+                    self._departure_pending = False
+                elif self._departure_pending:
+                    self._departure_pending = False   # 向きの確認は出発のとき一度だけ
+                if self.state == "NAV" and (self.blocked or self._goal_unplannable):
+                    self._enter_blocked("path_unknown" if self._goal_unplannable
+                                        else "path_blocked")
             if not self._goal_unplannable and self.state in ("NAV", "ALIGN"):
                 # 地図の外へは経路が引けない（止まって BLOCKED）。塞がっている間は進まない。
                 self._remaining_ms -= dt
@@ -163,7 +187,7 @@ class ThModel:
                     # 止まっては進む: 進んだ位置で BLOCKED に入り、数秒止まってから戻る
                     self._stops_left -= 1
                     self._next_stop_fwd += self._stop_step
-                    self.state = "BLOCKED"
+                    self._enter_blocked("path_unknown")   # 手前の地図が無い止まり方
                     self._blocked_until = now_ms + self.stop_and_go_ms
         if not self.status_frozen:
             self.status_ms = now_ms
@@ -172,7 +196,9 @@ class ThModel:
         return core.ThStatus(
             read_ms=self.status_ms, interface_version=self.interface_version, mode=self.mode,
             state=self.state, pose_valid=self.pose_valid, map_instance_id=self.map_instance_id,
-            x=self.x, y=self.y, yaw=self.yaw, reentry_required=self.reentry_required)
+            x=self.x, y=self.y, yaw=self.yaw,
+            blocked_reason=self._blocked_reason if self.state == "BLOCKED" else "",
+            reentry_required=self.reentry_required)
 
     def drain_replies(self) -> List[ThReply]:
         out, self.out_replies = self.out_replies, []
@@ -250,9 +276,10 @@ class ThModel:
         self.blocked = blocked
         if self.mode == "AUTO_MEASURE":
             if blocked and self.state == "NAV":
-                self.state = "BLOCKED"
-            elif not blocked and self.state == "BLOCKED":
+                self._enter_blocked("path_blocked")
+            elif not blocked and self.state == "BLOCKED" and self._blocked_reason == "path_blocked":
                 self.state = "NAV"
+                self._blocked_reason = ""
 
     def lose_localization(self) -> None:
         """自己位置を見失う（-142）。ESTOP に落とし、目的地は CANCELLED + localization_lost。"""
@@ -277,6 +304,7 @@ class ThModel:
         self.pending_command_id = ""
         self._goal = None
         self._goal_unplannable = False
+        self._blocked_reason = ""
 
     def _reply(self, cid: str, accepted: bool, reason: str = "") -> None:
         self.out_replies.append(ThReply(cid, accepted, reason, self.mode, self.state))
@@ -300,28 +328,65 @@ class ThModel:
             return "link_lost"
         return self._reject_by_state(cmd, args)
 
-    def _departure_blocked(self) -> bool:
-        """発進前の確認: 機体の中心から departure_check_m 以内に塞がったマスがあるか。"""
-        r = self.departure_check_m
-        if r is None or r <= 0:
-            return False
+    def _occupied_cells_within(self, wx: float, wy: float, r: float):
+        """地図の点 (wx, wy) から r 以内の致死マスの中心（地図座標）の一覧（th §6.9）。"""
         grid = self.grid
         res = grid.resolution
-        if res <= 0:
-            return False
+        if res <= 0 or r <= 0:
+            return []
         gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
-        wx, wy = self.x - grid.origin_x, self.y - grid.origin_y
-        lx, ly = gc * wx + gs * wy, -gs * wx + gc * wy
+        dx, dy = wx - grid.origin_x, wy - grid.origin_y
+        lx, ly = gc * dx + gs * dy, -gs * dx + gc * dy
         rad = int(math.ceil(r / res)) + 1
         c0, r0 = int(math.floor(lx / res)), int(math.floor(ly / res))
+        out = []
         for row in range(max(0, r0 - rad), min(grid.height, r0 + rad + 1)):
             for col in range(max(0, c0 - rad), min(grid.width, c0 + rad + 1)):
-                if grid.data[row * grid.width + col] < 1:
+                if grid.data[row * grid.width + col] < 100:   # 致死（100）だけ数える
                     continue
                 cx, cy = (col + 0.5) * res, (row + 0.5) * res
                 if math.hypot(cx - lx, cy - ly) <= r + 1e-9:
-                    return True
+                    # マスの中心を地図座標に戻す
+                    out.append((grid.origin_x + gc * cx - gs * cy,
+                                grid.origin_y + gs * cx + gc * cy))
+        return out
+
+    def _departure_blocked(self) -> bool:
+        """発進前の確認（内側の円）: 機体の中心から内側の円以内に致死マスがあるか。
+        corner_obstacle の旗（内側の円の物）もここで見る。"""
+        if self.corner_obstacle:
+            return True
+        if self.departure_check_m is None or self.departure_check_m <= 0:
+            return False
+        inner = self.departure_inner_check_m
+        if inner is None or inner <= 0:
+            return False
+        return bool(self._occupied_cells_within(self.x, self.y, inner))
+
+    def _goal_blocked(self) -> bool:
+        """着く所の確認（th F-63）: 目的地の外側の円の中に致死マスがあるか。"""
+        if self.departure_check_m is None or self.departure_check_m <= 0:
+            return False
+        if self._goal is None:
+            return False
+        return bool(self._occupied_cells_within(self._goal[0], self._goal[1],
+                                                self.departure_check_m))
+
+    def _direction_blocked(self) -> bool:
+        """走り出す向きの確認（th F-61）: 外側の円のうち走り出す向き（90° 以内）に物があるか。"""
+        if self.corner_direction_obstacle:
+            return True
+        if self.departure_check_m is None or self.departure_check_m <= 0:
+            return False
+        for (cx, cy) in self._occupied_cells_within(self.x, self.y, self.departure_check_m):
+            bearing = math.atan2(cy - self.y, cx - self.x)
+            if abs(core.wrap_angle(bearing - self._goal_dir)) <= math.pi / 2 + 1e-9:
+                return True
         return False
+
+    def _enter_blocked(self, reason: str) -> None:
+        self.state = "BLOCKED"
+        self._blocked_reason = reason
 
     def _reject_by_state(self, cmd: str, args: dict) -> Optional[str]:
         if cmd in KNOWN_UNSUPPORTED:
@@ -338,7 +403,8 @@ class ThModel:
                 return "state_not_accepting"
             if args.get("map_instance_id", "") != self.map_instance_id:
                 return "map_mismatch"
-            if self.corner_obstacle or self._departure_blocked():
+            # 目的地・発進は受けるときは内側の円だけを確かめる（th §6.9）
+            if self._departure_blocked():
                 return "corner_obstacle"
         elif cmd == "meas.reroute":
             if st not in ("NAV", "BLOCKED"):
@@ -346,7 +412,7 @@ class ThModel:
         elif cmd == "meas.start":
             if st != "PAUSE":
                 return "state_not_accepting"
-            if (self.corner_obstacle or self._departure_blocked()) and self._prev_state in ("NAV", "BLOCKED", "ALIGN"):
+            if self._departure_blocked() and self._prev_state in ("NAV", "BLOCKED", "ALIGN"):
                 return "corner_obstacle"
         elif cmd == "meas.stop":
             if st not in RUNNING_STATES:
@@ -368,6 +434,9 @@ class ThModel:
             self.pending_command_id = cid
             self._goal = (args["x"], args["y"], args["yaw"])
             self._goal_start = (self.x, self.y, self.yaw)
+            if math.hypot(args["x"] - self.x, args["y"] - self.y) > 1e-9:
+                self._goal_dir = math.atan2(args["y"] - self.y, args["x"] - self.x)
+            self._blocked_reason = ""
             self._remaining_ms = self._nav_total_ms = self.nav_time_ms
             n = self.stop_and_go_count if self.stop_and_go_count > 0 else 2
             self._stops_left = n if self.stop_and_go_ms > 0 else 0
@@ -377,13 +446,16 @@ class ThModel:
             v = core._grid_cell(self.grid, args["x"], args["y"])
             self._goal_unplannable = v is None or v < 0   # 地図の外・分からない所へは引かない
             self.state = "NAV"              # 塞がっていれば次の周期で BLOCKED
+            self._departure_pending = True
             return
         if cmd == "meas.reroute":
             self.state = "NAV"              # 目的地はもとの指示のまま。塞がっていれば次で BLOCKED
+            self._departure_pending = True
         elif cmd == "meas.start":
             # 止める前が NAV・BLOCKED なら NAV、ALIGN なら ALIGN、ほかは WAIT（th §6.2）
             prev = self._prev_state
             self.state = "NAV" if prev in ("NAV", "BLOCKED") else "ALIGN" if prev == "ALIGN" else "WAIT"
+            self._departure_pending = self.state == "NAV"
             self._prev_state = None
         elif cmd == "meas.stop":
             self._pause()
