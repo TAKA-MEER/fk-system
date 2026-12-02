@@ -63,7 +63,8 @@ def _expand_east(h):
     h.fake.model.expand_fn = fn
 
 
-def _expand_beyond(h, x_from=4.05, when_x=3.5):
+def _expand_beyond(h, x_from=4.05, when_x=3.0):
+    # WP-AUTO-18 から中継は境から 0.95 m 以上離れて止まるので、境の手前で地図が広がる。
     def fn(model):
         if model.x <= when_x:
             return

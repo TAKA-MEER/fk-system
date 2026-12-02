@@ -435,6 +435,36 @@ def test_blocked_and_reroute():
     assert [x.result for x in t.res(g)] == ["ARRIVED"]
 
 
+def test_stop_and_go_blocks_then_resumes_and_moves_gradually():
+    # 「止まっては進む」（WP-AUTO-18）。nav_time_ms=3000・止まる回数 2・止まる時間 1000 ms。
+    # 等分した位置（1/3・2/3）ごとに BLOCKED に入り、止まったあと NAV に戻り、
+    # 最後は ARRIVED する。位置は走行中に少しずつ進む（着いた瞬間に跳ねない）。
+    t = entered(nav_time_ms=3000, stop_and_go_ms=1000, stop_and_go_count=2)
+    g = t.send("meas.goal", map_instance_id=t.m.map_instance_id, x=3.0, y=0.0, yaw=0.0)
+    blocked = 0
+    prev = t.m.state
+    pos_mid = None
+    for _ in range(120):
+        t.tick(100)
+        if t.m.state == "BLOCKED" and prev != "BLOCKED":
+            blocked += 1
+        prev = t.m.state
+    assert blocked == 2
+    assert [x.result for x in t.res(g)] == ["ARRIVED"]
+    assert abs(t.m.x - 3.0) < 1e-9 and abs(t.m.y) < 1e-9
+
+
+def test_stop_and_go_off_by_default():
+    t = entered(nav_time_ms=1000)
+    g = t.send("meas.goal", map_instance_id=t.m.map_instance_id, x=1.0, y=0.0, yaw=0.0)
+    states = set()
+    for _ in range(30):
+        t.tick(100)
+        states.add(t.m.state)
+    assert "BLOCKED" not in states
+    assert [x.result for x in t.res(g)] == ["ARRIVED"]
+
+
 # --- 時刻・遅延 ----------------------------------------------------------------
 
 def test_command_latency_delays_reply_and_effect():

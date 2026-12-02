@@ -171,6 +171,9 @@ class _Goal:
     arrived: bool = False
     blocked_since: Optional[float] = None
     reroutes: int = 0
+    # 「止まっては進む」（§2.10）。BLOCKED に入ったときの位置と、入っているか。
+    blocked_entry_pos: Optional[Tuple[float, float]] = None
+    blocked_active: bool = False
     # 地図の外の目的地への中継（§2.10。WP-AUTO-16）。kind は "stand" か "waypoint"。
     kind: str = ""
     stand_target: Optional[Pose] = None     # 最終の目的地（立ち位置）
@@ -994,7 +997,17 @@ class Runner:
         th = self._th_fresh(snap)
         if th is None or th.state != "BLOCKED":
             g.blocked_since = None
+            g.blocked_active = False
             return
+        if not g.blocked_active:
+            # BLOCKED に入った。次に入るまでの進み具合で再計算の回数を数え直す（§2.10）。
+            pos = (th.x, th.y)
+            if g.blocked_entry_pos is not None and math.hypot(
+                    pos[0] - g.blocked_entry_pos[0], pos[1] - g.blocked_entry_pos[1]) \
+                    >= self.p.progress_min_m - 1e-9:
+                g.reroutes = 0
+            g.blocked_entry_pos = pos
+            g.blocked_active = True
         if g.blocked_since is None:
             g.blocked_since = snap.now_ms
         elif snap.now_ms - g.blocked_since >= self.p.blocked_wait_s * 1000.0:

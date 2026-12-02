@@ -26,8 +26,9 @@ def unknown_beyond(w, x_from=4.05):
                            g.origin_yaw)
 
 
-def expand_beyond(w, x_from=4.05, when_x=3.5):
-    """機体が x>when_x まで来たら、x>=x_from のマスが空きになる（列の切れ目を抜けた）。"""
+def expand_beyond(w, x_from=4.05, when_x=3.0):
+    """機体が x>when_x まで来たら、x>=x_from のマスが空きになる（列の切れ目を抜けた）。
+    WP-AUTO-18 から中継は境から 0.95 m 以上離れて止まるので、境の手前で地図が広がる。"""
     def fn(model):
         if model.x <= when_x:
             return
@@ -71,9 +72,9 @@ def test_back_stand_outside_map_reached_via_waypoint():
         ("P001", "SKIPPED", "no_mechanism", "back"),
     ]
     gs = goals(w)
-    # 正面側の立ち位置（1.611）→ 中継（x≈3.95 の境）→ 背面側の立ち位置（4.389）
+    # 正面側の立ち位置（1.611）→ 中継（境から空きの側へ下がった所）→ 背面側の立ち位置
     assert gs[0].x < 2.0
-    assert any(3.9 < g.x < 4.0 for g in gs)
+    assert any(g.x != gs[0].x and g.x != gs[-1].x for g in gs)   # 中継の目的地が出ている
     assert gs[-1].x > 4.3
     assert "waypoint" in kinds and "stand" in kinds
     assert kinds.index("waypoint") < kinds.index("stand", kinds.index("waypoint"))
@@ -93,8 +94,11 @@ def test_rejected_waypoint_is_tried_and_next_candidate_is_sent():
 
     def reject(cmd, args):
         # 最初の中継の候補への goal は、同じ候補が来るたびに corner_obstacle で断る
-        # （「試した」にしなければ同じ候補を出し続ける）
-        if cmd == "meas.goal" and args.get("x", 0) > 3.9:
+        # （「試した」にしなければ同じ候補を出し続ける）。中継は正面側・背面側の
+        # 立ち位置のどちらでもないもの（WP-AUTO-18 から置き場はどちらでもない所）。
+        is_waypoint = cmd == "meas.goal" and abs(args.get("x", 0) - 1.611) > 0.05 \
+            and abs(args.get("x", 0) - 4.389) > 0.05
+        if is_waypoint:
             if not bad:
                 bad.append((args["x"], args["y"]))
             if (args["x"], args["y"]) == bad[0]:
@@ -124,8 +128,11 @@ def test_blocked_waypoint_is_tried_and_next_candidate_is_sent():
     bad = []
 
     def handle(cid, cmd, args):
-        # 最初の中継の候補への経路は塞ぎ続ける（「試した」にしなければ出し続ける）
-        if cmd == "meas.goal" and args.get("x", 0) > 3.9:
+        # 最初の中継の候補への経路は塞ぎ続ける（「試した」にしなければ出し続ける）。
+        # 中継は正面側・背面側の立ち位置のどちらでもないもの。
+        is_waypoint = cmd == "meas.goal" and abs(args.get("x", 0) - 1.611) > 0.05 \
+            and abs(args.get("x", 0) - 4.389) > 0.05
+        if is_waypoint:
             if not bad:
                 bad.append((args["x"], args["y"]))
             if (args["x"], args["y"]) == bad[0]:
@@ -153,8 +160,9 @@ def test_explore_max_goals_cutoff_skips_back_with_no_path_keeps_front():
         ("P001", "SKIPPED", "no_mechanism", "front"),
         ("P001", "SKIPPED", "no_path", "back"),
     ]
-    back_goals = [g for g in goals(w) if g.x > 3.9]
-    assert len(back_goals) == 1           # 打ち切り（1 回の中継で打ち切る）
+    # 中継の目的地（正面側・背面側の立ち位置のどちらでもないもの）を 1 回だけ出す
+    wps = [g for g in goals(w) if abs(g.x - 1.611) > 0.05 and abs(g.x - 4.389) > 0.05]
+    assert len(wps) == 1                  # 打ち切り（1 回の中継で打ち切る）
     assert len(w.ss.requests) == 2        # 調査＋正面側だけ。背面側の RECHECK には行かない
 
 
@@ -281,13 +289,103 @@ def test_inside_free_stand_never_enters_explore():
     assert len(w.ss.requests) == 3
 
 
+def test_stop_and_go_progress_resets_reroute_count_and_reaches_panel():
+    """「止まっては進む」（WP-AUTO-18 §2.10）。BLOCKED を 5 回繰り返す（reroute_max 3 より多い）
+    が、そのあいだに毎回 progress_min_m 以上進んでいるため、no_path にならずに着く。"""
+    w = World([WPanel(3.0, 0.0)],
+              th_kw=dict(nav_time_ms=3000, stop_and_go_ms=6000, stop_and_go_count=5))
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results() == [("P001", "SKIPPED", "no_mechanism")]
+    # BLOCKED が blocked_wait_s（5 s）を超えるたびに meas.reroute が出る（止まる時間 6 s のため）。
+    # reroute_max（3）を超える回数（4 回）reroute が出るが、進んでいるので積み上がらず打ち切られない。
+    assert w.th_cmds().count("meas.reroute") > Params().reroute_max
+    assert ("P001", "SKIPPED", "no_path") not in w.results()
+
+
+def test_stop_and_go_without_enough_progress_still_no_path():
+    """止まっては進むが、進み具合が progress_min_m 未満なら今までどおり reroute_max で
+    no_path にする。進み具合の線が効いていることを縛る（progress_min_m を大きくした場面）。"""
+    p = Params(mechanism_bypass=True, progress_min_m=10.0)
+    w = World([WPanel(3.0, 0.0)], params=p,
+              th_kw=dict(nav_time_ms=3000, stop_and_go_ms=6000, stop_and_go_count=5))
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert ("P001", "SKIPPED", "no_path") in w.results()
+    assert w.th_cmds().count("meas.reroute") == p.reroute_max
+
+
+def test_waypoint_beyond_frontier_unseen_obstacle_no_departure_rejection():
+    """境の先に「着いてから見える物」がある場面で、中継に着いたあと th が発進を
+    corner_obstacle で断る場面が一度も起きず、次の目的地へ進む（WP-AUTO-18）。
+
+    地図: x>=4.05 が分からない。機体が x>3.0 まで来たら東が空きになるが、
+    (4.45, -0.85) 付近に塞がったパッチが現れる（境の先の物）。
+    中継は境から空きの側へ下がった所に止まるので、発進前の確認（0.689 m）の
+    範囲にそのパッチが入らない。"""
+    p = Params(mechanism_bypass=True, stand_margin_m=0.5, explore_clear_m=0.95)
+    w = World([WPanel(3.0, 0.0, d=2.0)], params=p,
+              th_kw=dict(departure_check_m=0.689))
+    unknown_beyond(w)
+    rejected = []
+    model = w.th.model
+    orig_reject = model._reject_by_state
+
+    def reject(cmd, args):
+        r = orig_reject(cmd, args)
+        if r == "corner_obstacle":
+            rejected.append(cmd)
+        return r
+    model._reject_by_state = reject
+
+    def expand(model):
+        if model.x <= 3.0:
+            return
+        g = model.grid
+        data = list(g.data)
+        for row in range(g.height):
+            for col in range(g.width):
+                cx = g.origin_x + (col + 0.5) * g.resolution
+                cy = g.origin_y + (row + 0.5) * g.resolution
+                if cx >= 4.05:
+                    data[row * g.width + col] = 0
+                # 着いてから見える物（境の先のパッチ。発進前の確認の距離に入ってはいけない）
+                if 4.3 <= cx < 4.6 and -1.2 <= cy < -0.5:
+                    data[row * g.width + col] = 100
+        model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                          g.origin_yaw)
+    model.expand_fn = expand
+    kinds = record_kinds(w)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_mechanism", "back"),
+    ]
+    gs = goals(w)
+    assert "waypoint" in kinds and "stand" in kinds
+    assert kinds.index("waypoint") < kinds.index("stand", kinds.index("waypoint"))
+    # 中継が境の上ではなく離れた所に出ている（正面側の立ち位置と背面側の立ち位置の間）
+    wps = [g for g in gs if not (abs(g.x - gs[0].x) < 1e-9 or g.x == gs[-1].x)]
+    assert any(2.5 < g.x < 3.6 for g in wps), [(g.x, g.y) for g in gs]
+    assert gs[-1].x > 4.5
+    # 発進前の確認で断られた場面は一度もない
+    assert rejected == [], rejected
+
+
 def test_reentry_discards_tried_candidates():
     w = World([WPanel(3.0, 0.0, d=2.0)])
     unknown_beyond(w)                     # 最初の走行では地図は広がらない
+    def wps():
+        return [g for g in goals(w) if abs(g.x - 1.611) > 0.05 and abs(g.x - 4.389) > 0.05]
     w.to_select()
     w.start()
-    w.until(lambda: any(g.x > 3.9 for g in goals(w)))   # 中継の候補を出した
-    first_waypoint = [g for g in goals(w) if g.x > 3.9][0]
+    w.until(lambda: wps())   # 中継の候補を出した
+    first_waypoint = wps()[0]
+    n_first = len(wps())
     w.th.model.lose_localization()
     w.until_phase("REENTRY")
     # 入り直す（入り直しで試した候補も捨てる）
@@ -298,10 +396,13 @@ def test_reentry_discards_tried_candidates():
     w.start()
     w.until_phase("FINISH")
     # 捨てられた候補がもう一度出て、背面側に着く
-    second = [g for g in goals(w) if g.x > 3.9]
-    assert second, "2 回目の走行で中継が出なかった"
-    assert abs(second[0].x - first_waypoint.x) < 1e-9
-    assert abs(second[0].y - first_waypoint.y) < 1e-9
+    def wps2():
+        return [g for g in goals(w) if abs(g.x - 1.611) > 0.05 and abs(g.x - 4.389) > 0.05]
+    second = wps2()
+    assert len(second) > n_first, "2 回目の走行で中継が出なかった"
+    nxt = second[n_first]   # 2 回目の走行で最初に出た中継（goals は蓄積する）
+    assert abs(nxt.x - first_waypoint.x) < 1e-9
+    assert abs(nxt.y - first_waypoint.y) < 1e-9
     assert any(r[3] == "back" and r[1] == "SKIPPED" and r[2] == "no_mechanism"
                for r in w.results_side())
 
