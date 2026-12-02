@@ -17,9 +17,10 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from unique_identifier_msgs.msg import UUID
 
-from conftest import FAKE_PARAMS, RUNNER_PARAMS, begin, body_rect, wait_until
+from conftest import FAKE_PARAMS, RUNNER_PARAMS, begin, body_rect, grid_for_panels, wait_until
+from fk_auto import core
 from fk_auto.auto_runner import AutoRunner
-from fk_auto.fakes import FakeLift, SsResponse
+from fk_auto.fakes import FakeLift, SsResponse, scene_lug_responder
 from fk_msgs.msg import AutoState, Layout, PanelResults
 from fk_msgs.srv import AutoCommand
 from fk_sim.fake_ss import FakeSsNode
@@ -37,7 +38,7 @@ def ids_of(h):
 class SsHarness:
     """auto_runner (ros_ss=True) と fake_th と fake_ss を別スレッドで回し、probe で見る。"""
 
-    def __init__(self, ss_version='3', survey_depth=0.6, recheck_depth=None,
+    def __init__(self, ss_version='4', survey_depth=0.6, recheck_depth=None,
                  recheck_measured=True, reject=False, result_delay_ms=200,
                  cleanup_delay_ms=200, fake_params=None, panels=None):
         self.errors = []
@@ -58,6 +59,8 @@ class SsHarness:
             Parameter('result_delay_ms', value=result_delay_ms),
             Parameter('cleanup_delay_ms', value=cleanup_delay_ms),
             Parameter('status_period_ms', value=100)])
+        self.fake.model.grid = grid_for_panels(self.panels_spec) \
+            if self.panels_spec is not None else grid_for_panels([(PANEL[0], PANEL[1], self.survey_depth)])
         self.ssnode.fake.responder = self._respond
         self.ssnode.fake.reject_requests = reject
         self.probe = Node('fk_test_ss_probe')
@@ -95,32 +98,17 @@ class SsHarness:
                 self.errors.append(e)
 
     def _respond(self, req):
-        m = self.fake.model
-        pose = (m.x, m.y, m.yaw)
+        def pose():
+            m = self.fake.model
+            return core.Pose(m.x, m.y, m.yaw)
         if self.panels_spec is not None:
-            rects = []
-            for (wx, wy, wd) in self.panels_spec:
-                rect = body_rect(wx, wy, math.pi, pose, d=wd)
-                dist = math.hypot(rect.x_m, rect.y_m)
-                rel = (math.atan2(rect.y_m, rect.x_m) - req.azimuth_from_rad) % (2 * math.pi)
-                if dist <= (req.max_distance_m or 5.0) and (
-                        req.azimuth_span_rad >= 2 * math.pi - 1e-6
-                        or rel <= req.azimuth_span_rad):
-                    rects.append(rect)
-            return SsResponse('completed' if rects else 'no_lugs', tuple(rects),
-                              (req.azimuth_from_rad,), (req.azimuth_span_rad,))
+            panels = [(wx, wy, math.pi, 1.0, wd) for (wx, wy, wd) in self.panels_spec]
+            return scene_lug_responder(pose, panels, max_distance_m=10.0)(req)
         is_recheck = req.azimuth_span_rad < 2 * math.pi - 1e-6
         depth = self.recheck_depth if (is_recheck and self.recheck_depth is not None) \
             else self.survey_depth
-        measured = self.recheck_measured if is_recheck else True
-        rect = dataclasses.replace(
-            body_rect(PANEL[0], PANEL[1], math.pi, pose, d=depth), depth_measured=measured)
-        dist = math.hypot(rect.x_m, rect.y_m)
-        rel = (math.atan2(rect.y_m, rect.x_m) - req.azimuth_from_rad) % (2 * math.pi)
-        visible = dist <= (req.max_distance_m or 5.0) and rel <= req.azimuth_span_rad
-        rects = (rect,) if visible else ()
-        return SsResponse('completed' if rects else 'no_lugs', rects,
-                          (req.azimuth_from_rad,), (req.azimuth_span_rad,))
+        panels = [(PANEL[0], PANEL[1], math.pi, 1.0, depth)]
+        return scene_lug_responder(pose, panels, max_distance_m=10.0)(req)
 
     @property
     def state(self):
@@ -220,9 +208,10 @@ def test_foreign_cleanup_done_does_not_finish_the_request(make_ss_harness):
     assert len(ids_of(h)) == 1
 
 
-def test_ss_version_2_does_not_send_the_request(make_ss_harness):
-    """fake_ss の版が "2" → 依頼を出さない（gate_reason が state_unreadable）。"""
-    h = make_ss_harness(ss_version='2')
+@pytest.mark.parametrize('ver', ['2', '3'])
+def test_ss_version_not_4_does_not_send_the_request(make_ss_harness, ver):
+    """fake_ss の版が "4" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
+    h = make_ss_harness(ss_version=ver)
     h.enter_auto()
     begin(h)
     assert wait_until(lambda: h.phase == 'SURVEY' and h.gate_reason == 'state_unreadable',
@@ -232,21 +221,20 @@ def test_ss_version_2_does_not_send_the_request(make_ss_harness):
     assert not h.errors
 
 
-def test_recheck_depth_measured_false_uses_survey_depth(make_ss_harness):
-    """盤前の認識し直しで depth_measured が false（配置図では true）→
-    配置図の盤の奥行きは配置図の値のまま、中心は §2.5 の式どおり。"""
-    h = make_ss_harness(survey_depth=1.0, recheck_depth=0.86, recheck_measured=False,
-                        fake_params=dict(nav_time_ms=300))
-    h.to_select()
-    assert h.layouts[-1].panels[0].depth_measured is True
-    assert h.command('auto.start', ids=ids_of(h))[0]
-    assert wait_until(lambda: h.phase == 'FINISH', LONG_S), h.state
-    panel = h.layouts[-1].panels[0]
-    assert panel.depth_m == pytest.approx(1.0)
-    assert panel.depth_measured is True
-    expected_x = PANEL[0] - (1.0 - 0.86) / 2 * math.cos(math.pi)
-    assert panel.x == pytest.approx(expected_x)
-    assert panel.y == pytest.approx(0.0)
+def test_panels_without_lugs_give_empty_layout_through_ros_ss_port(make_ss_harness):
+    """ss が盤の矩形だけ返し金具を返さない場面では、配置図は空になる（矩形の道は無い）。"""
+    import dataclasses as _dc
+    h = make_ss_harness()
+    base = h.ssnode.fake.responder
+
+    def responder(req):
+        return _dc.replace(base(req), lugs=())
+
+    h.ssnode.fake.responder = responder
+    h.enter_auto()
+    begin(h)
+    assert wait_until(lambda: h.phase == 'SELECT', LONG_S), h.state
+    assert ids_of(h) == []
     assert not h.errors
 
 
@@ -346,7 +334,7 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     """受けてもらう前に cancel() し、そのあと受けてもらったら cancel_goal_async が呼ばれること。"""
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)     # 偽の future・handle で十分なのでノードを作らない
-    port._version, port._phase, port._status_ms = '3', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '4', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -357,3 +345,101 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     assert not client.handle.cancelled
     client.future.complete(client.handle)   # ss が受け付けた
     assert client.handle.cancelled, '受けてもらったときに取り消しが送られていない'
+
+
+# --- RosSsPort の金具の写し（版 4。LugPoint → SsLug） ---------------------------------
+
+class _FakeResultFuture(_FakeFuture):
+    pass
+
+
+class _FakeResultHandle(_FakeHandle):
+    def __init__(self, result):
+        super().__init__()
+        self._rf = _FakeFuture()
+        self._rf._result = result
+
+    def get_result_async(self):
+        return self._rf
+
+
+def _port_with_result(result):
+    from fk_auto.ros_ss import RosSsPort
+    port = object.__new__(RosSsPort)
+    port._version, port._phase, port._status_ms = '4', 'IDLE', 12345.0
+    port._results, port._cleanups = [], []
+    port._issued, port._handles, port._pending_cancel = set(), {}, set()
+    client = _FakeClient()
+    handle = _FakeResultHandle(result)
+    client.handle = handle
+
+    def send(goal, goal_uuid=None):
+        f = _FakeFuture()
+        f._result = handle
+        return f
+    client.send_goal_async = send
+    port._client = client
+    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+    assert rid
+    # 受け付けの返事が届く（_on_goal_sent → get_result_async の callback が登録される）
+    port._on_goal_sent(rid, _CompletedFuture(handle))
+    # 結果を届ける
+    wrapped = type('Wrapped', (), {'result': result})()
+    port._on_result(rid, _CompletedFuture(wrapped))
+    return port, rid
+
+
+class _CompletedFuture:
+    def __init__(self, result):
+        self._result = result
+
+    def result(self):
+        return self._result
+
+
+def _lug_result(reason, lugs):
+    from ss_msgs.action import LocatePanels
+    r = LocatePanels.Result()
+    r.reason = reason
+    r.cleanup_limit_s = 5.0
+    r.lugs = lugs
+    return r
+
+
+def _lug(x, y, height=2.39, measured=False, conf=0.9):
+    from ss_msgs.msg import LugPoint
+    m = LugPoint()
+    m.x_m, m.y_m = x, y
+    m.ring_height_m = height
+    m.height_measured = measured
+    m.confidence = conf
+    return m
+
+
+def test_ros_ss_port_maps_lug_point_to_ss_lug_height_only_when_measured():
+    """height_measured が偽なら高さ無し・真なら ring_height_m。確からしさは confidence。"""
+    result = _lug_result('completed', [_lug(1.0, 0.5, 2.39, False, 0.8),
+                                       _lug(2.0, 0.5, 2.50, True, 0.7)])
+    port, rid = _port_with_result(result)
+    got = port.poll_results()
+    assert len(got) == 1 and got[0].request_id == rid
+    assert [(l.x_m, l.y_m, l.height_m, l.conf) for l in got[0].lugs] == [
+        (1.0, 0.5, None, 0.8), (2.0, 0.5, 2.50, 0.7)]
+
+
+def test_ros_ss_port_maps_lugs_from_timed_out_result():
+    """時間切れの結果でも金具が渡る。"""
+    result = _lug_result('timeout', [_lug(1.5, 0.1, 2.39, False, 0.9)])
+    port, rid = _port_with_result(result)
+    got = port.poll_results()
+    assert len(got) == 1 and got[0].reason == 'timeout'
+    assert len(got[0].lugs) == 1 and got[0].lugs[0].x_m == 1.5
+
+
+def test_ros_ss_port_maps_lugs_from_canceled_result():
+    """取り消しの結果でも金具が渡る。"""
+    result = _lug_result('canceled', [_lug(1.5, 0.1, 2.39, True, 0.9)])
+    port, rid = _port_with_result(result)
+    got = port.poll_results()
+    assert len(got) == 1 and got[0].reason == 'canceled'
+    assert got[0].lugs[0].height_m == 2.39

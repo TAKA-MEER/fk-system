@@ -5,7 +5,7 @@ ss の口（アクション /ss/locate/panels・状態 /ss/locate/status・後�
 任せ、このノードは ROS 2 との受け渡しだけ（fake_th が ThModel を使うのと同じ）。
 
 - 状態は 200 ms ごと＋変化時に出す。interface_version はパラメータ
-  interface_version（既定 "3"。試験で "2" にして版の食い違いを作れる）。
+  interface_version（既定 "4"。試験で "3" にして版の食い違いを作れる）。
 - 依頼の ID はアクションの goal UUID。FakeSs の内部の ID と対応付けて、
   結果はアクションの結果に、後片付けの完了は CleanupDone に直す。
 - 試験用の操作は self.fake (FakeSs) の属性をそのまま使える（default・responder・
@@ -29,7 +29,7 @@ from fk_auto.ports import SsResult
 
 __all__ = ["FakeSsNode", "facing_ss_rect"]   # 偽の ss を置くときは facing_ss_rect を使う（機体に向いていた辺を基準に返す。WP-AUTO-10）
 from ss_msgs.action import LocatePanels
-from ss_msgs.msg import CleanupDone, LocatorStatus, PanelTop
+from ss_msgs.msg import CleanupDone, LocatorStatus, LugPoint, PanelTop
 
 ACTION_NAME = '/ss/locate/panels'
 CLEANUP_TOPIC = '/ss/locate/cleanup_done'
@@ -50,7 +50,7 @@ def _ms() -> float:
 class FakeSsNode(Node):
     def __init__(self, **kwargs):
         super().__init__('fake_ss', **kwargs)
-        self.declare_parameter('interface_version', '3')
+        self.declare_parameter('interface_version', '4')
         self.declare_parameter('status_period_ms', 200)
         self.declare_parameter('result_delay_ms', 200)
         self.declare_parameter('cleanup_delay_ms', 200)
@@ -182,6 +182,15 @@ class FakeSsNode(Node):
             t.front_yaw_rad = float(p.front_yaw_rad)
             t.depth_measured = bool(p.depth_measured)
             out.panels.append(t)
+        for lg in r.lugs:
+            t = LugPoint()
+            t.x_m, t.y_m = float(lg.x_m), float(lg.y_m)
+            t.ring_height_m = float(lg.height_m) if lg.height_m is not None else 0.0
+            t.height_measured = lg.height_m is not None
+            t.pos_std_m = 0.0
+            t.confidence = float(lg.conf)
+            t.views = 0
+            out.lugs.append(t)
         out.seen_from_rad = [float(v) for v in r.seen_from_rad]
         out.seen_span_rad = [float(v) for v in r.seen_span_rad]
         out.cleanup_limit_s = float(r.cleanup_limit_s) if r.cleanup_limit_s is not None else 0.0

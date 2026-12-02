@@ -15,7 +15,7 @@ import math
 
 from fk_auto import core
 from fk_auto.auto_runner import AutoRunner
-from fk_auto.fakes import FakeLift, FakeSs, SsResponse
+from fk_auto.fakes import FakeLift, FakeSs, SsResponse, scene_lug_responder
 from fk_msgs.msg import AutoState, Layout, PanelResults
 from fk_msgs.srv import AutoCommand
 from fk_sim.fake_th import FakeThNode
@@ -23,7 +23,7 @@ from th_system_msgs.srv import MeasureCommand
 
 # 試験は速く回すため、既定より短くする。待つ上限はここから計算する（固定 sleep にしない）
 RUNNER_PARAMS = dict(heartbeat_period_ms=100, runner_stall_ms=300, runner_period_ms=50,
-                     state_period_ms=200, th_status_stale_ms=300)
+                     state_period_ms=200, th_status_stale_ms=300, panel_depth_min_m=0.3)
 FAKE_PARAMS = dict(measure_link_timeout_ms=600, status_period_ms=50)
 MARGIN_S = 1.5   # DDS の発見・スケジューラのゆらぎ用の余裕
 ALLOWED_CMDS = {'meas.goal', 'meas.start', 'meas.reroute', 'meas.stop', 'meas.abort', 'meas.finish'}
@@ -60,6 +60,32 @@ def body_rect(wx, wy, wyaw, pose, w=1.0, d=0.6, unmeasured=False):
             return facing_ss_rect(wx, wy, wyaw, w, d, p, assumed_depth_m=0.86,
                                   depth_measured=False)
     return facing_ss_rect(wx, wy, wyaw, w, d, p)
+
+
+def grid_for_panels(panels):
+    """盤の矩形だけ塞いだ地図（[fk_auto/test/test_runner_world.py の World._make_grid と同じ）。"""
+    w = h = 200
+    res = 0.1
+    ox, oy = -10.0, -10.0
+    rects = []
+    for spec in panels:
+        wx, wy = spec[0], spec[1]
+        hd = (spec[2] / 2.0) if len(spec) > 2 else 0.3
+        rects.append((wx - hd, wy - 0.5 - 0.3, wx + hd, wy + 0.5 + 0.3))
+    # 同じ金具の線（中心と奥行きが同じ盤が並ぶ）は列を 1 つの矩形として塞ぐ
+    groups = {}
+    for spec, r in zip(panels, rects):
+        hd = (spec[2] / 2.0) if len(spec) > 2 else 0.3
+        groups.setdefault((spec[0], hd), []).append(r)
+    rects = [(min(r[0] for r in rs), min(r[1] for r in rs),
+              max(r[2] for r in rs), max(r[3] for r in rs)) for rs in groups.values()]
+    data = [0] * (w * h)
+    for row in range(h):
+        for col in range(w):
+            cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+            if any(x0 <= cx <= x1 and y0 <= cy <= y1 for (x0, y0, x1, y1) in rects):
+                data[row * w + col] = 100
+    return core.Grid(res, ox, oy, w, h, data)
 
 
 class Harness:
@@ -99,6 +125,7 @@ class Harness:
             return real_step(now_ms)
         self.runner.runner.step = step
         self.fake = FakeThNode(parameter_overrides=_overrides(fp))
+        self.fake.model.grid = grid_for_panels(self.panels)
         real_submit = self.fake.model.submit
 
         def logging_submit(cid, cmd, now, **kw):
@@ -156,18 +183,11 @@ class Harness:
             raise RuntimeError('step を止める（試験）')
 
     def _respond(self, req):
-        m = self.fake.model
-        pose = (m.x, m.y, m.yaw)
-        rects = []
-        for wx, wy in self.panels:
-            r = body_rect(wx, wy, math.pi, pose)
-            if math.hypot(r.x_m, r.y_m) > (req.max_distance_m or 5.0):
-                continue
-            rel = (math.atan2(r.y_m, r.x_m) - req.azimuth_from_rad) % (2 * math.pi)
-            if req.azimuth_span_rad >= 2 * math.pi - 1e-6 or rel <= req.azimuth_span_rad:
-                rects.append(r)
-        return SsResponse('completed' if rects else 'no_lugs', tuple(rects),
-                          (req.azimuth_from_rad,), (req.azimuth_span_rad,))
+        def pose():
+            m = self.fake.model
+            return core.Pose(m.x, m.y, m.yaw)
+        panels = [(wx, wy, math.pi, 1.0, 0.6) for (wx, wy) in self.panels]
+        return scene_lug_responder(pose, panels, max_distance_m=10.0)(req)
 
     @property
     def state(self):

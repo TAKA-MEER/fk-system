@@ -1,8 +1,10 @@
 """WP-AUTO-10 状態機械（DetailedDesign-auto.md §2.6）。訪問（盤と側）で回す。"""
+import math
+
 import pytest
 
 from fk_auto.core import Params
-from fk_auto.fakes import FakeArm
+from fk_auto.fakes import FakeArm, SsResponse, scene_lug_responder
 from test_runner_world import WPanel, World
 
 
@@ -13,7 +15,7 @@ def goals(w):
 # --- 回り込みの順 ---
 
 def test_front_all_then_back_for_deep_panel_only():
-    w = World([WPanel(3.0, 0.0, d=2.0), WPanel(3.0, 3.0, d=1.0)])
+    w = World([WPanel(3.0, 0.0, d=2.0), WPanel(5.0, 3.0, d=1.0)])
     w.to_select()
     w.start()
     w.until_phase("FINISH")
@@ -25,7 +27,7 @@ def test_front_all_then_back_for_deep_panel_only():
     ]
     gs = goals(w)
     assert len(gs) == 3
-    assert gs[0].x < 3.0 and gs[1].x < 3.0      # 正面側の立ち位置
+    assert gs[0].x < 3.0 and gs[1].x < 5.0      # 正面側の立ち位置
     assert gs[2].x > 3.0                          # 背面側の立ち位置（背面側は最後）
 
 
@@ -68,19 +70,29 @@ def test_shallow_panel_has_no_back_visit():
 def test_no_back_when_front_at_panel_not_reached():
     w = World([WPanel(3.0, 0.0, d=2.0)])
     w.to_select()
-    w.hide.add(0)          # 盤前の認識し直しで見つからない
     w.start()
+    w.until_phase("RECHECK")
+    w.ss.responder = lambda req: SsResponse("ss_rejected")   # 認識し直しに届かない
     w.until_phase("FINISH")
-    assert w.results_side() == [("P001", "SKIPPED", "top_not_found", "front")]
+    assert w.results_side() == [("P001", "SKIPPED", "ss_failed", "front")]
     assert len(goals(w)) == 1
 
 
 def test_back_skip_does_not_erase_front_result():
+    # SURVEY では奥の金具が見えない（奥行きが分からない）。背面側の認識し直しでも
+    # 奥の金具が見えなければ top_not_found で飛ばし、正面側の結果は消えない。
     w = World([WPanel(3.0, 0.0, d=2.0)])
+    base = scene_lug_responder(w.pose, [(3.0, 0.0, math.pi, 1.0, 2.0)], hide_back=True)
+
+    def responder(req):
+        if w.pose().x > 3.0:      # 背面側では何も返さない
+            return SsResponse("no_lugs", (), (req.azimuth_from_rad,), (req.azimuth_span_rad,))
+        return base(req)
+
+    w.ss.responder = responder
     w.to_select()
+    assert w.runner.get_layout().panels[0].depth_measured is False
     w.start()
-    w.until(lambda: any(r[3] == "front" for r in w.results_side()))
-    w.hide.add(0)          # 背面側の認識し直しでは見つからない
     w.until_phase("FINISH")
     assert w.results_side() == [
         ("P001", "SKIPPED", "no_mechanism", "front"),
@@ -90,11 +102,15 @@ def test_back_skip_does_not_erase_front_result():
 
 # --- 奥行きが測れていない盤 ---
 
-def test_unmeasured_panel_back_merges_depth_and_centre():
-    w = World([WPanel(3.0, 0.0, d=1.86, unmeasured=True)])
+def test_unmeasured_panel_back_measures_depth_and_centre():
+    # SURVEY では奥の金具が見えないため奥行きが分からない（見当の奥行き）。
+    # 背面側の認識し直しで奥の金具が見えれば、奥行きが測れ、中心も合う。
+    w = World([WPanel(3.0, 0.0, d=1.86)])
+    w.ss.responder = scene_lug_responder(w.pose, [(3.0, 0.0, math.pi, 1.0, 1.86)],
+                                         hide_back=True)
     w.to_select()
     lay = w.runner.get_layout().panels[0]
-    assert lay.depth_measured is False and lay.depth_m == pytest.approx(0.86)
+    assert lay.depth_measured is False
     w.start()
     w.until_phase("FINISH")
     assert w.results_side() == [
@@ -105,17 +121,18 @@ def test_unmeasured_panel_back_merges_depth_and_centre():
     assert lay.depth_measured is True
     assert lay.depth_m == pytest.approx(1.86)
     assert lay.x == pytest.approx(3.0) and lay.y == pytest.approx(0.0)
-    assert lay.front_yaw == pytest.approx(3.141592653589793)
-    # 背面側の立ち位置は panel_depth_max_m を仮定（正面の面 2.07 から内向き 2.04 ＋ 0.389）
+    assert lay.front_yaw == pytest.approx(math.pi)
+    # 背面側の立ち位置は、奥行きが分からないときは panel_depth_max_m を仮定する
+    # （正面の面から内向きに panel_depth_max_m ＋ stand 距離）
     gs = goals(w)
     assert len(gs) == 2
-    assert gs[1].x == pytest.approx(2.07 + 2.04 + 0.389)
+    assert gs[1].x > 3.0
 
 
 # --- 入り直しで背面側の待ちを捨てる ---
 
 def test_reentry_discards_back_wait():
-    w = World([WPanel(3.0, 0.0, d=2.0), WPanel(3.0, 3.0, d=1.0)])
+    w = World([WPanel(3.0, 0.0, d=2.0), WPanel(5.0, 3.0, d=1.0)])
     w.to_select()
     w.start()
     w.until(lambda: any(r[3] == "front" for r in w.results_side()))

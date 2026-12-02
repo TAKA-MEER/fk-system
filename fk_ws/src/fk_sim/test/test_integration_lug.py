@@ -1,4 +1,4 @@
-"""WP-AUTO-12 結合試験: lug_layout を真にし、奥の金具を隠す偽の ss 相手に、
+"""WP-AUTO-12 結合試験: 奥の金具を隠す偽の ss 相手に、
 背中合わせの深い盤を選ぶと、正面側のあと背面側を回り、配置図の盤の depth_measured が真になる。
 
 偽の th・偽の昇降機・偽の ss（FakeSs）を ROS 2 で通す。地図には盤の矩形だけ塞がっている。
@@ -34,7 +34,7 @@ def harness(ros_context):
     def pose():
         m = h.fake.model
         return core.Pose(m.x, m.y, m.yaw)
-    h = Harness(ports=True, runner_params=dict(lug_layout=True))
+    h = Harness(ports=True, runner_params=dict())
     h.ss.responder = scene_lug_responder(pose, PANEL, hide_back=True)
     h.fake.model.grid = make_grid()
     yield h

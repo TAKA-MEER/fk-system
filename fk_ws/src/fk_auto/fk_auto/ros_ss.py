@@ -1,4 +1,4 @@
-"""ss の口の本物 RosSsPort（DetailedDesign-auto.md §2.5。ss の口の版 3）。
+"""ss の口の本物 RosSsPort（DetailedDesign-auto.md §2.5。ss の口の版 4）。
 
 名前と形は ss DetailedDesign-names.md §3・§9a のものだけを使う:
 - 状態 /ss/locate/status (ss_msgs/LocatorStatus。reliable・transient_local・depth 1)
@@ -23,7 +23,7 @@ from fk_auto.ports import SsCleanup, SsPort, SsResult
 from ss_msgs.action import LocatePanels
 from ss_msgs.msg import CleanupDone, LocatorStatus
 
-SS_INTERFACE_VERSION = "3"
+SS_INTERFACE_VERSION = "4"
 STATUS_TOPIC = '/ss/locate/status'
 CLEANUP_TOPIC = '/ss/locate/cleanup_done'
 ACTION_NAME = '/ss/locate/panels'
@@ -53,7 +53,7 @@ def _uuid_hex(m: UUID) -> str:
 class RosSsPort(SsPort):
     """ss の口。SsPort の形で、ROS 2 のアクションとトピックで話す。
 
-    - status(): 最後に受けた /ss/locate/status。interface_version が "3" でなければ
+    - status(): 最後に受けた /ss/locate/status。interface_version が "4" でなければ
       状態は読めない (state None) とする。
     - request(): 最後の状態が IDLE でない・サーバーが見えなければ None。出すときは
       goal の UUID を自分で作ってその 16 進を返す。goal が拒否された・送れなかった
@@ -183,10 +183,18 @@ class RosSsPort(SsPort):
                             top_height_m=float(p.top_height_m),
                             depth_measured=bool(p.depth_measured))
                 for p in result.panels)
+            # 拾った吊り金具も移す（成功・中断・取り消しのどれでも中身を使う。
+            # 高さは height_measured が真のときだけ ring_height_m、偽なら無し。
+            # 確からしさは confidence）。
+            lugs = tuple(
+                core.SsLug(x_m=float(lg.x_m), y_m=float(lg.y_m),
+                         height_m=float(lg.ring_height_m) if bool(lg.height_measured) else None,
+                         conf=float(lg.confidence))
+                for lg in result.lugs)
             self._results.append(SsResult(
                 request_id, str(result.reason), panels,
                 tuple(float(v) for v in result.seen_from_rad),
                 tuple(float(v) for v in result.seen_span_rad),
-                cleanup_limit_s=float(result.cleanup_limit_s)))
+                cleanup_limit_s=float(result.cleanup_limit_s), lugs=lugs))
         except Exception:
             return          # 中身が取れなかった: 何も溜めない

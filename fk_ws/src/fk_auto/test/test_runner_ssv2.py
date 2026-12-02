@@ -210,9 +210,12 @@ def test_camera_pose_unknown_pause_still_reacts_to_human_leaving():
 
 @pytest.mark.parametrize("reason", ["ceiling_unknown", "camera_pose_unknown"])
 def test_survey_uses_partial_panels_and_seen_range_for_new_reasons(reason):
+    from types import SimpleNamespace
     w = World([WPanel(3.0, 0.0)])
     rect = body_rect(w.panels[0], w.pose())
-    w.ss.responses.append(SsResponse(reason, (rect,), (-0.5,), (1.0,)))
+    req = SimpleNamespace(azimuth_from_rad=-0.5, azimuth_span_rad=1.0, max_distance_m=0)
+    lugs = tuple(w._lugs_of(w.panels[0], w.pose(), req))
+    w.ss.responses.append(SsResponse(reason, (rect,), (-0.5,), (1.0,), lugs=lugs))
     w.to_select()
     lay = w.runner.get_layout()
     assert len(lay.panels) == 1 and lay.survey_reason == reason

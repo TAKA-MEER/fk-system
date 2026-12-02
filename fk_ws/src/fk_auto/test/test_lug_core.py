@@ -5,7 +5,7 @@ from fk_auto import core
 from fk_auto.core import (Grid, LedgerLug, MapLug, Params, Panel, Pose, SsLug, estimate_panels,
                           lug_to_map, merge_lugs)
 
-P = Params(lug_layout=True)
+P = Params()
 
 
 # ---------------------------------------------------------------------------

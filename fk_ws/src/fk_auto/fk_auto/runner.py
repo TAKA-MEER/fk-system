@@ -213,7 +213,6 @@ class Runner:
         self._layout_map_id = ""
         self._layout_panels: List[PanelView] = []
         self._core_panels: Dict[str, core.Panel] = {}
-        self._survey_rects: Dict[str, core.MapRect] = {}   # 配置図の盤ごとの矩形（盤前の補い用）
         self._rows: List[List[str]] = []
         self._unseen: List[Tuple[float, float]] = []
         self._lug_ledger: List[core.LedgerLug] = []       # 金具の台帳（§2.9。地図の座標）
@@ -623,7 +622,6 @@ class Runner:
         self._enter("IDLE")
         self._cur, self._queue, self._queue_side, self._cur_side, self._back_wait = "", [], [], "", []
         self._layout_map_id, self._layout_panels, self._core_panels = "", [], {}
-        self._survey_rects = {}
         self._lug_ledger, self._lug_map_id = [], ""
         self._rows, self._unseen = [], []
         self._survey_reason = ""
@@ -842,48 +840,6 @@ class Runner:
             self._set_layout(snap, done.result, done.th_req)
         self._enter("SELECT")
 
-    # --- 配置図 ---
-
-    def _panel_view(self, pid: str, ss_rect: core.SsRect, rect: core.MapRect,
-                    edge: core.FrontEdge, row_id: str) -> PanelView:
-        p = self.p
-        return PanelView(
-            panel_id=pid, x=rect.x, y=rect.y, front_yaw=edge.front_yaw, width_m=rect.width_m,
-            depth_m=rect.depth_m, top_height_m=ss_rect.top_height_m, pos_std_m=rect.pos_std_m,
-            yaw_std_deg=rect.yaw_std_deg, lugs=rect.lugs,
-            confident=core.is_confident(rect.pos_std_m, rect.yaw_std_deg, p.ss_pos_std_max_m,
-                                        p.ss_yaw_std_max_deg),
-            ss_front_known=rect.front_known,
-            ss_front_yaw=edge.ss_front_yaw if edge.ss_front_yaw is not None else 0.0,
-            front_doubt=edge.front_doubt, row_id=row_id, depth_measured=rect.depth_measured)
-
-    def _set_layout(self, snap, result: Optional[SsResult], th_req: Optional[core.ThStatus]) -> None:
-        if self.p.lug_layout:                # §2.9。ss の矩形を使わず金具から盤を推定する
-            self._set_layout_lug(snap, result, th_req)
-            return
-        self._layout_panels, self._core_panels, self._rows, self._unseen = [], {}, [], []
-        self._survey_rects = {}
-        self._layout_map_id = th_req.map_instance_id if th_req is not None else (
-            snap.th.map_instance_id if snap.th is not None else "")
-        if result is None:
-            return
-        req = Pose(th_req.x, th_req.y, th_req.yaw)
-        mp = core.to_map(result.panels, req, result.seen_from_rad, result.seen_span_rad)
-        self._unseen = list(mp.unseen)
-        views, cps = [], []
-        for ss_rect, rect in zip(result.panels, mp.panels):
-            edge = core.front_edge(rect, (req.x, req.y))
-            self._panel_seq += 1
-            pid = f"P{self._panel_seq:03d}"
-            cps.append(core.make_panel(pid, rect, edge))
-            views.append((pid, ss_rect, rect, edge))
-        self._rows = core.group_rows(cps, self.p.row_yaw_tol_rad, self.p.row_gap_max_m)
-        row_of = {pid: f"R{i + 1}" for i, r in enumerate(self._rows) for pid in r}
-        for (pid, ss_rect, rect, edge), cp in zip(views, cps):
-            self._layout_panels.append(self._panel_view(pid, ss_rect, rect, edge, row_of.get(pid, "")))
-            self._core_panels[pid] = cp
-            self._survey_rects[pid] = rect
-
     # --- 配置図（金具の道。§2.9） ---
 
     def _lug_grid(self) -> core.Grid:
@@ -901,18 +857,17 @@ class Runner:
             confident=True, ss_front_known=False, ss_front_yaw=0.0, front_doubt=False,
             row_id=row_id, depth_measured=panel.depth_measured)
 
-    def _set_layout_lug(self, snap, result: Optional[SsResult],
+    def _set_layout(self, snap, result: Optional[SsResult],
                         th_req: Optional[core.ThStatus]) -> None:
         prev_panels = list(self._core_panels.values())
         self._layout_panels, self._core_panels, self._rows, self._unseen = [], {}, [], []
-        self._survey_rects = {}
         self._layout_map_id = th_req.map_instance_id if th_req is not None else (
             snap.th.map_instance_id if snap.th is not None else "")
         if result is None:
             return
         req = Pose(th_req.x, th_req.y, th_req.yaw)
-        mp = core.to_map(result.panels, req, result.seen_from_rad, result.seen_span_rad)
-        self._unseen = list(mp.unseen)
+        self._unseen = list(core.unseen_ranges(result.seen_from_rad, result.seen_span_rad,
+                                                req.yaw))
         # ID の引き継ぎは estimate_panels が行う（前の盤で渡す。_lug_panels は現在の
         # _core_panels を使うので、ここでは prev を渡し直す）
         map_id = self._layout_map_id
@@ -1008,46 +963,16 @@ class Runner:
             self._gate_reason = "camera_pose_unknown"
             return
         req = Pose(done.th_req.x, done.th_req.y, done.th_req.yaw)
-        if self.p.lug_layout:                # §2.9。台帳に足して作り直す
-            self._recheck_lug(req, res)
-            return
-        mp = core.to_map(res.panels, req, res.seen_from_rad, res.seen_span_rad)
-        if not mp.panels:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        old = self._core_panels[self._cur]
-        if self._cur_side == "back":
-            self._recheck_back(old, mp, res)
-            return
-        # 同じ盤の選び方: 配置図の中心から recheck_match_max_m 以内で最も近い矩形だけ（隣の盤を取り違えない）
-        near = [k for k in range(len(mp.panels))
-                if math.hypot(mp.panels[k].x - old.x, mp.panels[k].y - old.y)
-                <= self.p.recheck_match_max_m]
-        if not near:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        i = min(near, key=lambda k: math.hypot(mp.panels[k].x - old.x, mp.panels[k].y - old.y))
-        rect, ss_rect = mp.panels[i], res.panels[i]
-        if not core.is_confident(rect.pos_std_m, rect.yaw_std_deg, self.p.ss_pos_std_max_m,
-                                 self.p.ss_yaw_std_max_deg):
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        rect = core.recheck_rect(rect, self._survey_rects.get(self._cur))
-        edge = core.front_edge(rect, (req.x, req.y))
-        cp = core.make_panel(self._cur, rect, edge)
-        self._core_panels[self._cur] = cp
-        for k, v in enumerate(self._layout_panels):
-            if v.panel_id == self._cur:
-                self._layout_panels[k] = self._panel_view(self._cur, ss_rect, rect, edge, v.row_id)
-        # 着いたあとの位置合わせは盤前の作業の側が直接制御の動きで行う（Spec-auto.md §1）。
-        # 立ち位置を求め直しても目的地は出し直さず、そのまま盤前の作業へ進む。
-        self._enter("AT_PANEL")
+        # §2.9。台帳に足して作り直す（正面側・背面側とも同じ）。ss の矩形は使わない。
+        self._recheck_lug(req, res)
 
     def _recheck_lug(self, req: Pose, res: SsResult) -> None:
         """背面側・正面側とも同じ（§2.9）。台帳に足して作り直し、引き継いだ ID の盤が
         あればその盤（無ければ top_not_found）。背面側で奥の金具が見えて
         depth_measured が真になれば奥の点を測る。偽のままなら top_not_found
-        （背面側の点は「届かず」）。"""
+        （背面側の点は「届かず」）。
+        着いたあとの位置合わせは盤前の作業の側が直接制御の動きで行う（Spec-auto.md §1）。
+        立ち位置を求め直しても目的地は出し直さず、そのまま盤前の作業へ進む。"""
         map_id = self._layout_map_id
         if map_id != self._lug_map_id:
             self._lug_ledger, self._lug_map_id = [], map_id
@@ -1098,39 +1023,6 @@ class Runner:
             if pn.panel_id not in ids:
                 ids.append(pn.panel_id)
         return ids
-
-    def _recheck_back(self, old, mp, res) -> None:
-        """背面側の認識し直し（§2.6）。match_back で選び、merge_back で配置図の盤を直す。
-        正面の向きは変えない。直せなければ top_not_found。"""
-        chosen = core.match_back(old, mp.panels, self.p.recheck_match_max_m,
-                                 self.p.panel_depth_max_m, self.p.row_yaw_tol_rad)
-        if chosen is None:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        if not core.is_confident(chosen.pos_std_m, chosen.yaw_std_deg,
-                                 self.p.ss_pos_std_max_m, self.p.ss_yaw_std_max_deg):
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        merged = core.merge_back(old, chosen, self.p.panel_depth_max_m,
-                                 self.p.recheck_match_max_m)
-        if merged is None:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        i = next(k for k in range(len(mp.panels)) if mp.panels[k] is chosen)
-        ss_rect = res.panels[i]
-        self._core_panels[self._cur] = merged
-        self._survey_rects[self._cur] = chosen
-        for k, v in enumerate(self._layout_panels):
-            if v.panel_id == self._cur:
-                self._layout_panels[k] = PanelView(
-                    panel_id=self._cur, x=merged.x, y=merged.y, front_yaw=merged.front_yaw,
-                    width_m=merged.front_length_m, depth_m=2 * merged.front_half_m,
-                    top_height_m=ss_rect.top_height_m, pos_std_m=chosen.pos_std_m,
-                    yaw_std_deg=chosen.yaw_std_deg, lugs=chosen.lugs, confident=True,
-                    ss_front_known=chosen.front_known,
-                    ss_front_yaw=chosen.front_yaw_rad if chosen.front_known else 0.0,
-                    front_doubt=False, row_id=v.row_id, depth_measured=True)
-        self._enter("AT_PANEL")
 
     # --- AT_PANEL ---
 

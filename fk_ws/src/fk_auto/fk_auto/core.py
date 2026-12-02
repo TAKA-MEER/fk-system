@@ -69,8 +69,8 @@ class Params:
     front_approach_min_m: float = 0.58
     corner_inset_m: float = 0.10
     panel_depth_max_m: float = 2.04
-    # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9）
-    lug_layout: bool = False
+    # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9。
+    # 既定で金具の道のみ。自律測定は ss の矩形を使わない）
     lug_conf_min: float = 0.5
     lug_merge_m: float = 0.08
     lug_sigma0_m: float = 0.01
@@ -116,41 +116,8 @@ class SsRect:
     lugs: int = 0
     front_known: bool = False
     front_yaw_rad: float = 0.0
-    top_height_m: float = 0.0   # 天面の高さ。to_map は触らない（Runner が順序で対応づける。WP-AUTO-03）
+    top_height_m: float = 0.0   # 天面の高さ（自律測定は矩形を使わない。運ぶだけ）
     depth_measured: bool = True   # 奥行きを測れたか（ss の口の版 3。測れていなければ奥行きは既定値）
-
-
-@dataclass(frozen=True)
-class MapRect:
-    """地図の座標に直した矩形。yaw_rad は基準の辺の外向きの法線（地図の座標）。"""
-    x: float
-    y: float
-    yaw_rad: float
-    width_m: float
-    depth_m: float
-    pos_std_m: float = 0.0
-    yaw_std_deg: float = 0.0
-    lugs: int = 0
-    front_known: bool = False
-    front_yaw_rad: float = 0.0  # front_known のとき地図の座標
-    depth_measured: bool = True   # 奥行きを測れたか（to_map が引き継ぐ）
-
-
-@dataclass(frozen=True)
-class ToMapResult:
-    panels: Tuple[MapRect, ...]
-    # 見ていない方向（地図の座標。反時計回りに from → to。どちらも −π〜π）
-    unseen: Tuple[Tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class FrontEdge:
-    index: int                 # 0 = 基準の辺。以降、反時計回りに 1〜3
-    front_yaw: float           # 正面の向き（盤から外向き。地図の座標）
-    half_distance_m: float     # 中心から正面の辺まで
-    length_m: float            # 正面の辺の長さ
-    front_doubt: bool          # ss の正面と選んだ辺が違う
-    ss_front_yaw: Optional[float]  # ss が分かっていると返したときの参考の向き
 
 
 @dataclass(frozen=True)
@@ -278,7 +245,7 @@ class WatchResult:
 
 
 # ---------------------------------------------------------------------------
-# to_map・is_confident・front_edge
+# unseen_ranges（見ていない方向）
 # ---------------------------------------------------------------------------
 
 def _seen_arcs(seen_from: Sequence[float], seen_span: Sequence[float], yaw0: float):
@@ -330,102 +297,6 @@ def unseen_ranges(seen_from: Sequence[float], seen_span: Sequence[float],
         if g1 - g0 > 1e-9:
             out.append((wrap_angle(g0), wrap_angle(g1)))
     return tuple(out)
-
-
-def to_map(panels: Sequence[SsRect], request_pose: Pose,
-           seen_from_rad: Sequence[float] = (),
-           seen_span_rad: Sequence[float] = ()) -> ToMapResult:
-    """ss の矩形（依頼した時点の機体基準）を地図の座標に直す。
-
-    あわせて、見た方位角の範囲の残りを「見ていない方向」にする（Spec-auto.md §2・§3）。
-    """
-    c, s = math.cos(request_pose.yaw), math.sin(request_pose.yaw)
-    out = []
-    for p in panels:
-        out.append(MapRect(
-            x=request_pose.x + c * p.x_m - s * p.y_m,
-            y=request_pose.y + s * p.x_m + c * p.y_m,
-            yaw_rad=wrap_angle(p.yaw_rad + request_pose.yaw),
-            width_m=p.width_m, depth_m=p.depth_m,
-            pos_std_m=p.pos_std_m, yaw_std_deg=p.yaw_std_deg, lugs=p.lugs,
-            front_known=p.front_known,
-            front_yaw_rad=wrap_angle(p.front_yaw_rad + request_pose.yaw) if p.front_known else 0.0,
-            depth_measured=p.depth_measured,
-        ))
-    return ToMapResult(tuple(out),
-                       unseen_ranges(seen_from_rad, seen_span_rad, request_pose.yaw))
-
-
-def is_confident(pos_std_m: float, yaw_std_deg: float,
-                 ss_pos_std_max_m: float, ss_yaw_std_max_deg: float) -> bool:
-    """確からしさがしきい値を満たすか（以下なら満たす）。"""
-    return pos_std_m <= ss_pos_std_max_m and yaw_std_deg <= ss_yaw_std_max_deg
-
-
-def _edge_geometry(rect: MapRect, k: int) -> Tuple[float, float, float]:
-    """辺 k の（外向きの向き, 中心からの距離, 辺の長さ）。"""
-    normal = wrap_angle(rect.yaw_rad + k * math.pi / 2.0)
-    if k % 2 == 0:
-        return normal, rect.depth_m / 2.0, rect.width_m
-    return normal, rect.width_m / 2.0, rect.depth_m
-
-
-def front_edge(rect: MapRect, observer_xy: Tuple[float, float]) -> FrontEdge:
-    """認識したときの機体の位置に向いていた辺を正面にする。
-
-    ss が front_known で返したときも正面は変えず、ss の正面に最も近い辺が選んだ辺と違えば
-    front_doubt を立てる。同点は番号の小さい辺。
-    """
-    dx, dy = observer_xy[0] - rect.x, observer_xy[1] - rect.y
-    best_k, best_dot = 0, -math.inf
-    for k in range(4):
-        n = rect.yaw_rad + k * math.pi / 2.0
-        dot = math.cos(n) * dx + math.sin(n) * dy
-        if dot > best_dot + 1e-12:
-            best_k, best_dot = k, dot
-    yaw, half, length = _edge_geometry(rect, best_k)
-    doubt = False
-    ss_yaw: Optional[float] = None
-    if rect.front_known:
-        ss_yaw = rect.front_yaw_rad
-        ss_k = min(range(4), key=lambda k: abs(angle_diff(ss_yaw, rect.yaw_rad + k * math.pi / 2.0)))
-        doubt = ss_k != best_k
-    return FrontEdge(best_k, yaw, half, length, doubt, ss_yaw)
-
-
-def make_panel(panel_id: str, rect: MapRect, edge: FrontEdge) -> Panel:
-    return Panel(panel_id, rect.x, rect.y, edge.front_yaw, edge.half_distance_m, edge.length_m,
-                 rect.depth_measured)
-
-
-def recheck_rect(rect: MapRect, survey_rect: Optional[MapRect]) -> MapRect:
-    """盤前の認識し直しで奥行きを測れていない盤を、配置図の値で直す（DetailedDesign-auto.md §2.5）。
-
-    認識し直した盤が測れていた・配置図が無いときはそのまま返す。測れていないときは、
-    認識し直した盤の奥行きの向き（基準の辺の法線）に沿った配置図の長さを使う: 配置図の
-    基準の辺の法線と認識し直しのものの差を π を法として折り返し、45° 以内なら配置図の
-    奥行き（配置図が測れていなければそのまま返す）、そうでなければ配置図の幅（吊り金具の
-    列の長さなので測れている扱い）。ss の基準の辺を動かさず、中心を奥へずらす。ずらす量は
-    （配置図の長さ − ss の奥行き）/ 2 で、向きは基準の辺の外向きの法線と逆（奥は盤の内側）。
-    直した矩形の奥行きは配置図の長さになり、depth_measured は True になる。
-    """
-    if rect.depth_measured or survey_rect is None:
-        return rect
-    raw = abs(survey_rect.yaw_rad - rect.yaw_rad) % math.pi
-    diff = min(raw, math.pi - raw)     # 向きは問わない（反対の辺も同じ向きとして扱う）
-    if diff <= math.pi / 4.0:
-        if not survey_rect.depth_measured:
-            return rect
-        length = survey_rect.depth_m
-    else:
-        length = survey_rect.width_m   # 幅は吊り金具の列の長さなので測れている扱い
-    half = (length - rect.depth_m) / 2.0
-    n = rect.yaw_rad
-    return MapRect(
-        x=rect.x - half * math.cos(n), y=rect.y - half * math.sin(n), yaw_rad=rect.yaw_rad,
-        width_m=rect.width_m, depth_m=length, pos_std_m=rect.pos_std_m,
-        yaw_std_deg=rect.yaw_std_deg, lugs=rect.lugs, front_known=rect.front_known,
-        front_yaw_rad=rect.front_yaw_rad, depth_measured=True)
 
 
 # ---------------------------------------------------------------------------
@@ -530,7 +401,7 @@ def stand_pose(panel: Panel, stand_distance_min_m: float, stand_margin_m: float)
 
 
 # ---------------------------------------------------------------------------
-# needs_back・order_back・back_stand_pose・match_back・merge_back（§2.6・§3）
+# needs_back・order_back・back_stand_pose（§2.6・§3）
 # ---------------------------------------------------------------------------
 
 def _depth_m(panel: Panel) -> float:
@@ -614,56 +485,6 @@ def order_back(panels: Sequence[Panel], current_xy: Tuple[float, float],
     return result
 
 
-def match_back(panel: Panel, rects: Sequence[MapRect], recheck_match_max_m: float,
-               panel_depth_max_m: float, row_yaw_tol_rad: float) -> Optional[MapRect]:
-    """背面側で ss が返した矩形（地図の座標）から、その盤とみなすものを選ぶ（§3 match_back）。
-
-    条件: 矩形の向き（奥行きの軸）が盤の正面の向きと row_yaw_tol_rad 以内で平行
-    （向きは問わない）／中心を盤の幅の向きに測ったずれが recheck_match_max_m 以内／
-    中心が正面の面より奥で、正面の面から panel_depth_max_m 以内。満たすもののうち
-    幅の向きのずれが最も小さいもの。無ければ None（top_not_found）。
-    """
-    fx, fy = math.cos(panel.front_yaw), math.sin(panel.front_yaw)
-    rx, ry = _right_axis(panel.front_yaw)
-    best: Optional[MapRect] = None
-    best_lat = None
-    for r in rects:
-        raw = abs(angle_diff(r.yaw_rad, panel.front_yaw)) % math.pi
-        diff = min(raw, math.pi - raw)
-        if diff > row_yaw_tol_rad:
-            continue
-        dx, dy = r.x - panel.x, r.y - panel.y
-        lat = dx * rx + dy * ry
-        if abs(lat) > recheck_match_max_m:
-            continue
-        lon = dx * fx + dy * fy
-        inward = panel.front_half_m - lon   # 中心が正面の面から内側へ入った量
-        if inward < 0.0 or inward > panel_depth_max_m:
-            continue
-        if best_lat is None or abs(lat) < best_lat:
-            best, best_lat = r, abs(lat)
-    return best
-
-
-def merge_back(panel: Panel, rect: MapRect, panel_depth_max_m: float,
-               recheck_match_max_m: float) -> Optional[Panel]:
-    """選んだ矩形で配置図の盤を直す（§3 merge_back）。正面の面は配置図のまま、
-    背面の面は選んだ矩形の機体に向いていた辺。奥行き = 2 つの面の距離、
-    中心 = 2 つの面の中央（幅の向きは配置図のまま）。depth_measured を真にする。
-    奥行きが 0 以下か panel_depth_max_m + recheck_match_max_m を超えるなら None。
-    """
-    fx, fy = math.cos(panel.front_yaw), math.sin(panel.front_yaw)
-    front_coord = panel.front_half_m
-    lon = (rect.x - panel.x) * fx + (rect.y - panel.y) * fy
-    back_coord = lon + (rect.depth_m / 2.0) * math.cos(rect.yaw_rad - panel.front_yaw)
-    depth = front_coord - back_coord
-    if depth <= 0.0 or depth > panel_depth_max_m + recheck_match_max_m:
-        return None
-    mid = (front_coord + back_coord) / 2.0
-    return Panel(panel.panel_id, panel.x + mid * fx, panel.y + mid * fy,
-                 panel.front_yaw, depth / 2.0, panel.front_length_m, True)
-
-
 # ---------------------------------------------------------------------------
 # lug_to_map・merge_lugs・estimate_panels（§2.9・§3）
 # ---------------------------------------------------------------------------
@@ -671,7 +492,7 @@ def merge_back(panel: Panel, rect: MapRect, panel_depth_max_m: float,
 def lug_to_map(lug: SsLug, request_pose: Pose) -> MapLug:
     """ss の金具（依頼した時点の機体基準）を、依頼した時点の自己位置で地図の座標に直す。
 
-    あわせて機体の中心からの水平の距離を添える（重みの分母になる）。to_map と同じ回し方。
+    あわせて機体の中心からの水平の距離を添える（重みの分母になる）。
     """
     c, s = math.cos(request_pose.yaw), math.sin(request_pose.yaw)
     return MapLug(x=request_pose.x + c * lug.x_m - s * lug.y_m,

@@ -1,10 +1,9 @@
-"""§3 の表: to_map・is_confident・front_edge・group_rows・order_panels・stand_pose の試験。"""
+"""§3 の表: unseen_ranges・group_rows・order_panels・stand_pose の試験。"""
 import math
 
 import pytest
 
-from fk_auto.core import (MapRect, Panel, Pose, SsRect, angle_diff, front_edge, group_rows,
-                          is_confident, make_panel, order_panels, stand_pose, to_map,
+from fk_auto.core import (Panel, angle_diff, group_rows, order_panels, stand_pose,
                           unseen_ranges, wrap_angle)
 
 PI = math.pi
@@ -24,43 +23,19 @@ def test_wrap_angle_range_and_crossing():
     assert close(angle_diff(-PI + 0.05, PI - 0.05), 0.1)
 
 
-# --- to_map -----------------------------------------------------------------
+# --- unseen_ranges ----------------------------------------------------------
 
-def test_to_map_translates_and_rotates():
-    r = SsRect(x_m=2.0, y_m=1.0, yaw_rad=PI, width_m=1.0, depth_m=0.5)
-    out = to_map([r], Pose(10.0, 20.0, PI / 2)).panels[0]
-    # 機体の前 2 m・左 1 m、機体が +y を向いている → (10 - 1, 20 + 2)
-    assert close(out.x, 9.0) and close(out.y, 22.0)
-    # 向きは機体の向きを足して折り返す: π + π/2 → −π/2
-    assert close(out.yaw_rad, -PI / 2)
-    assert out.width_m == 1.0 and out.depth_m == 0.5
-
-
-def test_to_map_yaw_wraps_across_pi():
-    r = SsRect(0, 0, PI - 0.1, 1, 1)
-    out = to_map([r], Pose(0, 0, 0.3)).panels[0]
-    assert close(out.yaw_rad, -PI + 0.2)
-
-
-def test_to_map_front_known_rotated_and_wrapped():
-    r = SsRect(0, 0, 0.0, 1, 1, front_known=True, front_yaw_rad=PI - 0.1)
-    out = to_map([r], Pose(0, 0, 0.3)).panels[0]
-    assert out.front_known and close(out.front_yaw_rad, -PI + 0.2)
-    r2 = SsRect(0, 0, 0.0, 1, 1)
-    assert to_map([r2], Pose(0, 0, 0.3)).panels[0].front_yaw_rad == 0.0
-
-
-def test_to_map_unseen_basic():
+def test_unseen_basic():
     # 機体の前 ±90° だけ見た
-    res = to_map([], Pose(0, 0, 0.0), [-PI / 2], [PI])
-    assert len(res.unseen) == 1
-    f, t = res.unseen[0]
+    out = unseen_ranges([-PI / 2], [PI], 0.0)
+    assert len(out) == 1
+    f, t = out[0]
     assert close(f, PI / 2) and close(t, -PI / 2)
 
 
-def test_to_map_unseen_rotated_by_pose():
-    res = to_map([], Pose(0, 0, PI / 2), [-PI / 2], [PI])
-    f, t = res.unseen[0]
+def test_unseen_rotated_by_pose():
+    out = unseen_ranges([-PI / 2], [PI], PI / 2)
+    f, t = out[0]
     assert close(f, PI) and close(t, 0.0)
 
 
@@ -97,68 +72,6 @@ def test_unseen_two_gaps():
 
 def test_unseen_adjacent_ranges_no_gap():
     assert unseen_ranges([0.0, PI], [PI, PI], 0.0) == ()
-
-
-# --- is_confident -----------------------------------------------------------
-
-def test_is_confident_thresholds():
-    assert is_confident(0.15, 5, 0.15, 5)
-    assert not is_confident(0.16, 1, 0.15, 5)
-    assert not is_confident(0.01, 5.1, 0.15, 5)
-
-
-# --- front_edge -------------------------------------------------------------
-
-def rect(yaw=0.0, w=1.0, d=0.5, **kw):
-    return MapRect(0.0, 0.0, yaw, w, d, **kw)
-
-
-def test_front_edge_faces_observer_each_side():
-    r = rect(yaw=0.0)
-    e = front_edge(r, (5.0, 0.0))
-    assert e.index == 0 and close(e.front_yaw, 0.0)
-    assert close(e.half_distance_m, 0.25) and close(e.length_m, 1.0)
-    e = front_edge(r, (0.0, 5.0))
-    assert e.index == 1 and close(e.front_yaw, PI / 2)
-    assert close(e.half_distance_m, 0.5) and close(e.length_m, 0.5)
-    e = front_edge(r, (-5.0, 0.0))
-    assert e.index == 2 and close(abs(e.front_yaw), PI)
-    assert close(e.half_distance_m, 0.25) and close(e.length_m, 1.0)
-    e = front_edge(r, (0.0, -5.0))
-    assert e.index == 3 and close(e.front_yaw, -PI / 2)
-
-
-def test_front_edge_rotated_rect():
-    r = rect(yaw=PI - 0.1)
-    e = front_edge(r, (-5.0, 0.0))
-    assert e.index == 0 and close(e.front_yaw, PI - 0.1)
-    e = front_edge(r, (5.0, 0.0))
-    assert e.index == 2 and close(e.front_yaw, wrap_angle(PI - 0.1 + PI))
-
-
-def test_front_edge_ss_front_ignored_but_doubt_flagged():
-    r = rect(yaw=0.0, front_known=True, front_yaw_rad=PI)
-    e = front_edge(r, (5.0, 0.0))
-    assert e.index == 0 and close(e.front_yaw, 0.0)  # 正面は変えない
-    assert e.front_doubt and close(e.ss_front_yaw, PI)
-
-
-def test_front_edge_ss_front_agrees_no_doubt():
-    r = rect(yaw=0.0, front_known=True, front_yaw_rad=0.05)
-    e = front_edge(r, (5.0, 0.0))
-    assert not e.front_doubt and e.ss_front_yaw is not None
-
-
-def test_front_edge_ss_front_nearest_edge_across_pi():
-    # ss の正面 −π + 0.05 は辺 2（向き π）に最も近い
-    r = rect(yaw=0.0, front_known=True, front_yaw_rad=-PI + 0.05)
-    assert not front_edge(r, (-5.0, 0.0)).front_doubt
-    assert front_edge(r, (5.0, 0.0)).front_doubt
-
-
-def test_front_edge_without_ss_front():
-    e = front_edge(rect(), (5.0, 0.0))
-    assert not e.front_doubt and e.ss_front_yaw is None
 
 
 # --- group_rows -------------------------------------------------------------
@@ -259,13 +172,6 @@ def test_stand_pose_rotated_and_yaw_wrap():
     assert close(s.x, d * math.cos(PI / 2 + 0.2)) and close(s.y, d * math.sin(PI / 2 + 0.2))
     assert close(s.yaw, wrap_angle(PI / 2 + 0.2 + PI))
     assert -PI <= s.yaw <= PI
-
-
-def test_make_panel_and_stand_pose_from_front_edge():
-    r = MapRect(3.0, 4.0, 0.0, 1.0, 0.5)
-    e = front_edge(r, (10.0, 4.0))
-    s = stand_pose(make_panel("a", r, e), 0.389, 0.0)
-    assert close(s.x, 3.0 + 0.25 + 0.389) and close(s.y, 4.0)
 
 
 def test_group_rows_front_back_offset_splits():
