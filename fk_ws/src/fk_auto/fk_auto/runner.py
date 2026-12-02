@@ -1008,6 +1008,20 @@ class Runner:
                 g.reroutes = 0
             g.blocked_entry_pos = pos
             g.blocked_active = True
+            # th の BLOCKED の理由で分ける（§2.10「th の BLOCKED の理由」。WP-AUTO-19）
+            reason = th.blocked_reason or ""
+            if reason == "goal_obstacle":
+                if g.kind == "waypoint":
+                    self._abort = _Abort("explore_next")   # 止めて次の候補を試す
+                else:
+                    self._abort = _Abort("stand_blocked")  # 止めて stand_blocked で飛ばす
+                return
+            if reason == "corner_obstacle" and g.kind == "waypoint":
+                self._abort = _Abort("explore_next")
+                return
+            # corner_obstacle（立ち位置）は経路の再計算として数える（下の数え方に落とす）。
+            # path_unknown は「止まっては進む」の数え方（progress_min_m）のまま、
+            # path_blocked・空（古い th）は今までどおり。
         if g.blocked_since is None:
             g.blocked_since = snap.now_ms
         elif snap.now_ms - g.blocked_since >= self.p.blocked_wait_s * 1000.0:
@@ -1164,6 +1178,10 @@ class Runner:
                     g.tried.append(g.stand)
                 self._abort = None
                 g.stage, g.arrived, g.reroutes, g.blocked_since = "explore", False, 0, None
+                return
+            if a.kind == "stand_blocked":
+                # 着く所に物がある立ち位置は飛ばす（WP-AUTO-19。abort のあと）
+                self._skip(SkipEvent.STAND_AREA_OCCUPIED)   # stand_blocked
                 return
             if a.kind == "no_path":
                 self._skip(SkipEvent.PATH_NOT_FOUND)
