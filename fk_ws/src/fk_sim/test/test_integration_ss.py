@@ -40,7 +40,7 @@ class SsHarness:
 
     def __init__(self, ss_version='4', survey_depth=0.6, recheck_depth=None,
                  recheck_measured=True, reject=False, result_delay_ms=200,
-                 cleanup_delay_ms=200, fake_params=None, panels=None):
+                 cleanup_delay_ms=200, fake_params=None, panels=None, runner_params=None):
         self.errors = []
         # panels: [(x, y, depth)] の一覧。指定したら survey_depth 等より優先する
         # （背中合わせの盤（2 m）など複数を置く用。WP-AUTO-10）。
@@ -51,7 +51,8 @@ class SsHarness:
         self.lift = FakeLift(mechanism_attached=True)   # 測定機構なしの道は mechanism_bypass で入る
         self.runner = AutoRunner(lift=self.lift, ros_ss=True, pre_step=[self.lift.advance],
                                  parameter_overrides=[Parameter(k, value=v)
-                                                      for k, v in RUNNER_PARAMS.items()])
+                                                      for k, v in dict(RUNNER_PARAMS,
+                                                                     **(runner_params or {})).items()])
         fp = dict(FAKE_PARAMS, **(fake_params or {}))
         self.fake = FakeThNode(parameter_overrides=[Parameter(k, value=v) for k, v in fp.items()])
         self.ssnode = FakeSsNode(parameter_overrides=[
