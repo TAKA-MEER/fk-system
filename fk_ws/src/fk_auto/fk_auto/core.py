@@ -1136,21 +1136,21 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             if b["back_pair"] is not None:
                 used_lugs |= {id(b["back_pair"][0]), id(b["back_pair"][1])}
             depth = b["dist"] + 2.0 * p.lug_edge_inset_m
-            # 中心 = 2 つの正面の辺の中央
             if b["back_pair"] is not None:
-                bmx, bmy = _pair_mid(b["back_pair"])
                 heights += [l.height_m for l in b["back_pair"] if l.height_m is not None]
                 nlugs = 4
             else:
-                bmx, bmy = b["single"].x, b["single"].y
                 if b["single"].height_m is not None:
                     heights.append(b["single"].height_m)
                 nlugs = 3
-            # 背面の辺は奥の線から奥の線の外向きに inset。中央は 2 つの辺の中央。
-            box_, boy_ = math.cos(b["back_line"].outward_rad), math.sin(b["back_line"].outward_rad)
-            back_front = (bmx + p.lug_edge_inset_m * box_, bmy + p.lug_edge_inset_m * boy_)
-            cx = (cand["front"][0] + back_front[0]) / 2.0
-            cy = (cand["front"][1] + back_front[1]) / 2.0
+            # 中心は正面の辺から内向きに depth/2（段 4 と同形）。列に沿った位置は
+            # 手前の対の中点とし、奥の金具（奥の対・奥の 1 個）は奥行きを決めるのに
+            # だけ使う（奥の対の中点は lug_match_along_m 以内で一致するので、奥の対の
+            # ときも手前の対の中点でそろえる）。奥の 1 個列に沿った位置から中心を取ると
+            # 列に沿って奥の 1 個の側へずれる（WP-AUTO-21）。
+            ox, oy = math.cos(cand["outward"]), math.sin(cand["outward"])
+            cx = cand["front"][0] - (depth / 2.0) * ox
+            cy = cand["front"][1] - (depth / 2.0) * oy
             measured, n_lugs = True, nlugs
             hh = _median(heights)
             height = (hh - p.lug_ring_above_top_m) if hh is not None else TOP_HEIGHT_DEFAULT_M

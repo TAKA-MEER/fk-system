@@ -171,6 +171,25 @@ def test_estimate_l_shape_three_lugs_bound():
     assert abs(2 * pn.front_half_m - (0.8 + 0.2)) < 0.05   # 線の距離 0.8 + 2 × 0.1
 
 
+def test_estimate_l_shape_center_is_front_pair_mid():
+    # WP-AUTO-21。手前の対の間隔 0.56 m（幅 0.56 + 2 × 0.1 = 0.76 m）。奥の線の金具が
+    # 1 個だけ手前の対の片方とそろう場面で、中心の列に沿った位置（ここでは y）は
+    # 手前の対の中点（y=0）のままにする。奥の 1 個から中心を取ると y が ±0.14 ずれる。
+    # 奥行きは線の距離 0.8 + 2 × 0.1 = 1.0 m。左右どちらの 1 個でも同じ。
+    for single_y in (-0.28, 0.28):
+        lugs = [lug(0.6, -0.28, Pose(0, 0, 0)), lug(0.6, 0.28, Pose(0, 0, 0)),
+                lug(1.4, single_y, Pose(3, single_y, math.pi))]
+        panels = estimate_panels(lugs, make_grid([(0.5, -0.42, 1.5, 0.42)]), [], P)
+        assert len(panels) == 1, panels
+        pn = panels[0]
+        assert pn.depth_measured
+        assert pn.lugs == 3
+        assert abs(pn.y - 0.0) < 0.01, pn          # 列に沿った中心 = 手前の対の中点
+        assert abs(pn.x - 1.0) < 0.01, pn          # 0.6 + 0.1 + 1.0 / 2
+        assert abs(2 * pn.front_half_m - 1.0) < 0.01, pn
+        assert abs(pn.front_length_m - 0.76) < 0.01, pn
+
+
 def test_estimate_outward_faces_seen_side():
     # 見た側が外向きになる（正面と背面を逆にしない）。
     panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
