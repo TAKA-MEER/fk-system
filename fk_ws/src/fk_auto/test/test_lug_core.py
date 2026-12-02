@@ -502,3 +502,54 @@ def test_line_not_cut_when_gap_max_is_large():
     uncut = core._lug_lines(lugs, grid, dataclasses.replace(P, lug_line_gap_max_m=20.0))
     assert sorted(len(l.members) for l in uncut) == [1, 1, 1, 15] or \
         sorted(len(l.members) for l in uncut) == [15]
+
+
+# WP-AUTO-22 の場面（架空の値。期待値は手で書く）
+# 隙間なく並ぶ幅 0.7 m の盤 6 面の手前の線（x=0.8・対の間隔 0.5 m・12 個）。
+# 列の反対側（東）から見ているので外向きは東（x 方向）。外向きの地図が
+# 分からないマスだけの金具を除いて割合を数える（§2.9 の段 1）。
+SIX_EAST_Y = SIX_Y
+
+
+def _six_east_lugs():
+    return [lug(0.8, y, Pose(3, y, math.pi)) for y in SIX_EAST_Y]
+
+
+def test_face_unknown_only_line_keeps_six_panels():
+    # (1) 外向き（東）の地図が全部分からないマス → 6 面とも出る。
+    # 分からないマスを支えなしと同じに数えると割合が 0 になり面の線でなくなる。
+    panels = estimate_panels(_six_east_lugs(), make_grid_custom(background=-1), [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) > 0.9    # 見た側（東）が外向き
+        assert not pn.depth_measured
+
+
+def test_face_two_supported_rest_unknown_keeps_six_panels():
+    # (2) 外向きのうち 2 個だけに盤の面（塞がったマス）、残りは分からないマス → 6 面とも出る。
+    # 割合は 2 / (2 + 0) = 1.0。分からないマスを支えなしと同じに数えると 2 / 12 で落ちる。
+    grid = make_grid_custom(
+        background=-1,
+        occupied=[(0.85, -0.35, 1.05, -0.15), (0.85, 0.15, 1.05, 0.35)])
+    panels = estimate_panels(_six_east_lugs(), grid, [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) > 0.9    # 見た側（東）が外向き
+        assert not pn.depth_measured
+
+
+def test_face_ratio_ignores_unknown_lugs_directly():
+    # 割合の手計算: 金具 4 個中、塞がり 1 個・空き 1 個・分からない 2 個 → 1 / (1 + 1) = 0.5。
+    # 線の方向は y 方向、外向きは東（x 方向）。金具は x=0.8 に並ぶ。
+    lugs = [lug(0.8, y, Pose(3, y, math.pi)) for y in (-0.25, 0.25, 0.45, 0.95)]
+    grid = make_grid_custom(
+        background=-1,
+        free=[(0.85, 0.15, 1.05, 0.35)],
+        occupied=[(0.85, -0.35, 1.05, -0.15)])
+    ratio = core._face_support_ratio(lugs, 0.0, grid, P)
+    assert abs(ratio - 0.5) < 1e-9
+    assert core._face_support_ratio(lugs, 0.0, make_grid_custom(background=-1), P) == 1.0
