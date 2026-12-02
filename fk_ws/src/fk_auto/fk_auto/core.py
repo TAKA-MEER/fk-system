@@ -214,6 +214,7 @@ class ThStatus:
     x: float = 0.0
     y: float = 0.0
     yaw: float = 0.0
+    blocked_reason: str = ""  # th の BLOCKED の理由（blocked が偽なら空。WP-AUTO-19）
     reentry_required: bool = False
 
 

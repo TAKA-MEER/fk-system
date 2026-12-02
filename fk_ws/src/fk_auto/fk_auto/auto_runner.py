@@ -82,7 +82,7 @@ class RosThPort(ThPort):
         self._status = core.ThStatus(
             read_ms=now_ms(), interface_version=m.interface_version, mode=m.mode, state=m.state,
             pose_valid=m.pose_valid, map_instance_id=m.map_instance_id, x=m.x, y=m.y, yaw=m.yaw,
-            reentry_required=m.reentry_required)
+            blocked_reason=m.blocked_reason, reentry_required=m.reentry_required)
 
     def _on_result(self, m: MeasureResult) -> None:
         self._results.append(ThResult(m.command_id, m.command, m.result, m.reason))
