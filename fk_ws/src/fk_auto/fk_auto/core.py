@@ -1071,7 +1071,10 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             dxm, dym = ox2 - cx, oy2 - cy
             along = abs(dxm * rx + dym * ry)
             lon = abs(dxm * fx + dym * fy)
-            if along < (w + w2) / 2.0 and lon < (d + d2) / 2.0:
+            # 同じ盤を2つの見え方で出したものだけを落とす。幅は対の間隔＋2×insetなので、
+            # 隙間なく並ぶ隣の盤と数cm重なることがある。その場合は列に沿った中心の差が
+            # 狭い方の幅の半分より小さい（ほぼ同じ位置）ときだけ重なりとみなす。
+            if along < min(w, w2) / 2.0 and lon < (d + d2) / 2.0:
                 # 疑わしい方の正面の外が塞がっている（盤の内側を向いている）方を落とす。
                 # どちらも同じなら奥行きが測れていない方を落とす（両方同じなら j）。
                 if _front_outside_occupied(rect_i) and not _front_outside_occupied(rect_j):
