@@ -56,7 +56,7 @@ auto_runner:
     lug_ring_above_top_m: 0.04
     panel_depth_min_m: 0.5
     explore_cluster_m: 0.5
-    explore_clear_m: 0.89
+    explore_clear_m: 0.72
     explore_min_move_m: 0.5
     explore_tried_m: 0.5
     explore_max_goals: 8

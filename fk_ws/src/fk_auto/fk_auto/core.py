@@ -88,7 +88,7 @@ class Params:
     panel_depth_min_m: float = 0.5
     # 地図の外の目的地へ中継を総当たり（names.md §5。WP-AUTO-16 で足した）
     explore_cluster_m: float = 0.5
-    explore_clear_m: float = 0.89
+    explore_clear_m: float = 0.72
     explore_min_move_m: float = 0.5
     explore_tried_m: float = 0.5
     explore_max_goals: int = 8

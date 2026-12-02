@@ -1,4 +1,5 @@
 """WP-AUTO-16 純関数 frontier_waypoints（§2.10）の試験。期待値は場面から手で書く。"""
+import dataclasses
 import math
 
 from fk_auto import core
@@ -99,3 +100,32 @@ def test_cluster_picks_cell_closest_to_destination_and_no_frontier_returns_empty
     # 今の位置が候補の上にある候補は min_move 未満で外れる
     out2 = core.frontier_waypoints(g, (2.5, 2.5), Pose(5.5, 2.5, 0.0), [], p)
     assert (2.5, 2.5) not in xy(out2)
+
+
+def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_89():
+    # 幅 1.5 m の切れ目（盤と盤の間）が列の向こうへの唯一の通り道の場面。
+    # 1 マス = 0.25 m。y=0.125 と y=1.875 の行が塞がり（面は y=0.25 と y=1.75 で 1.5 m 離れる）、
+    # 中は空き、x>=2.0 の先は分からない。切れ目の中央のマス（y=0.875 / 1.125）の中心は
+    # 両側の塞がったマスの中心から 0.75 m しかない。
+    w, h = 12, 8
+    data = [0] * (w * h)
+    for row in range(h):
+        for col in range(w):
+            cx = (col + 0.5) * 0.25
+            if cx >= 2.0:
+                data[row * w + col] = -1
+            elif row == 0 or row == h - 1:
+                data[row * w + col] = 100
+    g = Grid(0.25, 0.0, 0.0, w, h, data)
+    dest = Pose(3.0, 1.0, 0.0)
+    p72 = Params(explore_clear_m=0.72)
+    out = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p72)
+    # 切れ目の中（x=1.875 の境）に候補が出る。両側の塞がったマスの中心から 0.75 m > 0.72
+    assert any(round(p.x, 3) == 1.875 for p in out), xy(out)
+    # 既定（0.72）でも同じ
+    out_def = core.frontier_waypoints(g, (0.125, 1.0), dest, [], Params())
+    assert any(round(p.x, 3) == 1.875 for p in out_def), xy(out_def)
+    # 0.89 では切れ目の候補が 1 つも出ない（0.75 < 0.89 で外れる）
+    p89 = dataclasses.replace(Params(), explore_clear_m=0.89)
+    out89 = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p89)
+    assert not any(round(p.x, 3) == 1.875 for p in out89), xy(out89)
