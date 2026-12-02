@@ -50,6 +50,7 @@ auto_runner:
     lug_sigma_k: 0.001
     lug_line_tol_m: 0.05
     lug_line_gap_max_m: 2.0
+    lug_face_support_min: 0.6
     lug_face_max_m: 0.3
     lug_pair_min_m: 0.3
     lug_pair_max_m: 1.4
