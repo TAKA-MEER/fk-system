@@ -88,10 +88,16 @@ class Params:
     panel_depth_min_m: float = 0.5
     # 地図の外の目的地へ中継を総当たり（names.md §5。WP-AUTO-16 で足した）
     explore_cluster_m: float = 0.5
-    explore_clear_m: float = 0.72
+    explore_clear_m: float = 0.95
     explore_min_move_m: float = 0.5
     explore_tried_m: float = 0.5
     explore_max_goals: int = 8
+    # 中継に入る判定と見通しの候補（names.md §5。WP-AUTO-17 で足した。§2.10）
+    explore_known_m: float = 0.5
+    explore_view_step_m: float = 0.5
+    explore_view_range_m: float = 6.0
+    explore_view_rays: int = 72
+    explore_view_min_cells: int = 40
 
 
 # ---------------------------------------------------------------------------
@@ -1152,6 +1158,26 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
 # frontier_waypoints（§2.10・WP-AUTO-16）
 # ---------------------------------------------------------------------------
 
+def _occupied_bytes(grid: Grid, occ_min: int) -> bytes:
+    """塞がったマスを 1、それ以外を 0 とした bytes（候補のまわりの確認を速くするため）。"""
+    return bytes(1 if v >= occ_min else 0 for v in grid.data)
+
+
+def _clear_of(occ: bytes, width: int, height: int, col: int, row: int,
+              rad: int, res: float, clear_r: float) -> bool:
+    """格子座標の点 (col,row) の中心から clear_r 以内に塞がったマスが無いか。"""
+    lx, ly = (col + 0.5) * res, (row + 0.5) * res
+    c0, c1 = max(0, col - rad), min(width - 1, col + rad)
+    for r2 in range(max(0, row - rad), min(height, row + rad + 1)):
+        seg = occ[r2 * width + c0:r2 * width + c1 + 1]
+        idx = seg.find(1)
+        while idx >= 0:
+            ox, oy = (c0 + idx + 0.5) * res, (r2 + 0.5) * res
+            if math.hypot(ox - lx, oy - ly) <= clear_r + 1e-9:
+                return False
+            idx = seg.find(1, idx + 1)
+    return True
+
 def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pose,
                        tried: Sequence[Pose], params: Params) -> List[Pose]:
     """地図の「見ていない所との境」の中継の候補を、試す順に返す（§2.10）。
@@ -1200,17 +1226,11 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
     # まとまり全体が消えてしまい、総当たりにならない）。
     clear_r = p.explore_clear_m
 
+    occ = _occupied_bytes(grid, p.map_occupied_min)
+    _rad = int(math.ceil(clear_r / res)) + 1
+
     def _clear(col: int, row: int) -> bool:
-        cx, cy = centers[(col, row)]
-        rad = int(math.ceil(clear_r / res)) + 1
-        for r2 in range(max(0, row - rad), min(grid.height, row + rad + 1)):
-            for c2 in range(max(0, col - rad), min(grid.width, col + rad + 1)):
-                if grid.data[r2 * grid.width + c2] < p.map_occupied_min:
-                    continue
-                ox, oy = center(c2, r2)
-                if math.hypot(ox - cx, oy - cy) <= clear_r + 1e-9:
-                    return False
-        return True
+        return _clear_of(occ, grid.width, grid.height, col, row, _rad, res, clear_r)
 
     frontier = [cell for cell in frontier
                 if _clear(*cell)
@@ -1231,14 +1251,28 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
         return i
 
     cluster_r = p.explore_cluster_m
-    for i in range(len(frontier)):
-        xi, yi = centers[frontier[i]]
-        for j in range(i + 1, len(frontier)):
-            xj, yj = centers[frontier[j]]
-            if abs(xi - xj) > cluster_r or abs(yi - yj) > cluster_r:
-                continue
-            if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
-                parent[find(i)] = find(j)
+    if cluster_r > 0:
+        # バケットで近所だけを見る（境のマスが多い地図で総当たりを避ける）
+        buckets: Dict[Tuple[int, int], List[int]] = {}
+        for i in range(len(frontier)):
+            xi, yi = centers[frontier[i]]
+            bx, by = int(math.floor(xi / cluster_r)), int(math.floor(yi / cluster_r))
+            for ax in (bx - 1, bx, bx + 1):
+                for ay in (by - 1, by, by + 1):
+                    for j in buckets.get((ax, ay), ()):
+                        xj, yj = centers[frontier[j]]
+                        if abs(xi - xj) > cluster_r or abs(yi - yj) > cluster_r:
+                            continue
+                        if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
+                            parent[find(i)] = find(j)
+            buckets.setdefault((bx, by), []).append(i)
+    else:
+        for i in range(len(frontier)):
+            xi, yi = centers[frontier[i]]
+            for j in range(i + 1, len(frontier)):
+                xj, yj = centers[frontier[j]]
+                if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
+                    parent[find(i)] = find(j)
     groups: Dict[int, List[Tuple[int, int]]] = {}
     for i, cell in enumerate(frontier):
         groups.setdefault(find(i), []).append(cell)
@@ -1253,6 +1287,146 @@ def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination:
         out.append((score, Pose(cx, cy, yaw)))
     out.sort(key=lambda e: e[0])
     return [pose for _, pose in out]
+
+
+def needs_explore(grid: Grid, pose: Pose, params: Params) -> bool:
+    """目的地が地図の外か分からないマスで、まわりにも空きが無いか（§2.10 の中継に入る判定）。
+
+    目的地のマスが地図の外（None）か分からないマス（負の値）で、かつ目的地から
+    explore_known_m 以内に空きのマスが 1 つも無いときだけ真。空きのマスがあれば
+    （今いる所のまわりが分からないだけのとき）中継に入らない。
+    """
+    v = _grid_cell(grid, pose.x, pose.y)
+    if v is not None and v >= 0:
+        return False
+    p = params
+    res = grid.resolution
+    if res <= 0:
+        return True
+    r = p.explore_known_m
+    if r < 0:
+        return True
+    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+    wx, wy = pose.x - grid.origin_x, pose.y - grid.origin_y
+    lx, ly = gc * wx + gs * wy, -gs * wx + gc * wy
+    rad = int(math.ceil(r / res)) + 1
+    c0, r0 = int(math.floor(lx / res)), int(math.floor(ly / res))
+    for row in range(max(0, r0 - rad), min(grid.height, r0 + rad + 1)):
+        for col in range(max(0, c0 - rad), min(grid.width, c0 + rad + 1)):
+            val = grid.data[row * grid.width + col]
+            if not (0 <= val < p.map_occupied_min):
+                continue
+            cx, cy = (col + 0.5) * res, (row + 0.5) * res
+            if math.hypot(cx - lx, cy - ly) <= r + 1e-9:
+                return False
+    return True
+
+
+def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pose,
+                   tried: Sequence[Pose], params: Params) -> List[Pose]:
+    """見通しの候補（§2.10）。狭い所に中継を置かない代わりに、手前の広い所から
+    LiDAR に向こうを見せて地図を広げる候補を返す。
+
+    - 候補: 空きのマスを explore_view_step_m の格子で拾った点。まわり
+      explore_clear_m 以内に塞がったマスがある点は外す（境の候補と同じ）。
+    - その点から explore_view_range_m 以内に見える分からないマスの数
+      （explore_view_rays 本の光線を地図の上でたどり、塞がったマスで止める）を
+      数え、explore_view_min_cells 以上のものを返す。
+    - 順は見える数の多い順、同じなら今の位置から近い順。向きは目的地へ向く。
+    - 今の位置から explore_min_move_m 未満、試した候補から explore_tried_m 以内
+      の点は外す（境の候補と同じ）。
+    """
+    p = params
+    res = grid.resolution
+    if res <= 0 or p.explore_view_rays <= 0 or p.explore_view_range_m <= 0 \
+            or p.explore_view_step_m <= 0 or p.explore_view_min_cells <= 0:
+        return []
+    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+    stride = max(1, int(round(p.explore_view_step_m / res)))
+    clear_r = p.explore_clear_m
+    # 格子点の候補を集める（空きで、min_move・tried を通るもの）
+    cand_cells: List[Tuple[int, int, float, float]] = []
+    for row in range(0, grid.height, stride):
+        for col in range(0, grid.width, stride):
+            v = grid.data[row * grid.width + col]
+            if not (0 <= v < p.map_occupied_min):
+                continue
+            lx, ly = (col + 0.5) * res, (row + 0.5) * res
+            wx = grid.origin_x + gc * lx - gs * ly
+            wy = grid.origin_y + gs * lx + gc * ly
+            if math.hypot(wx - current_xy[0], wy - current_xy[1]) < p.explore_min_move_m - 1e-9:
+                continue
+            if any(math.hypot(wx - t.x, wy - t.y) <= p.explore_tried_m + 1e-9 for t in tried):
+                continue
+            cand_cells.append((col, row, wx, wy))
+    if not cand_cells:
+        return []
+    # まわり explore_clear_m 以内に塞がったマスがある点は外す（分からないマスは問わない）
+    clear_rad = int(math.ceil(clear_r / res)) + 1 if clear_r > 0 else 0
+    data = grid.data
+    width, height = grid.width, grid.height
+    occ_min = p.map_occupied_min
+    occ = _occupied_bytes(grid, occ_min)
+    kept = [(col, row, wx, wy) for col, row, wx, wy in cand_cells
+            if _clear_of(occ, width, height, col, row, clear_rad, res, clear_r)]
+    if not kept:
+        return []
+    # 見える分からないマスの数を数える。光線は格子の座標でたどる（原点の向きを回す）。
+    n_rays = int(p.explore_view_rays)
+    # 光線は少なくとも 0.1 m 刻みでたどる（細かい地図で計算の時間が膨らむため。
+    # 計算の時間。§2.10）。1 マスの地図では刻みは 1 マスそのものになる。
+    ray_step = max(res, 0.1)
+    max_steps = int(math.ceil(p.explore_view_range_m / ray_step))
+    step_cells = ray_step / res
+    # 世界の向きの光線を格子の座標へ回す（格子座標 = 回転 -origin_yaw をかけたもの）。
+    # 刻みはマス単位で持つ（候補の中心はマスの中心なので、たどるたびの換算を省く）。
+    ray_steps = []
+    for i in range(n_rays):
+        a = 2.0 * math.pi * i / n_rays
+        dx, dy = math.cos(a), math.sin(a)
+        ray_steps.append(((gc * dx + gs * dy) * step_cells,
+                          (-gs * dx + gc * dy) * step_cells))
+    unk = bytes(1 if v < 0 else 0 for v in data)
+    range_rad = int(math.ceil(p.explore_view_range_m / res)) + 1
+    scored: List[Tuple[int, float, float, float]] = []
+    for col, row, wx, wy in kept:
+        # 見通し範囲の正方形に分からないマスが min_cells 未満なら光線をたどらない
+        # （正方形は円を含むので、見える数の上限になる）
+        c0, c1 = max(0, col - range_rad), min(width - 1, col + range_rad)
+        ub = 0
+        for r2 in range(max(0, row - range_rad), min(height, row + range_rad + 1)):
+            ub += unk[r2 * width + c0:r2 * width + c1 + 1].count(1)
+            if ub >= p.explore_view_min_cells:
+                break
+        if ub < p.explore_view_min_cells:
+            continue
+        seen = set()
+        seen_add = seen.add
+        for sx, sy in ray_steps:
+            x, y = col + 0.5, row + 0.5
+            for _step in range(max_steps):
+                x += sx
+                y += sy
+                if x < 0 or y < 0:
+                    break
+                c2, r2 = int(x), int(y)
+                if c2 >= width or r2 >= height:
+                    break
+                idx = r2 * width + c2
+                val = data[idx]
+                if val >= occ_min:
+                    break
+                if val < 0:
+                    seen_add(idx)
+        if len(seen) >= p.explore_view_min_cells:
+            dist = math.hypot(wx - current_xy[0], wy - current_xy[1])
+            scored.append((len(seen), dist, wx, wy))
+    scored.sort(key=lambda e: (-e[0], e[1]))
+    out: List[Pose] = []
+    for _cnt, _dist, wx, wy in scored:
+        yaw = wrap_angle(math.atan2(destination.y - wy, destination.x - wx))
+        out.append(Pose(wx, wy, yaw))
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
-"""WP-AUTO-16 純関数 frontier_waypoints（§2.10）の試験。期待値は場面から手で書く。"""
+"""WP-AUTO-16 純関数 frontier_waypoints（§2.10）の試験。期待値は場面から手で書く。
+WP-AUTO-17: needs_explore（explore_known_m）・view_waypoints（見通しの候補）・計算の時間もここ。"""
 import dataclasses
 import math
 
@@ -102,7 +103,138 @@ def test_cluster_picks_cell_closest_to_destination_and_no_frontier_returns_empty
     assert (2.5, 2.5) not in xy(out2)
 
 
-def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_89():
+# --- needs_explore（中継に入る判定。§2.10）---
+
+def test_needs_explore_unknown_stand_with_free_cell_within_known_m_does_not_enter():
+    # 立ち位置のマスは分からない（x=3 の列）だが、空きのマス（x=2 の列の中心 2.5）から
+    # 1.0 m（explore_known_m=1.0 の以内）にある。今いる所のまわりが分からないだけなので入らない。
+    g = grid(["...???"] * 3)
+    p = Params(explore_known_m=1.0)
+    assert not core.needs_explore(g, Pose(3.5, 1.5, 0.0), p)
+
+
+def test_needs_explore_unknown_stand_without_free_cell_within_known_m_enters():
+    # 分からないマスに囲まれ、まわり 1.0 m 以内に空きが無い（壁で囲まれた分からない所）
+    g = grid(["#####", "#???#", "#####"])
+    p = Params(explore_known_m=1.0)
+    assert core.needs_explore(g, Pose(2.5, 1.5, 0.0), p)
+    # explore_known_m を大きくすると（10 m）まわりの空きではなく塞がったマスも数えないので
+    # この地図に空きが無いため、やはり入る
+    assert core.needs_explore(g, Pose(2.5, 1.5, 0.0), Params(explore_known_m=10.0))
+
+
+def test_needs_explore_outside_map_enters():
+    g = grid(["...???"] * 3)
+    assert core.needs_explore(g, Pose(99.0, 1.5, 0.0), Params(explore_known_m=0.5))
+    # 地図の中の空きのマスは入らない
+    assert not core.needs_explore(g, Pose(0.5, 1.5, 0.0), Params(explore_known_m=0.5))
+
+
+# --- view_waypoints（見通しの候補。§2.10）---
+
+def _gap_grid():
+    """1 マス 0.5 m、20×12。x=5 の壁（塞がった列）に幅 1.5 m の切れ目（y=2.5..4.0）。
+    西（x>5）は分からない、東は空き。"""
+    w, h = 20, 12
+    data = [0] * (w * h)
+    for r in range(h):
+        for c in range(w):
+            if c == 10:
+                data[r * w + c] = -1 if r in (5, 6, 7) else 100
+            elif c > 10:
+                data[r * w + c] = -1
+    return Grid(0.5, 0.0, 0.0, w, h, data)
+
+
+def _view_params(**over):
+    kw = dict(explore_clear_m=0.5, explore_view_step_m=0.5, explore_view_range_m=6.0,
+              explore_view_rays=72, explore_view_min_cells=10,
+              explore_min_move_m=0.5, explore_tried_m=0.5)
+    kw.update(over)
+    return Params(**kw)
+
+
+def _find(poses, x, y):
+    for i, p in enumerate(poses):
+        if abs(p.x - x) < 0.01 and abs(p.y - y) < 0.01:
+            return i
+    return None
+
+
+def test_view_candidate_in_front_of_gap_ranks_above_far_point():
+    # 切れ目の正面の点 (4.75,3.25) は切れ目から見える分からないマスが多いので先頭。
+    # 同じ y で遠い点 (1.25,3.25) より上位になる。
+    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    near = _find(out, 4.75, 3.25)
+    far = _find(out, 1.25, 3.25)
+    assert near == 0
+    assert far is not None and far > near
+    # 向きは目的地へ向く
+    assert abs(core.wrap_angle(out[0].yaw - math.atan2(3.25 - out[0].y, 8.0 - out[0].x))) < 1e-9
+
+
+def test_view_rays_stop_at_occupied_cells_wall_beyond_is_not_counted():
+    # 南の点 (4.75,0.75) は西へ壁（塞がったマス）で光線が止まる。向こうの分からない
+    # マスは数えないので候補にならない（min_cells=10 未満）。
+    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    assert _find(out, 4.75, 0.75) is None
+    # 壁を無くすと（切れ目だけの壁でない地図）南の点からも分からないマスが見える:
+    # 壁の列を全部分からないマスにすると南の点も候補になる
+    g = _gap_grid()
+    data = list(g.data)
+    for r in range(g.height):
+        data[r * g.width + 10] = -1
+    g2 = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data, g.origin_yaw)
+    out2 = core.view_waypoints(g2, (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    assert _find(out2, 4.75, 0.75) is not None
+
+
+def test_view_rays_stop_at_solid_wall_no_candidate_behind_it():
+    # 切れ目の無い壁（塞がった列）の向こうは分からない所。東の点は壁で光線が止まるので
+    # 見える分からないマスは 0 で、候補は 1 つも出ない。光線を止めなければ出てしまう。
+    w, h = 20, 12
+    data = [0] * (w * h)
+    for r in range(h):
+        for c in range(w):
+            if c == 10:
+                data[r * w + c] = 100
+            elif c > 10:
+                data[r * w + c] = -1
+    g = Grid(0.5, 0.0, 0.0, w, h, data)
+    out = core.view_waypoints(g, (0.25, 3.25), Pose(8.0, 3.25, 0.0), [], _view_params())
+    assert out == []
+
+
+def test_view_min_cells_excludes_candidates_seeing_too_little():
+    out = core.view_waypoints(_gap_grid(), (0.25, 3.25), Pose(8.0, 3.25, 0.0), [],
+                              _view_params(explore_view_min_cells=100000))
+    assert out == []
+
+
+def test_view_and_frontier_within_time_budget_on_300x300_map():
+    # 300×300 マス (0.05 m) の地図で、境の候補と見通しの候補を合わせて 0.2 s 以内（§2.10）。
+    import time
+    w = h = 300
+    data = [0] * (w * h)
+    for row in range(h):
+        for col in range(w):
+            cx, cy = (col + 0.5) * 0.05, (row + 0.5) * 0.05
+            if 2 <= cx <= 13 and (2 <= cy <= 3 or 5 <= cy <= 6 or 8 <= cy <= 9):
+                data[row * w + col] = 100
+            if 10 <= cx < 10.2 and not (6.5 <= cy < 8.0):
+                data[row * w + col] = 100
+            if cx >= 10.2:
+                data[row * w + col] = -1
+    g = Grid(0.05, 0.0, 0.0, w, h, data)
+    t0 = time.perf_counter()
+    f = core.frontier_waypoints(g, (1.0, 7.0), Pose(12.0, 7.0, 0.0), [], Params())
+    v = core.view_waypoints(g, (1.0, 7.0), Pose(12.0, 7.0, 0.0), [], Params())
+    dt = time.perf_counter() - t0
+    assert f and v
+    assert dt < 0.2, f"{dt:.3f}s"
+
+
+def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_95():
     # 幅 1.5 m の切れ目（盤と盤の間）が列の向こうへの唯一の通り道の場面。
     # 1 マス = 0.25 m。y=0.125 と y=1.875 の行が塞がり（面は y=0.25 と y=1.75 で 1.5 m 離れる）、
     # 中は空き、x>=2.0 の先は分からない。切れ目の中央のマス（y=0.875 / 1.125）の中心は
@@ -122,10 +254,10 @@ def test_gap_1_5m_between_occupied_cells_yields_candidate_at_0_72_not_0_89():
     out = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p72)
     # 切れ目の中（x=1.875 の境）に候補が出る。両側の塞がったマスの中心から 0.75 m > 0.72
     assert any(round(p.x, 3) == 1.875 for p in out), xy(out)
-    # 既定（0.72）でも同じ
+    # 既定（0.95。WP-AUTO-17）では切れ目の中の候補が 1 つも出ない（0.75 < 0.95 で外れる）
     out_def = core.frontier_waypoints(g, (0.125, 1.0), dest, [], Params())
-    assert any(round(p.x, 3) == 1.875 for p in out_def), xy(out_def)
-    # 0.89 では切れ目の候補が 1 つも出ない（0.75 < 0.89 で外れる）
+    assert not any(round(p.x, 3) == 1.875 for p in out_def), xy(out_def)
+    # 0.89 でも同じ（0.75 < 0.89 で外れる）
     p89 = dataclasses.replace(Params(), explore_clear_m=0.89)
     out89 = core.frontier_waypoints(g, (0.125, 1.0), dest, [], p89)
     assert not any(round(p.x, 3) == 1.875 for p in out89), xy(out89)
