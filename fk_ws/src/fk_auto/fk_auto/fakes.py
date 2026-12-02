@@ -43,12 +43,19 @@ class ThModel:
     def __init__(self, interface_version: str = "1", measure_link_timeout_ms: float = 1000,
                  status_period_ms: float = 100, nav_time_ms: float = 1000,
                  command_latency_ms: float = 0, grid: Optional[core.Grid] = None,
-                 departure_check_m: float = 0.689):
+                 departure_check_m: float = 0.689, stop_and_go_ms: float = 0.0,
+                 stop_and_go_count: int = 0):
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
         self.status_period_ms = status_period_ms
         self.nav_time_ms = nav_time_ms
         self.command_latency_ms = command_latency_ms
+        # 「止まっては進む」（WP-AUTO-18）。stop_and_go_ms > 0 のとき、目的地への走行の途中で
+        # stop_and_go_count 回（0 は回数無制限）、経路を等分した位置ごとに数秒 BLOCKED に入り、
+        # その時間のあと NAV に戻って走行を続ける。機体の位置は走行中に少しずつ進む
+        # （着いた瞬間に跳ねるのではなく、nav_time_ms で線形に近づく）。既定（0）は止まらない。
+        self.stop_and_go_ms = stop_and_go_ms
+        self.stop_and_go_count = stop_and_go_count
         # 発進前の確認（WP-AUTO-17）。機体の中心からこの距離以内に地図の塞がったマスが
         # あれば meas.goal・meas.start を corner_obstacle で断る（本物の th と同じ）。
         # 0 なら確認しない。
@@ -70,7 +77,13 @@ class ThModel:
         self._prev_mode_state = ""         # ESTOP・CARRY に入る前の状態（AUTO_MEASURE 以外のときの戻り先）
         self._ever_valid_hb = False        # 版の合う生存確認を一度でも受けたか
         self._goal: Optional[Tuple[float, float, float]] = None
+        self._goal_start: Optional[Tuple[float, float, float]] = None
         self._remaining_ms = 0.0
+        self._nav_total_ms = 0.0
+        self._stops_left = 0
+        self._stop_step = 0.5
+        self._next_stop_fwd = 0.0
+        self._blocked_until: Optional[float] = None
         self._prev_state: Optional[str] = None           # PAUSE に落ちる前の状態
         self._map_seq = 0
         self._now = 0.0
@@ -116,17 +129,42 @@ class ThModel:
         # 通信途絶: 走っている間は PAUSE（-133）。目的地は持ったまま。結果は出さない
         if self.mode == "AUTO_MEASURE" and self.state in RUNNING_STATES and not self.link_ok():
             self._pause()
+        if self.mode == "AUTO_MEASURE" and self.state == "BLOCKED" \
+                and self._blocked_until is not None and now_ms >= self._blocked_until:
+            # 止まっては進む: 止まった時間のあと NAV に戻って走行を続ける
+            # （塞がっている・地図の外のときは戻らない）
+            self._blocked_until = None
+            if not self.blocked and not self._goal_unplannable:
+                self.state = "NAV"
         if self.mode == "AUTO_MEASURE" and self.state in ("NAV", "ALIGN"):
             if self.state == "NAV" and (self.blocked or self._goal_unplannable):
                 self.state = "BLOCKED"        # reroute・goal のあと塞がっていれば次の周期で BLOCKED
-            if not self._goal_unplannable:    # 地図の外へは経路が引けない（止まって BLOCKED）
+            if not self._goal_unplannable and self.state in ("NAV", "ALIGN"):
+                # 地図の外へは経路が引けない（止まって BLOCKED）。塞がっている間は進まない。
                 self._remaining_ms -= dt
+                # 走行は線形に進む（止まっては進む場面で「進んだ距離」を測れるように）
+                if self._goal is not None and self._goal_start is not None \
+                        and self._nav_total_ms > 0:
+                    fwd = 1.0 - max(0.0, self._remaining_ms) / self._nav_total_ms
+                    sx, sy, syaw = self._goal_start
+                    gx, gy, gyaw = self._goal
+                    self.x = sx + (gx - sx) * fwd
+                    self.y = sy + (gy - sy) * fwd
+                    self.yaw = core.wrap_angle(
+                        syaw + core.angle_diff(gyaw, syaw) * fwd)
                 if self._remaining_ms <= 0.0:
                     self.x, self.y, self.yaw = self._goal
                     self.state = "WAIT"
                     self._finish_pending("ARRIVED")
                 elif self._remaining_ms <= 0.2 * self.nav_time_ms:
                     self.state = "ALIGN"
+                elif self.stop_and_go_ms > 0 and self._stops_left > 0 \
+                        and fwd >= self._next_stop_fwd:
+                    # 止まっては進む: 進んだ位置で BLOCKED に入り、数秒止まってから戻る
+                    self._stops_left -= 1
+                    self._next_stop_fwd += self._stop_step
+                    self.state = "BLOCKED"
+                    self._blocked_until = now_ms + self.stop_and_go_ms
         if not self.status_frozen:
             self.status_ms = now_ms
 
@@ -329,7 +367,13 @@ class ThModel:
             self.pending = (cid, cmd)
             self.pending_command_id = cid
             self._goal = (args["x"], args["y"], args["yaw"])
-            self._remaining_ms = self.nav_time_ms
+            self._goal_start = (self.x, self.y, self.yaw)
+            self._remaining_ms = self._nav_total_ms = self.nav_time_ms
+            n = self.stop_and_go_count if self.stop_and_go_count > 0 else 2
+            self._stops_left = n if self.stop_and_go_ms > 0 else 0
+            self._stop_step = 1.0 / (n + 1)
+            self._next_stop_fwd = self._stop_step
+            self._blocked_until = None
             v = core._grid_cell(self.grid, args["x"], args["y"])
             self._goal_unplannable = v is None or v < 0   # 地図の外・分からない所へは引かない
             self.state = "NAV"              # 塞がっていれば次の周期で BLOCKED

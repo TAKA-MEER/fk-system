@@ -48,6 +48,8 @@ class FakeThNode(Node):
         self.declare_parameter('status_period_ms', 100)
         self.declare_parameter('nav_time_ms', 1000)
         self.declare_parameter('departure_check_m', 0.689)
+        self.declare_parameter('stop_and_go_ms', 0.0)
+        self.declare_parameter('stop_and_go_count', 0)
 
         self.lock = threading.RLock()
         self.model = ThModel(
@@ -55,7 +57,9 @@ class FakeThNode(Node):
             measure_link_timeout_ms=self.get_parameter('measure_link_timeout_ms').value,
             status_period_ms=self.get_parameter('status_period_ms').value,
             nav_time_ms=self.get_parameter('nav_time_ms').value,
-            departure_check_m=self.get_parameter('departure_check_m').value)
+            departure_check_m=self.get_parameter('departure_check_m').value,
+            stop_and_go_ms=self.get_parameter('stop_and_go_ms').value,
+            stop_and_go_count=self.get_parameter('stop_and_go_count').value)
         self._map_id_published = None
         self._map_data_published = None   # 地図が同じ世代のまま広がったときも出し直す（WP-AUTO-16）
         self._status_on = True
