@@ -57,7 +57,7 @@ class Params:
     # 状態機械（runner.py）が使う値（names.md §5。WP-AUTO-03 で足した）
     reroute_max: int = 3
     blocked_wait_s: float = 5
-    # BLOCKED に入ってから次に BLOCKED に入るまでにこれだけ進んでいれば経路の再計算の回数を 0 に戻す
+    # 目的地を出した所から累計でこれだけ進んでいれば経路の再計算の回数を 0 に戻す（§2.10）。WP-AUTO-23
     progress_min_m: float = 0.3
     # 見回し（names.md §5。WP-AUTO-20 で足した。§2.10「見回し」）
     look_wait_s: float = 8

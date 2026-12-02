@@ -171,8 +171,10 @@ class _Goal:
     arrived: bool = False
     blocked_since: Optional[float] = None
     reroutes: int = 0
-    # 「止まっては進む」（§2.10）。BLOCKED に入ったときの位置と、入っているか。
-    blocked_entry_pos: Optional[Tuple[float, float]] = None
+    # 「止まっては進む」（§2.10。WP-AUTO-23）。目的地を出したときの位置（起点）と、
+    # BLOCKED に入っているか。起点から累計で progress_min_m 以上進んだら再計算の回数を
+    # 0 に戻し、起点を今の位置に動かす。
+    progress_anchor_pos: Optional[Tuple[float, float]] = None
     blocked_active: bool = False
     # 地図の外の目的地への中継（§2.10。WP-AUTO-16）。kind は "stand" か "waypoint"。
     kind: str = ""
@@ -1013,6 +1015,9 @@ class Runner:
                 if g.kind == "waypoint":
                     g.explore_sent += 1
                 g.goal_id, g.stage = cid, "await_reply"
+                # 目的地を出したときの位置が起点になる（§2.10「止まっては進む」。WP-AUTO-23）
+                if snap.th is not None:
+                    g.progress_anchor_pos = (snap.th.x, snap.th.y)
             return
         if g.stage == "look_turn":
             cid = self._emit("meas.turn", snap, angle_rad=g.look_angle)
@@ -1027,13 +1032,16 @@ class Runner:
             g.blocked_active = False
             return
         if not g.blocked_active:
-            # BLOCKED に入った。次に入るまでの進み具合で再計算の回数を数え直す（§2.10）。
+            # BLOCKED に入った。起点（目的地を出した所）から累計で progress_min_m 以上
+            # 進んでいれば、経路の再計算の回数を 0 に戻し、起点を今の位置にする（§2.10。
+            # WP-AUTO-23。BLOCKED の間ごとに見ると 2〜3 cm ずつの進みを「進んでいない」
+            # と数えてしまうため、累計で見る）。
             pos = (th.x, th.y)
-            if g.blocked_entry_pos is not None and math.hypot(
-                    pos[0] - g.blocked_entry_pos[0], pos[1] - g.blocked_entry_pos[1]) \
+            if g.progress_anchor_pos is not None and math.hypot(
+                    pos[0] - g.progress_anchor_pos[0], pos[1] - g.progress_anchor_pos[1]) \
                     >= self.p.progress_min_m - 1e-9:
                 g.reroutes = 0
-            g.blocked_entry_pos = pos
+                g.progress_anchor_pos = pos
             g.blocked_active = True
             # th の BLOCKED の理由で分ける（§2.10「th の BLOCKED の理由」。WP-AUTO-19）
             reason = th.blocked_reason or ""
