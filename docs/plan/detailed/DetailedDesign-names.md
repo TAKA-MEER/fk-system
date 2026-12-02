@@ -182,7 +182,12 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_ring_above_top_m` | m | 0.04 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。リングの中心の天面からの高さ） |
 | `panel_depth_min_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具の線の距離の下限） |
 | `explore_cluster_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。境のマスをまとめる距離） |
-| `explore_clear_m` | m | 0.72 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。候補のまわりに塞がったマスが無い距離。th の発進前の確認の距離 0.689 m より少し大きく。0.89 だと幅 1.5 m の盤の切れ目〈中央は両側から 0.75 m〉に候補が出なかった） |
+| `explore_clear_m` | m | 0.95 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。候補のまわりに塞がったマスが無い距離。th の発進前の確認の距離 0.689 m ＋ sim の th の到着の許容差 0.25 m。0.89 → 0.72 → 0.95 と改めた。0.72 だと盤の間の中に止まって th が発進を断った） |
+| `explore_known_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。立ち位置からこの距離以内に空きのマスがあれば地図の中とみなす） |
+| `explore_view_step_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補を拾う格子） |
+| `explore_view_range_m` | m | 6.0 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しで数える距離。th の LiDAR の地図に写る距離ほど） |
+| `explore_view_rays` | 本 | 72 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しで数える光線の数） |
+| `explore_view_min_cells` | マス | 40 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補にする、見える分からないマスの数の下限） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
 | `explore_max_goals` | 回 | 8 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
