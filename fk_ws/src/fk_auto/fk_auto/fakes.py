@@ -160,7 +160,7 @@ class ThModel:
                     self._departure_pending = False
                 elif self._departure_pending:
                     self._departure_pending = False   # 向きの確認は出発のとき一度だけ
-                elif self.blocked or self._goal_unplannable:
+                if self.state == "NAV" and (self.blocked or self._goal_unplannable):
                     self._enter_blocked("path_unknown" if self._goal_unplannable
                                         else "path_blocked")
             if not self._goal_unplannable and self.state in ("NAV", "ALIGN"):
