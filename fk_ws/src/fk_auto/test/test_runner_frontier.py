@@ -1,0 +1,266 @@
+"""WP-AUTO-16 状態機械（§2.10）と偽の th の地図の外の振る舞い。
+
+場面: 2 m の盤 (3,0)。正面側の立ち位置 (1.611,0) は地図の中の空き、背面側の立ち位置
+(4.389,0) は地図の分からない所（x>=4.05 のマスが -1）にある。
+"""
+import dataclasses
+
+from fk_auto import core
+from fk_auto.core import Grid, Params
+from fk_auto.fakes import ThModel
+from test_runner_world import WPanel, World
+
+
+def unknown_beyond(w, x_from=4.05):
+    """地図の x>=x_from のマスを分からないマスにする（背面側の通路はまだ写っていない）。"""
+    g = w.th.model.grid
+    data = list(g.data)
+    for row in range(g.height):
+        for col in range(g.width):
+            cx = g.origin_x + (col + 0.5) * g.resolution
+            if cx >= x_from:
+                data[row * g.width + col] = -1
+    w.th.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                           g.origin_yaw)
+
+
+def expand_beyond(w, x_from=4.05, when_x=3.5):
+    """機体が x>when_x まで来たら、x>=x_from のマスが空きになる（列の切れ目を抜けた）。"""
+    def fn(model):
+        if model.x <= when_x:
+            return
+        g = model.grid
+        data = list(g.data)
+        for row in range(g.height):
+            for col in range(g.width):
+                cx = g.origin_x + (col + 0.5) * g.resolution
+                if cx >= x_from:
+                    data[row * g.width + col] = 0
+        model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                          g.origin_yaw)
+    w.th.model.expand_fn = fn
+
+
+def goals(w):
+    return [c for c in w.th.sent if c.command == "meas.goal"]
+
+
+def record_kinds(w):
+    kinds = []
+    orig = w.runner.step
+
+    def step(now_ms):
+        orig(now_ms)
+        kinds.append(w.runner.get_state().goal_kind)
+    w.runner.step = step
+    return kinds
+
+
+def test_back_stand_outside_map_reached_via_waypoint():
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    unknown_beyond(w)
+    expand_beyond(w)
+    kinds = record_kinds(w)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_mechanism", "back"),
+    ]
+    gs = goals(w)
+    # 正面側の立ち位置（1.611）→ 中継（x≈3.95 の境）→ 背面側の立ち位置（4.389）
+    assert gs[0].x < 2.0
+    assert any(3.9 < g.x < 4.0 for g in gs)
+    assert gs[-1].x > 4.3
+    assert "waypoint" in kinds and "stand" in kinds
+    assert kinds.index("waypoint") < kinds.index("stand", kinds.index("waypoint"))
+    # 中継に着いたときに ss へ依頼しない: 依頼は調査＋正面側＋背面側の 3 回だけ
+    assert len(w.ss.requests) == 3
+    assert w.runner.get_state().goal_kind == ""     # FINISH では空
+
+
+def test_rejected_waypoint_is_tried_and_next_candidate_is_sent():
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    unknown_beyond(w)
+    expand_beyond(w)
+    model = w.th.model
+    orig_reject = model._reject_by_state
+    rejected = []
+
+    def reject(cmd, args):
+        # 中継の候補（x>3.9）への最初の goal だけ corner_obstacle で断る
+        if cmd == "meas.goal" and args.get("x", 0) > 3.9 and not rejected:
+            rejected.append(args["x"])
+            return "corner_obstacle"
+        return orig_reject(cmd, args)
+    model._reject_by_state = reject
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert rejected, "中継の候補が断られなかった"
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_mechanism", "back"),
+    ]
+    # 断られた候補のあとに別の候補（または立ち位置）が出ている
+    assert goals(w)[-1].x > 4.3
+
+
+def test_blocked_waypoint_is_tried_and_next_candidate_is_sent():
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    unknown_beyond(w)
+    expand_beyond(w)
+    model = w.th.model
+    orig_handle = model._handle
+    done = []
+
+    def handle(cid, cmd, args):
+        if cmd == "meas.goal" and args.get("x", 0) > 3.9 and not done:
+            model.blocked = True          # 最初の中継の候補への経路だけ塞ぐ
+            done.append(args["x"])
+        if cmd == "meas.abort":
+            model.blocked = False
+        return orig_handle(cid, cmd, args)
+    model._handle = handle
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert done, "中継の候補が塞がれなかった"
+    assert ("P001", "SKIPPED", "no_mechanism", "back") in w.results_side()
+
+
+def test_explore_max_goals_cutoff_skips_back_with_no_path_keeps_front():
+    p = Params(mechanism_bypass=True, explore_max_goals=1)
+    w = World([WPanel(3.0, 0.0, d=2.0)], params=p)
+    unknown_beyond(w)                     # 地図は広がらない
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_path", "back"),
+    ]
+    back_goals = [g for g in goals(w) if g.x > 3.9]
+    assert len(back_goals) == 1           # 打ち切り（1 回の中継で打ち切る）
+    assert len(w.ss.requests) == 2        # 調査＋正面側だけ。背面側の RECHECK には行かない
+
+
+def test_inside_free_stand_never_enters_explore():
+    # 地図が全部分かっている場面: 今までどおり中継に入らない
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    kinds = record_kinds(w)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert "waypoint" not in kinds
+    assert len(w.ss.requests) == 3
+
+
+def test_reentry_discards_tried_candidates():
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    unknown_beyond(w)                     # 最初の走行では地図は広がらない
+    w.to_select()
+    w.start()
+    w.until(lambda: any(g.x > 3.9 for g in goals(w)))   # 中継の候補を出した
+    first_waypoint = [g for g in goals(w) if g.x > 3.9][0]
+    w.th.model.lose_localization()
+    w.until_phase("REENTRY")
+    # 入り直す（入り直しで試した候補も捨てる）
+    w.th.model.human_exit()
+    expand_beyond(w)                      # 2 回目の走行では地図が広がる
+    w.begin()
+    w.until_phase("SELECT")
+    w.start()
+    w.until_phase("FINISH")
+    # 捨てられた候補がもう一度出て、背面側に着く
+    second = [g for g in goals(w) if g.x > 3.9]
+    assert second, "2 回目の走行で中継が出なかった"
+    assert abs(second[0].x - first_waypoint.x) < 1e-9
+    assert abs(second[0].y - first_waypoint.y) < 1e-9
+    assert any(r[3] == "back" and r[1] == "SKIPPED" and r[2] == "no_mechanism"
+               for r in w.results_side())
+
+
+# --- 偽の th: 地図の外か分からないマスの目的地には経路が引けない ---
+
+class Th:
+    def __init__(self, **kw):
+        self.m = ThModel(**kw)
+        self.now = 0.0
+        self.replies, self.results = [], []
+        self.n = 0
+        self.tick()
+
+    def tick(self, ms=100):
+        self.now += ms
+        self.m.on_heartbeat("1", self.now)
+        self.m.advance(self.now)
+        self.replies += self.m.drain_replies()
+        self.results += self.m.drain_results()
+
+    def send(self, cmd, cid=None, **args):
+        self.n += 1
+        cid = f"c{self.n}" if cid is None else cid
+        self.m.submit(cid, cmd, self.now, **args)
+        self.tick()
+        return cid
+
+
+def entered(**kw):
+    t = Th(**kw)
+    assert t.m.human_enter_auto()
+    t.tick()
+    return t
+
+
+def test_fake_th_cannot_plan_to_unknown_or_outside_cell_but_reroute_does_not_solve():
+    # 地図: x>=2 のマスが分からない（-1）。目的地 (3,0) は分からない所
+    data = [0] * (20 * 20)
+    for row in range(20):
+        for col in range(20):
+            if col >= 12:
+                data[row * 20 + col] = -1
+    t = entered(grid=Grid(1.0, -10.0, -10.0, 20, 20, data))
+    cid = t.send("meas.goal", map_instance_id=t.m.map_instance_id, x=3.0, y=0.0, yaw=0.0)
+    for _ in range(30):
+        t.tick()
+    assert t.m.state == "BLOCKED"
+    assert not any(r.command_id == cid and r.result == "ARRIVED" for r in t.results)
+    # reroute でも解けない
+    t.send("meas.reroute")
+    for _ in range(30):
+        t.tick()
+    assert t.m.state == "BLOCKED"
+    assert not any(r.command_id == cid and r.result == "ARRIVED" for r in t.results)
+    # 地図の外の目的地も同じ
+    t2 = entered()
+    t2.send("meas.goal", map_instance_id=t2.m.map_instance_id, x=100.0, y=0.0, yaw=0.0)
+    for _ in range(30):
+        t2.tick()
+    assert t2.m.state == "BLOCKED"
+
+
+def test_fake_th_serves_known_goal_and_expand_fn_widens_map():
+    data = [0] * (20 * 20)
+    for row in range(20):
+        for col in range(20):
+            if col >= 12:
+                data[row * 20 + col] = -1
+    t = entered(grid=Grid(1.0, -10.0, -10.0, 20, 20, data))
+
+    def expand(model):
+        if model.x >= 1.0:
+            g = model.grid
+            model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height,
+                              [0] * (g.width * g.height), g.origin_yaw)
+    t.m.expand_fn = expand
+    cid = t.send("meas.goal", map_instance_id=t.m.map_instance_id, x=1.0, y=0.0, yaw=0.0)
+    for _ in range(30):
+        t.tick()
+    assert any(r.command_id == cid and r.result == "ARRIVED" for r in t.results)
+    # 広がったあとは分からない所への目的地も引ける
+    cid2 = t.send("meas.goal", map_instance_id=t.m.map_instance_id, x=3.0, y=0.0, yaw=0.0)
+    for _ in range(30):
+        t.tick()
+    assert any(r.command_id == cid2 and r.result == "ARRIVED" for r in t.results)

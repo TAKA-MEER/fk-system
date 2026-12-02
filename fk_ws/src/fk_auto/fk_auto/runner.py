@@ -56,6 +56,7 @@ class AutoStateView:
     th_mode: str = ""
     th_state: str = ""
     th_reject_reason: str = ""
+    goal_kind: str = ""        # GOAL の目的地の種類（stand / waypoint。GOAL 以外は空。§2.10）
 
 
 @dataclass(frozen=True)
@@ -164,17 +165,22 @@ class _SsDone:
 
 @dataclass
 class _Goal:
-    stage: str = "plan"                 # plan / send / await_reply / running
+    stage: str = "plan"                 # plan / send / await_reply / running / explore
     stand: Optional[Pose] = None
     goal_id: Optional[str] = None
     arrived: bool = False
     blocked_since: Optional[float] = None
     reroutes: int = 0
+    # 地図の外の目的地への中継（§2.10。WP-AUTO-16）。kind は "stand" か "waypoint"。
+    kind: str = ""
+    stand_target: Optional[Pose] = None     # 最終の目的地（立ち位置）
+    tried: List[Pose] = field(default_factory=list)   # 訪問ごとに覚える試した中継の候補
+    explore_sent: int = 0                   # 中継の目的地を出した回数（explore_max_goals で打ち切る）
 
 
 @dataclass
 class _Abort:
-    kind: str                           # "human" | "no_path"
+    kind: str                           # "human" | "no_path" | "explore_next"
     stage: str = "th"                   # th / ss / arm
     th_id: Optional[str] = None
     th_done: bool = False
@@ -245,7 +251,8 @@ class Runner:
                 lift and lift.mechanism_attached), mechanism_bypass=bool(self.p.mechanism_bypass),
             reentry_required=bool(th and th.reentry_required),
             th_mode=(th.mode or "") if th else "", th_state=(th.state or "") if th else "",
-            th_reject_reason=self._th_reject_reason)
+            th_reject_reason=self._th_reject_reason,
+            goal_kind=self._goal.kind if self._phase == "GOAL" else "")
 
     def get_layout(self) -> LayoutView:
         return LayoutView(
@@ -501,6 +508,11 @@ class Runner:
         elif purpose == "goal" and self._phase == "GOAL" and g.goal_id == r.command_id:
             if r.reject_reason in ("localization_lost", "map_mismatch"):
                 self._to_reentry()            # 地図か配置図が古い
+            elif g.kind == "waypoint":
+                # 中継の候補を th が断った: その候補を「試した」にして次を試す（§2.10）
+                if g.stand is not None:
+                    g.tried.append(g.stand)
+                g.stage, g.arrived, g.reroutes, g.blocked_since = "explore", False, 0, None
             else:
                 self._back_to_select()        # 動く指示を拒否: 出し直さず選び直しへ（th は WAIT のまま）
         elif purpose == "start":
@@ -895,10 +907,52 @@ class Runner:
 
     # --- GOAL ---
 
+    @staticmethod
+    def _outside_map(grid: core.Grid, pose: Pose) -> bool:
+        """目的地のマスが地図の外か分からないマスか（§2.10 の中継に入る条件）。"""
+        v = core._grid_cell(grid, pose.x, pose.y)
+        return v is None or v < 0
+
+    def _explore_next(self, snap) -> None:
+        """中継の候補を 1 つ選んで出す準備をする（§2.10）。候補が無い・打ち切りは no_path。"""
+        g = self._goal
+        if g.explore_sent >= self.p.explore_max_goals:
+            self._skip(SkipEvent.PATH_NOT_FOUND)    # 打ち切り: 訪問を飛ばす（no_path）
+            return
+        grid = self._th.grid() if self._th else None
+        th = snap.th
+        if grid is None or th is None or g.stand_target is None:
+            self._skip(SkipEvent.PATH_NOT_FOUND)
+            return
+        cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
+        if not cands:
+            self._skip(SkipEvent.PATH_NOT_FOUND)    # 試せる候補が無い: 訪問を飛ばす（no_path）
+            return
+        g.stand, g.kind, g.stage = cands[0], "waypoint", "send"
+
     def _do_goal(self, snap):
         g = self._goal
         if g.arrived:
+            g.arrived = False
+            if g.kind == "waypoint":
+                # 中継に着いた: RECHECK（ss への依頼）はしない。地図を見直す（§2.10）
+                if g.stand is not None:
+                    g.tried.append(g.stand)
+                grid = self._th.grid() if self._th else None
+                if grid is not None and g.stand_target is not None \
+                        and not self._outside_map(grid, g.stand_target):
+                    if core.stand_blocked(grid, g.stand_target, self.p.footprint_half_m,
+                                          self.p.map_occupied_min):
+                        self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
+                        return
+                    g.stand, g.kind, g.stage = g.stand_target, "stand", "send"
+                else:
+                    self._explore_next(snap)
+                return
             self._enter("RECHECK")
+            return
+        if g.stage == "explore":
+            self._explore_next(snap)
             return
         if g.stage == "plan":
             panel = self._core_panels[self._cur]
@@ -914,11 +968,18 @@ class Runner:
                                                        self.p.map_occupied_min):
                 self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
                 return
-            g.stand, g.stage = stand, "send"
+            g.stand_target = stand
+            if grid is not None and self._outside_map(grid, stand):
+                # 立ち位置が地図の外か分からない所: 中継に入る（§2.10）
+                self._explore_next(snap)
+            else:
+                g.stand, g.kind, g.stage = stand, "stand", "send"
         if g.stage == "send":
             cid = self._emit("meas.goal", snap, map_instance_id=self._layout_map_id,
                              x=g.stand.x, y=g.stand.y, yaw=g.stand.yaw)
             if cid is not None:
+                if g.kind == "waypoint":
+                    g.explore_sent += 1
                 g.goal_id, g.stage = cid, "await_reply"
             return
         if g.stage != "running":
@@ -934,6 +995,9 @@ class Runner:
                 if self._emit("meas.reroute", snap) is not None:
                     g.reroutes += 1
                     g.blocked_since = snap.now_ms
+            elif g.kind == "waypoint":
+                # 中継の経路が解けない: 止めてから次の候補を試す（§2.10）
+                self._abort = _Abort("explore_next")
             else:
                 self._abort = _Abort("no_path")       # 解けない: 止めて（meas.abort）飛ばす
 
@@ -1072,6 +1136,14 @@ class Runner:
                 else:
                     a.th_done = True          # すでに止まっている（目的地を持っていない）
             if not a.th_done:
+                return
+            if a.kind == "explore_next":
+                # 行けなかった中継の候補を「試した」にして、GOAL のまま次を試す（§2.10）
+                g = self._goal
+                if g.stand is not None:
+                    g.tried.append(g.stand)
+                self._abort = None
+                g.stage, g.arrived, g.reroutes, g.blocked_since = "explore", False, 0, None
                 return
             if a.kind == "no_path":
                 self._skip(SkipEvent.PATH_NOT_FOUND)
