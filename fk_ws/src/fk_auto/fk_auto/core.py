@@ -561,6 +561,31 @@ def _cell_occupied(grid: Grid, x: float, y: float, p: Params) -> bool:
     return v is not None and v >= p.map_occupied_min
 
 
+def _between_free(grid: Grid, ax: float, ay: float, bx: float, by: float, p: Params) -> bool:
+    """2 つの線（または対と 1 個の金具）の間に空きのマスがあるか（§2.9 の段 5 の先頭の文）。
+
+    点 (ax, ay) から (bx, by) への線分を地図の解像度ほどの刻みでたどり、両端から
+    lug_edge_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
+    1 つでもあれば真。盤の中は塞がっているか分からない。通路は空き。
+    """
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    inset = p.lug_edge_inset_m
+    if length <= 2.0 * inset:
+        return False
+    step = grid.resolution if grid.resolution > 0 else 0.05
+    ux, uy = dx / length, dy / length
+    dist = inset
+    while dist <= length - inset + 1e-9:
+        if _cell_free(grid, ax + dist * ux, ay + dist * uy, p):
+            return True
+        dist += step
+    # 区間の末端（length - inset）も確かめる
+    if not (dist - step > length - inset + 1e-9):
+        return _cell_free(grid, ax + (length - inset) * ux, ay + (length - inset) * uy, p)
+    return False
+
+
 @dataclass
 class _LugLine:
     """金具の線（§2.9 の推定の段 1）。members は台帳の金具。dir_rad は線の方向。"""
@@ -662,14 +687,15 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
     return lines
 
 
-def _back_to_back(lines: Sequence[_LugLine], p: Params):
+def _back_to_back(lines: Sequence[_LugLine], grid: Grid, p: Params):
     """背中合わせの線の組（段 2）を返す。
 
     {id(line): (outward, [counterpart lugs])}。平行な別の線が
     panel_depth_min_m〜panel_depth_max_m の距離にあれば背中合わせとし、外向きは
     相手の線と逆の側（相手の線からこの線への法線）にする。候補が複数あれば
     距離の最も近い線で外向きを決める。対の内側の確かめ（段 3）には、距離の
-    範囲内にある全候補の金具を使う。
+    範囲内にある全候補の金具を使う。2 つの線の間の地図に空きのマスがあれば
+    背中合わせにしない（§2.9 の段 5 の先頭の文。線の中点どうしの線分で見る）。
     """
     result = {}
     cents = {}
@@ -698,6 +724,8 @@ def _back_to_back(lines: Sequence[_LugLine], p: Params):
             to = [l.x * ax + l.y * ay for l in other.members]
             if max(min(ts), min(to)) > min(max(ts), max(to)) + 1e-9:
                 continue
+            if _between_free(grid, cx, cy, ox, oy, p):
+                continue    # 線の間に空き（通路）があれば背中合わせにしない
             found.append((dist, other))
         if not found:
             continue
@@ -906,7 +934,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
     pair_lines0 = [ln for ln in lines if len(ln.members) >= 2]
     for line in pair_lines0:
         line.dir_rad = _line_dir(line.members)
-    back_to_back = _back_to_back(pair_lines0, p)
+    back_to_back = _back_to_back(pair_lines0, grid, p)
     for line in pair_lines0:
         if id(line) in back_to_back:
             line.outward_rad = back_to_back[id(line)][0]
@@ -966,6 +994,8 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
                     continue
                 if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
                     continue
+                if _between_free(grid, cand["mid"][0], cand["mid"][1], omx, omy, p):
+                    continue    # 線の間に空きがあれば奥の対と結ばない
                 found.append((other, opair, dist_line))
         single_found = []
         for sline in one_lines:
@@ -980,6 +1010,8 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
                       cand["pair"][1].x * ax + cand["pair"][1].y * ay)
             if min(abs(t_lug - t_ends[0]), abs(t_lug - t_ends[1])) > p.lug_match_along_m:
                 continue
+            if _between_free(grid, cand["mid"][0], cand["mid"][1], lug.x, lug.y, p):
+                continue    # 対と 1 個の間に空きがあれば L 字の奥の 1 個と結ばない
             single_found.append((sline, lug, dist_line))
         cand["pair_candidates"] = found
         cand["single_candidates"] = single_found
