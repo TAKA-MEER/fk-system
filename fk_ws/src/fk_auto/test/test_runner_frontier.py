@@ -87,12 +87,17 @@ def test_rejected_waypoint_is_tried_and_next_candidate_is_sent():
     model = w.th.model
     orig_reject = model._reject_by_state
     rejected = []
+    bad = []
 
     def reject(cmd, args):
-        # 中継の候補（x>3.9）への最初の goal だけ corner_obstacle で断る
-        if cmd == "meas.goal" and args.get("x", 0) > 3.9 and not rejected:
-            rejected.append(args["x"])
-            return "corner_obstacle"
+        # 最初の中継の候補への goal は、同じ候補が来るたびに corner_obstacle で断る
+        # （「試した」にしなければ同じ候補を出し続ける）
+        if cmd == "meas.goal" and args.get("x", 0) > 3.9:
+            if not bad:
+                bad.append((args["x"], args["y"]))
+            if (args["x"], args["y"]) == bad[0]:
+                rejected.append(args["x"])
+                return "corner_obstacle"
         return orig_reject(cmd, args)
     model._reject_by_state = reject
     w.to_select()
@@ -114,11 +119,16 @@ def test_blocked_waypoint_is_tried_and_next_candidate_is_sent():
     model = w.th.model
     orig_handle = model._handle
     done = []
+    bad = []
 
     def handle(cid, cmd, args):
-        if cmd == "meas.goal" and args.get("x", 0) > 3.9 and not done:
-            model.blocked = True          # 最初の中継の候補への経路だけ塞ぐ
-            done.append(args["x"])
+        # 最初の中継の候補への経路は塞ぎ続ける（「試した」にしなければ出し続ける）
+        if cmd == "meas.goal" and args.get("x", 0) > 3.9:
+            if not bad:
+                bad.append((args["x"], args["y"]))
+            if (args["x"], args["y"]) == bad[0]:
+                model.blocked = True
+                done.append(args["x"])
         if cmd == "meas.abort":
             model.blocked = False
         return orig_handle(cid, cmd, args)
