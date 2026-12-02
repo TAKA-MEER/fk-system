@@ -188,7 +188,8 @@ def test_estimate_non_panel_inside_free_discarded():
 
 def test_estimate_inside_unknown_not_discarded():
     # 分からないマスなら捨てない（地図ができる前の盤を消さない）。
-    grid = make_grid([], unknown=True)
+    # 盤の面（x=0.5〜0.6 の帯）は塞がっている（段 1 の面の支えに要る）。内側は分からない。
+    grid = make_grid_custom(background=-1, occupied=[(0.5, -0.55, 0.7, 0.55)])
     panels = estimate_panels(FRONT_LUGS, grid, [], P)
     assert len(panels) == 1
 
@@ -303,7 +304,9 @@ def make_grid_custom(background=-1, free=(), occupied=()):
 
 
 # 場面 E・F の地図: 列の線（x=0.8）より機体側（通路）が空き、向こう（盤の中）は分からない。
-CORRIDOR_GRID = make_grid_custom(background=-1, free=[(-2.0, -2.0, 0.8, 6.0)])
+# 盤の面（x=0.7〜0.8 の帯）は塞がっている（段 1 の面の支えに要る。WP-AUTO-20 で足した）。
+CORRIDOR_GRID = make_grid_custom(background=-1, free=[(-2.0, -2.0, 0.8, 6.0)],
+                                  occupied=[(0.7, -0.55, 1.3, 2.5)])
 
 
 def test_scene_e_corridor_false_line_not_back_to_back():
@@ -358,7 +361,8 @@ def test_scene_h_far_pair_across_free_not_bound():
     # 場面 H（段 5 の奥の対を縛る）: 手前の線（x=0.8）と奥の線（x=1.6 ではなく
     # 1.4）の間は、線の中点どうしの中ほどだけ空き（通路）、近くは分からない。
     # 手前の対の内側の確かめ（段 8）は通るが、線の間に空きがあるので結ばない。
-    grid = make_grid_custom(background=-1,
+    # 盤の面（x=0.7〜0.9 の帯）は塞がっている（段 1 の面の支えに要る）。
+    grid = make_grid_custom(background=-1, occupied=[(0.7, -0.55, 0.9, 0.55)],
                             free=[(-2.0, -2.0, 0.6, 2.0), (1.6, -2.0, 6.0, 2.0),
                                   (1.15, -0.55, 1.25, 0.55)])
     lugs = [lug(0.8, -0.4, Pose(0, 0, 0)), lug(0.8, 0.4, Pose(0, 0, 0)),
@@ -414,3 +418,68 @@ def test_overlap_same_panel_front_and_unbound_back_is_one():
             lug(1.4, -0.25, Pose(3, 0, math.pi)), lug(1.4, 0.25, Pose(3, 0, math.pi))]
     panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
     assert len(panels) == 1
+
+
+# WP-AUTO-20 の場面（架空の値。期待値は手で書く）
+# 隙間なく並ぶ幅 0.7 m の盤 6 面の手前の線（x=0.8・金具は対の間隔 0.5 m・12 個）。
+# その線の延長上に、最後の金具（y=3.75）から 3 m・6 m・9 m の所に偽の金具 3 個。
+SIX_Y = (-0.25, 0.25, 0.45, 0.95, 1.15, 1.65, 1.85, 2.35, 2.55, 3.05, 3.25, 3.75)
+SIX_OCC = [(0.7, -0.4, 1.3, 3.9)]
+
+
+def test_line_cut_by_gap_keeps_six_panels():
+    lugs = _row_lugs([0.8], SIX_Y, 0) + [lug(0.8, y, Pose(0, y, 0)) for y in (6.75, 9.75, 12.75)]
+    panels = estimate_panels(lugs, make_grid(SIX_OCC), [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) < -0.9
+        assert not pn.depth_measured
+
+
+def _diag_scene_lugs():
+    # 隙間なく並ぶ幅 0.7 m の盤 6 面の手前の線（x=0.8・12 個。列の反対側（東）から見ている）。
+    # 列の外の通路に、偽の金具 4 個を 1.2 m おきに、列の線と 30° の角度で、
+    # 列の金具 1 個（0.8, 0.25）と一直線になるように置く（偽の線には盤の面が沿わない）。
+    row = [lug(0.8, y, Pose(3, y, math.pi)) for y in SIX_Y]
+    base = (0.8, 0.25)
+    false = []
+    for k in (1, 2, 3, 4):
+        fx = base[0] - 0.5 * 1.2 * k           # 列の線（y 方向）と 30° の角度
+        fy = base[1] + 0.8660254 * 1.2 * k
+        false.append(lug(fx, fy, Pose(0, fy, 0)))
+    return row + false
+
+
+def test_face_supported_line_keeps_six_panels_against_diagonal_false_line():
+    panels = estimate_panels(_diag_scene_lugs(), make_grid(SIX_OCC), [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) < -0.9
+        assert not pn.depth_measured
+
+
+def test_face_support_off_loses_panels_to_diagonal_false_line():
+    # lug_face_support_min を 0 にすると（面の確かめを外すと）、斜めの偽の線が
+    # 列の金具を取って、列の線が割れ、出ない面ができる。
+    import dataclasses
+    panels = estimate_panels(_diag_scene_lugs(), make_grid(SIX_OCC), [],
+                             dataclasses.replace(P, lug_face_support_min=0.0))
+    assert len(panels) != 6
+
+
+def test_line_not_cut_when_gap_max_is_large():
+    # lug_line_gap_max_m を 20 にすると線を切らない（切ることが効いていることを線で確かめる）。
+    # 同じ線の上の偽の金具は対にならない（間隔 3 m > lug_pair_max_m）ので、盤の数だけでは
+    # 切る／切らないの差が出ない。切ったあとの線の金具の数で確かめる。
+    import dataclasses
+    lugs = _row_lugs([0.8], SIX_Y, 0) + [lug(0.8, y, Pose(0, y, 0)) for y in (6.75, 9.75, 12.75)]
+    grid = make_grid(SIX_OCC)
+    cut = core._lug_lines(lugs, grid, P)
+    assert sorted(len(l.members) for l in cut) == [1, 1, 1, 12]
+    uncut = core._lug_lines(lugs, grid, dataclasses.replace(P, lug_line_gap_max_m=20.0))
+    assert sorted(len(l.members) for l in uncut) == [1, 1, 1, 15] or \
+        sorted(len(l.members) for l in uncut) == [15]

@@ -21,6 +21,9 @@ auto_runner:
     reroute_max: 3
     blocked_wait_s: 5.0
     progress_min_m: 0.3
+    look_wait_s: 8.0
+    look_turn_deg: 30.0
+    look_max: 2
     ss_result_timeout_s: 300.0
     ss_status_stale_ms: 1000.0
     ss_pos_std_max_m: 0.15
@@ -46,6 +49,8 @@ auto_runner:
     lug_sigma0_m: 0.01
     lug_sigma_k: 0.001
     lug_line_tol_m: 0.05
+    lug_line_gap_max_m: 2.0
+    lug_face_support_min: 0.6
     lug_face_max_m: 0.3
     lug_pair_min_m: 0.3
     lug_pair_max_m: 1.4

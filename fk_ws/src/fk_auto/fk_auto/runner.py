@@ -179,6 +179,12 @@ class _Goal:
     stand_target: Optional[Pose] = None     # 最終の目的地（立ち位置）
     tried: List[Pose] = field(default_factory=list)   # 訪問ごとに覚える試した中継の候補
     explore_sent: int = 0                   # 中継の目的地を出した回数（explore_max_goals で打ち切る）
+    # 見回し（§2.10。WP-AUTO-20）。looks はこの目的地で使った回数。
+    looks: int = 0
+    look_since: Optional[float] = None
+    look_entry_pos: Optional[Tuple[float, float]] = None
+    look_angle: float = 0.0
+    turn_id: Optional[str] = None
 
 
 @dataclass
@@ -426,7 +432,8 @@ class Runner:
             cid = f"{self._cmd_prefix}-c{self._cmd_seq}"
             self._sent[cid] = command[len("meas."):]
             self._th.send(cid, command, kw.get("map_instance_id", ""), kw.get("x", 0.0),
-                          kw.get("y", 0.0), kw.get("yaw", 0.0))
+                          kw.get("y", 0.0), kw.get("yaw", 0.0),
+                          kw.get("angle_rad", 0.0))
             return cid
         if command == core.CMD_LIFT_LOWER:
             if self._lift is None:
@@ -518,6 +525,11 @@ class Runner:
                 g.stage, g.arrived, g.reroutes, g.blocked_since = "explore", False, 0, None
             else:
                 self._back_to_select()        # 動く指示を拒否: 出し直さず選び直しへ（th は WAIT のまま）
+        elif purpose == "turn" and g.stage == "look_turn_wait" and g.turn_id == r.command_id:
+            # 旋回が断られたら、同じ目的地を meas.goal で出し直す（見回しは使い切ったものとして数える）
+            g.turn_id = None
+            g.stage = "send"
+            g.blocked_since, g.blocked_active = None, False
         elif purpose == "start":
             self._run_req = False             # PAUSED のまま（もう一度「走行」）
             if r.reject_reason in ("localization_lost", "map_mismatch"):
@@ -534,6 +546,13 @@ class Runner:
         elif purpose == "abort" and r.result == "DONE" and self._abort is not None \
                 and self._abort.th_id == r.command_id:
             self._abort.th_done = True
+        elif purpose == "turn" and r.result in ("DONE", "CANCELLED") and g.turn_id == r.command_id \
+                and g.stage == "look_turn_wait":
+            # 見回しの旋回が終わったら、同じ目的地を meas.goal で出し直す（§2.10）
+            g.turn_id = None
+            g.stage = "send"
+            g.blocked_since, g.blocked_active = None, False
+            g.look_since, g.look_entry_pos = None, None
 
     # ------------------------------------------------------------------ 割り込み・見張り
 
@@ -599,6 +618,9 @@ class Runner:
             self._emit("arm.pause", paused=True)
         self._phase = "PAUSED"
         self._run_req = False
+        if self._goal is not None:      # 一時停止では見回しの数も捨てる（GOAL と同じ）
+            self._goal.looks, self._goal.look_since = 0, None
+            self._goal.look_entry_pos = None
 
     def _resume(self) -> None:
         frm = self._paused_from
@@ -992,6 +1014,11 @@ class Runner:
                     g.explore_sent += 1
                 g.goal_id, g.stage = cid, "await_reply"
             return
+        if g.stage == "look_turn":
+            cid = self._emit("meas.turn", snap, angle_rad=g.look_angle)
+            if cid is not None:
+                g.turn_id, g.stage = cid, "look_turn_wait"
+            return
         if g.stage != "running":
             return
         th = self._th_fresh(snap)
@@ -1022,6 +1049,27 @@ class Runner:
             # corner_obstacle（立ち位置）は経路の再計算として数える（下の数え方に落とす）。
             # path_unknown は「止まっては進む」の数え方（progress_min_m）のまま、
             # path_blocked・空（古い th）は今までどおり。
+        # 見回し（§2.10。WP-AUTO-20）: path_unknown が look_wait_s 続き、進んでいなければ
+        # meas.abort -> meas.turn -> DONE で同じ目的地を出し直す。look_max 回まで。
+        if (th.blocked_reason or "") == "path_unknown":
+            pos = (th.x, th.y)
+            if g.look_since is None:
+                g.look_since, g.look_entry_pos = snap.now_ms, pos
+            elif g.look_entry_pos is not None and math.hypot(
+                    pos[0] - g.look_entry_pos[0], pos[1] - g.look_entry_pos[1]) \
+                    >= self.p.progress_min_m - 1e-9:
+                g.look_since, g.look_entry_pos = snap.now_ms, pos   # 進んでいれば計り直す
+            if g.look_since is not None and g.looks < self.p.look_max \
+                    and snap.now_ms - g.look_since >= self.p.look_wait_s * 1000.0:
+                g.looks += 1
+                deg = self.p.look_turn_deg if g.looks == 1 else -2.0 * self.p.look_turn_deg
+                g.look_angle = math.radians(deg)
+                g.look_since, g.look_entry_pos = None, None
+                g.blocked_since = None
+                self._abort = _Abort("look")
+                return
+        else:
+            g.look_since, g.look_entry_pos = None, None
         if g.blocked_since is None:
             g.blocked_since = snap.now_ms
         elif snap.now_ms - g.blocked_since >= self.p.blocked_wait_s * 1000.0:
@@ -1170,6 +1218,13 @@ class Runner:
                 else:
                     a.th_done = True          # すでに止まっている（目的地を持っていない）
             if not a.th_done:
+                return
+            if a.kind == "look":
+                # 見回し: abort で止まった（th は WAIT）。次に meas.turn を出す（§2.10）
+                self._abort = None
+                g = self._goal
+                g.stage = "look_turn"
+                g.blocked_since, g.blocked_active = None, False
                 return
             if a.kind == "explore_next":
                 # 行けなかった中継の候補を「試した」にして、GOAL のまま次を試す（§2.10）

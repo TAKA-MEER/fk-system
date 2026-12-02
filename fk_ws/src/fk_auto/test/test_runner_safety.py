@@ -113,7 +113,7 @@ def test_the_single_sender_refuses_commands_not_in_the_table_and_sends_nothing()
     w = World([WPanel(3.0, 0.0)])
     w.to_select()
     n_th, n_lift, n_ss = len(w.th.sent), len(w.lift.commands), len(w.ss.requests)
-    for c in ("meas.turn", "meas.translate", "meas.set_limits", "meas.done", "ui.start",
+    for c in ("meas.translate", "meas.set_limits", "meas.done", "ui.start",
               "lift.up"):
         assert w.runner._emit(c) is None
         assert w.runner.get_state().gate_reason == "not_listed"

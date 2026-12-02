@@ -59,6 +59,10 @@ class Params:
     blocked_wait_s: float = 5
     # BLOCKED に入ってから次に BLOCKED に入るまでにこれだけ進んでいれば経路の再計算の回数を 0 に戻す
     progress_min_m: float = 0.3
+    # 見回し（names.md §5。WP-AUTO-20 で足した。§2.10「見回し」）
+    look_wait_s: float = 8
+    look_turn_deg: float = 30
+    look_max: int = 2
     lift_lower_timeout_s: float = 60
     ss_result_timeout_s: float = 300
     ss_cleanup_timeout_s: float = 210
@@ -79,6 +83,8 @@ class Params:
     lug_sigma0_m: float = 0.01
     lug_sigma_k: float = 0.001
     lug_line_tol_m: float = 0.05
+    lug_line_gap_max_m: float = 2.0
+    lug_face_support_min: float = 0.6
     lug_face_max_m: float = 0.3
     lug_pair_min_m: float = 0.3
     lug_pair_max_m: float = 1.4
@@ -651,21 +657,60 @@ def _has_free_toward(grid: Grid, members: Sequence[LedgerLug], outward: float, p
     return False
 
 
+def _split_line_segments(members: Sequence[LedgerLug], d: float, p: Params) -> List[List[LedgerLug]]:
+    """線に沿って並べ、隣り合う金具の間が lug_line_gap_max_m を超える所で切る（段 1）。"""
+    ax, ay = math.cos(d), math.sin(d)
+    ordered = sorted(members, key=lambda l: l.x * ax + l.y * ay)
+    segments: List[List[LedgerLug]] = []
+    cur: List[LedgerLug] = []
+    prev_t: Optional[float] = None
+    for lug in ordered:
+        t = lug.x * ax + lug.y * ay
+        if prev_t is not None and t - prev_t > p.lug_line_gap_max_m + 1e-9:
+            segments.append(cur)
+            cur = []
+        cur.append(lug)
+        prev_t = t
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def _face_support_ratio(members: Sequence[LedgerLug], outward: float, grid: Grid,
+                        p: Params) -> float:
+    """線の金具のうち、外向きに lug_face_max_m 以内に塞がったマスがあるものの割合（段 1）。"""
+    if not members:
+        return 0.0
+    ox, oy = math.cos(outward), math.sin(outward)
+    steps = max(1, int(p.lug_face_max_m / 0.05))
+    supported = 0
+    for lug in members:
+        for s in range(1, steps + 1):
+            dist = s * 0.05
+            if _cell_occupied(grid, lug.x + dist * ox, lug.y + dist * oy, p):
+                supported += 1
+                break
+    return supported / len(members)
+
+
 def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLine]:
     """金具をまっすぐ並ぶ組（金具の線）に分ける（段 1）。
 
-    線からの外れが lug_line_tol_m 以内の金具を同じ線にする。2 個以上の線をまず抽出し、
-    残った 1 個は「L 字の 3 個（奥が 1 個）」の段 5 のため、1 個だけの線として残す
+    線からの外れが lug_line_tol_m 以内の金具を同じ線にする。線は線に沿って
+    隣り合う金具の間が lug_line_gap_max_m を超える所で切り、区間ごとに 1 本とする
+    （候補の比べ方は切ったあとの線で比べる）。**線は、地図で盤の面に支えられている
+    ものだけを使う**: 線の金具ごとに外向きに lug_face_max_m 以内に塞がったマスが
+    あるかを見て、その割合が lug_face_support_min 以上の線（面の線）か、面の線と
+    背中合わせ（段 2 の条件。間に空きが無い）の線（盤越しの奥の線）だけを残す。
+    残した線どうしで「いちばん多くの金具が並ぶ線から取る」を行う。残った 1 個は
+    「L 字の 3 個（奥が 1 個）」の段 5 のため、1 個だけの線として残す
     （その線の向きは段 5 で手前の線の向きと平行なものとして扱う）。
-    候補の取り方は、最も多くの金具が並ぶ線（段 1）を先に取る。列の線から外れた
-    偽の金具と組んだ短い線に列の金具を取らせないため。同じ数の線の中では、
-    見た側に空きがある線（盤の列の線）を先に取る。盤を横切る対角の線（前と奥の
-    金具を結ぶ線）は、見た側が盤の内側で空きが無いので後回しになる。
     """
     remaining = list(lugs)
     lines: List[_LugLine] = []
     while len(remaining) >= 2:
-        best = None   # (score, members, direction)
+        # 候補の線をすべて作る（切った区間ごと）。同じ金具の組は 1 本にまとめる。
+        cand_by_key: Dict[frozenset, _LugLine] = {}
         for i in range(len(remaining)):
             for j in range(i + 1, len(remaining)):
                 dx, dy = remaining[j].x - remaining[i].x, remaining[j].y - remaining[i].y
@@ -678,22 +723,46 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
                            <= p.lug_line_tol_m]
                 if len(members) < 2:
                     continue
-                cand_dir = _line_dir(members)
-                pairs = _pairs_on_line(_LugLine(members, cand_dir), p)
-                if not pairs:
+                for seg in _split_line_segments(members, d, p):
+                    if len(seg) < 2:
+                        continue
+                    cand_dir = _line_dir(seg)
+                    if not _pairs_on_line(_LugLine(seg, cand_dir), p):
+                        continue
+                    key = frozenset(id(l) for l in seg)
+                    if key not in cand_by_key:
+                        cand_by_key[key] = _LugLine(seg, cand_dir)
+        cand_list = list(cand_by_key.values())
+        if not cand_list:
+            break
+        # 外向き（段 2）と面の支えを決める。背中合わせの線は相手の線と逆の側が外向き。
+        b2b = _back_to_back(cand_list, grid, p)
+        for line in cand_list:
+            line.outward_rad = b2b[id(line)][0] if id(line) in b2b else _line_outward(grid, line, p)
+        face = {id(line): _face_support_ratio(line.members, line.outward_rad, grid, p)
+                >= p.lug_face_support_min - 1e-9 for line in cand_list}
+        best = None   # (score, members, direction)
+        for line in cand_list:
+            if not face[id(line)]:
+                entry = b2b.get(id(line))
+                if entry is None:
                     continue
-                seen = _seen_side(members, cand_dir)
-                seen_normal = wrap_angle(cand_dir + math.pi / 2.0) if seen == 0 else \
-                    wrap_angle(cand_dir - math.pi / 2.0)
-                good = _has_free_toward(grid, members, seen_normal, p)
-                mean_count = sum(l.count for l in members) / len(members)
-                # （見た側に空き, 金具の数, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
-                # 見た側に空きのある線を先に取る（横切る線は見た側が盤の内側で空きが無い）。
-                # その中で最も多くの金具が並ぶ線を先に取る（段 1。短い線に列の金具を取らせない）。
-                score = (1 if good else 0, len(members), mean_count, len(pairs),
-                         -(len(members) - 2 * len(pairs)))
-                if best is None or score > best[0]:
-                    best = (score, members, cand_dir)
+                counterparts = {id(l) for l in entry[1]}   # 盤越しの奥の線は面の線と背中合わせなら残す
+                if not any(face.get(id(other), False) for other in cand_list
+                           if other is not line
+                           and any(id(l) in counterparts for l in other.members)):
+                    continue
+            pairs = _pairs_on_line(line, p)
+            seen = _seen_side(line.members, line.dir_rad)
+            seen_normal = wrap_angle(line.dir_rad + math.pi / 2.0) if seen == 0 else \
+                wrap_angle(line.dir_rad - math.pi / 2.0)
+            good = _has_free_toward(grid, line.members, seen_normal, p)
+            mean_count = sum(l.count for l in line.members) / len(line.members)
+            # （見た側に空き, 金具の数, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
+            score = (1 if good else 0, len(line.members), mean_count, len(pairs),
+                     -(len(line.members) - 2 * len(pairs)))
+            if best is None or score > best[0]:
+                best = (score, line.members, line.dir_rad)
         if best is None:
             break
         _, members, d = best
@@ -1797,7 +1866,7 @@ def _ss_reason(s: Snapshot, p: Params) -> Optional[str]:
 # 昇降機を下げる・ss への依頼は、関門の中だけの名前（外には出さない。DetailedDesign-names.md §2）。
 CMD_LIFT_LOWER = "lift.lower"
 CMD_SS_REQUEST = "ss.request"
-_MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute")
+_MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute", "meas.turn")
 _ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish")
 
 
@@ -1805,7 +1874,7 @@ def gate(command: str, snapshot: Snapshot, params: Params = Params()) -> GateRes
     """th への指示と昇降機への命令の関門。通すなら allowed、通さないなら理由キー。
 
     条件が複数欠けたときは、次の順で最初に当たった 1 つを返す。
-    - meas.goal・meas.start・meas.reroute: th の様子（読めない → state_unreadable）→ th の版
+    - meas.goal・meas.start・meas.reroute・meas.turn: th の様子（読めない → state_unreadable）→ th の版
       （version_mismatch）→ 入り直し（reentry_required）→ 昇降機の高さ（読めない → state_unreadable、
       下端でない → lift_not_bottom）→ 腕（読めない → state_unreadable、格納位置でない →
       arm_not_stowed）→ ss（読めない → state_unreadable、IDLE でない → ss_busy）。
