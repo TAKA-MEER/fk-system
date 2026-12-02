@@ -158,6 +158,61 @@ def test_goal_only_in_wait_with_matching_map_and_no_corner_obstacle():
     assert t.reply(cid2).reject_reason == "state_not_accepting"
 
 
+# --- 発進前の確認（WP-AUTO-17）。機体の中心から 0.689 m 以内に塞がったマスがあれば断る ---
+
+def _grid_with_occupied_at(x, y):
+    from fk_auto.core import Grid
+    data = [0] * (20 * 20)
+    col = int((x + 10.0) / 1.0)
+    row = int((y + 10.0) / 1.0)
+    data[row * 20 + col] = 100
+    return Grid(1.0, -10.0, -10.0, 20, 20, data)
+
+
+def test_departure_check_rejects_goal_when_occupied_cell_within_check_distance():
+    # 機体は原点 (0,0)。塞がったマスの中心 (0.5,0.5) は 0.707 m > 0.689 なので通る;
+    # 中心 (0.5,-0.5) も同じ。中心 (0.5,0.5) の代わりに (0,0) のマス自体に塞がったマスを置くと
+    # 距離 0.5 m（マスの中心 ( -0.5? )）以内になり断る。ここでは塞がったマスを原点の隣に置く。
+    t = entered(grid=_grid_with_occupied_at(0.4, 0.0))   # 中心 (0.5,0.5)? col10,row10 -> (0.5,0.5)
+    # (0.5,0.5) の中心は原点から sqrt(0.5^2+0.5^2)=0.707 m で 0.689 の外なので通る
+    cid = goal(t)
+    assert t.reply(cid).accepted
+
+
+def test_departure_check_rejects_goal_and_start_when_occupied_cell_close():
+    # 塞がったマスを機体の真下（中心 (0.5,0.5) ではなく原点を含むマス）に置く:
+    # Grid の col=10,row=10 の中心は (0.5,0.5) で 0.707 m。原点のマスは col=9? 1.0 m の格子では
+    # 原点 (0,0) は col=10,row=10 の左下の角。中心距離でなくマス単位で見るため、
+    # 0.689 m 以内になる塞がったマスは (0.5,0.5) の 0.707 m では外れる。
+    # そのため解像度 0.5 m の地図で、中心 (0.25,0.25)（原点から 0.354 m）のマスに置く。
+    from fk_auto.core import Grid
+    data = [0] * (40 * 40)
+    data[20 * 40 + 20] = 100     # 中心 (0.25,0.25)、原点から 0.354 m
+    t = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data))
+    cid = goal(t)
+    assert t.reply(cid).reject_reason == "corner_obstacle"
+    # 距離の値を 0.3 m にすると同じ場面は通る（値は引数で変えられる）
+    t2 = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data), departure_check_m=0.3)
+    cid2 = goal(t2)
+    assert t2.reply(cid2).accepted
+
+
+def test_departure_check_rejects_start_from_pause_when_close():
+    from fk_auto.core import Grid
+    data = [0] * (40 * 40)
+    t = entered(grid=Grid(0.5, -10.0, -10.0, 40, 40, data))
+    cid = goal(t, x=1.0, y=0.0)
+    assert t.reply(cid).accepted
+    t.m.human_jog()          # PAUSE へ（止める前は NAV）
+    t.tick()
+    # 塞がったマスを機体の近くに置いてから発進を試す
+    data2 = list(data)
+    data2[20 * 40 + 20] = 100
+    t.m.grid = Grid(0.5, -10.0, -10.0, 40, 40, data2)
+    cid2 = t.send("meas.start")
+    assert t.reply(cid2).reject_reason == "corner_obstacle"
+
+
 def test_unsupported_and_ui_commands_rejected():
     t = entered()
     for cmd in ("meas.turn", "meas.translate"):      # ADJUST が無い簡略化

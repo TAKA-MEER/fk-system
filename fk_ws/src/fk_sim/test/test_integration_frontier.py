@@ -23,6 +23,46 @@ def _unknown_beyond(h, x_from=4.05):
                              g.origin_yaw)
 
 
+def _wall_and_unknown_east(h):
+    """x=4.45 の壁（y=2.0..3.5 の幅 1.5 m の切れ目だけ通る）と、その東の分からない所。
+    地図の縁のマスは塞がったマスにする。"""
+    g = h.fake.model.grid
+    data = list(g.data)
+    for row in range(g.height):
+        for col in range(g.width):
+            cx = g.origin_x + (col + 0.5) * g.resolution
+            cy = g.origin_y + (row + 0.5) * g.resolution
+            if cx > 4.5:
+                data[row * g.width + col] = -1
+            if 4.4 <= cx < 4.5 and not (2.0 <= cy < 3.5):
+                data[row * g.width + col] = 100
+            if 4.4 <= cx < 4.5 and (2.0 <= cy < 3.5):
+                data[row * g.width + col] = -1
+    for col in range(g.width):
+        data[col] = 100
+        data[(g.height - 1) * g.width + col] = 100
+    for row in range(g.height):
+        data[row * g.width] = 100
+        data[row * g.width + g.width - 1] = 100
+    h.fake.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                             g.origin_yaw)
+
+
+def _expand_east(h):
+    def fn(model):
+        if not (model.x > 3.0 and model.y > 2.0):
+            return
+        g = model.grid
+        data = list(g.data)
+        for row in range(g.height):
+            for col in range(g.width):
+                if g.origin_x + (col + 0.5) * g.resolution > 4.5:
+                    data[row * g.width + col] = 0
+        model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                          g.origin_yaw)
+    h.fake.model.expand_fn = fn
+
+
 def _expand_beyond(h, x_from=4.05, when_x=3.5):
     def fn(model):
         if model.x <= when_x:
@@ -74,4 +114,30 @@ def test_back_stand_outside_map_reached_via_waypoint(make_ss_harness):
     assert kinds.index('waypoint') < kinds.index('stand', kinds.index('waypoint'))
     # 中継に着いたときに ss へ依頼しない: 後片付けの完了は調査＋正面側＋背面側の 3 回だけ
     assert len(h.cleanups) == 3, len(h.cleanups)
+    assert not h.errors
+
+
+def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand(make_ss_harness):
+    """WP-AUTO-17 結合: 幅 1.5 m の切れ目の向こうに背面側の立ち位置がある場面で、
+    切れ目の中に止まらず見通しの候補で地図を広げてから向こうへ抜ける。
+    fake_th の発進前の確認（0.689 m・既定）が corner_obstacle で断る場面は起きない。
+    stand_margin_m=0.5（立ち位置は盤の面から 0.889 m）で回す。"""
+    h = make_ss_harness(panels=[(3.0, 0.0, 2.0)], fake_params=dict(nav_time_ms=300),
+                        runner_params=dict(stand_margin_m=0.5))
+    _wall_and_unknown_east(h)
+    _expand_east(h)
+    h.enter_auto()
+    begin(h)
+    assert wait_until(lambda: len(ids_of(h)) == 1 and h.phase == 'SELECT', LONG_S), h.state
+    assert h.command('auto.start', ids=ids_of(h))[0]
+    assert wait_until(lambda: h.phase == 'FINISH', LONG_S), h.state
+    assert wait_until(lambda: result_rows(h) == [
+        ('P001', 'SKIPPED', 'no_mechanism', 'front'),
+        ('P001', 'SKIPPED', 'no_mechanism', 'back'),
+    ], LONG_S), result_rows(h)
+    # th が corner_obstacle で断った形跡は無い（AutoState の th_reject_reason が立たない）
+    assert not any(s.th_reject_reason == 'corner_obstacle' for s in h.states), [
+        s.th_reject_reason for s in h.states if s.th_reject_reason]
+    kinds = [s.goal_kind for s in h.states]
+    assert 'waypoint' in kinds and 'stand' in kinds
     assert not h.errors

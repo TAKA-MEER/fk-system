@@ -1,4 +1,6 @@
 """WP-AUTO-16 状態機械（§2.10）と偽の th の地図の外の振る舞い。
+WP-AUTO-17: 幅 1.5 m の切れ目で中継を置かず見通しの候補で地図を広げる場面と、
+今いる所のまわりの分からないマスで中継に入らない場面もここ。
 
 場面: 2 m の盤 (3,0)。正面側の立ち位置 (1.611,0) は地図の中の空き、背面側の立ち位置
 (4.389,0) は地図の分からない所（x>=4.05 のマスが -1）にある。
@@ -154,6 +156,118 @@ def test_explore_max_goals_cutoff_skips_back_with_no_path_keeps_front():
     back_goals = [g for g in goals(w) if g.x > 3.9]
     assert len(back_goals) == 1           # 打ち切り（1 回の中継で打ち切る）
     assert len(w.ss.requests) == 2        # 調査＋正面側だけ。背面側の RECHECK には行かない
+
+
+def test_view_waypoint_through_1_5m_gap_expands_map_and_exits_to_back_stand():
+    """WP-AUTO-17: 東の通路に機体、西の通路に背面側の立ち位置、間は幅 1.5 m の切れ目だけ。
+
+    盤 (-3,0) 奥行き 2 m・正面は東（yaw=0）。正面側の立ち位置は東 (-1.111,0)、
+    背面側の立ち位置は西 (-4.889,0)。その間を x=-4.45 の壁が仕切り、y=2.0..3.5 の
+    幅 1.5 m の切れ目だけが通る。西は分からない。切れ目の中（両側から 0.75 m）は
+    explore_clear_m=0.95 で境の候補にならない。見通しの候補（切れ目の正面の広い所）
+    に着くと地図が広がり、西の立ち位置へ一度に抜ける。発進前の確認（0.689 m）を
+    入れた偽の th が corner_obstacle で断る場面は一度も起きない。
+    """
+    import dataclasses as _dc
+    p = Params(mechanism_bypass=True, stand_margin_m=0.5, explore_clear_m=0.95)
+    # explore_view_* は既定（step 0.5 m・range 6 m・rays 72・min 40）
+    w = World([WPanel(-3.0, 0.0, yaw=0.0, w=1.0, d=2.0)], params=p,
+              th_kw=dict(departure_check_m=0.689))
+    # 壁と西の分からない所を足す。地図の縁のマスは塞がったマスにする
+    # （縁の空きマスが境の候補になり、切れ目より先に試されてしまうため）
+    g = w.th.model.grid
+    data = list(g.data)
+    for row in range(g.height):
+        for col in range(g.width):
+            cx = g.origin_x + (col + 0.5) * g.resolution
+            cy = g.origin_y + (row + 0.5) * g.resolution
+            if cx < -4.5:
+                data[row * g.width + col] = -1
+            if -4.5 <= cx < -4.4 and not (2.0 <= cy < 3.5):
+                data[row * g.width + col] = 100
+            if -4.5 <= cx < -4.4 and (2.0 <= cy < 3.5):
+                data[row * g.width + col] = -1
+    # 縁は光線の刻み（0.2 m）より厚くする。薄い縁は光線が飛び越えて範囲の外を数えてしまう。
+    for row in range(3):
+        for col in range(g.width):
+            data[row * g.width + col] = 100
+            data[(g.height - 1 - row) * g.width + col] = 100
+    for row in range(g.height):
+        for col in range(3):
+            data[row * g.width + col] = 100
+            data[row * g.width + g.width - 1 - col] = 100
+    w.th.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                           g.origin_yaw)
+    rejected = []
+    model = w.th.model
+    orig_reject = model._reject_by_state
+
+    def reject(cmd, args):
+        r = orig_reject(cmd, args)
+        if r == "corner_obstacle":
+            rejected.append(cmd)
+        return r
+    model._reject_by_state = reject
+
+    def expand(model):
+        # 見通しの候補（切れ目の正面 x<-3.0・y>2.0）に着たら西の地図が広がる
+        if not (model.x < -3.0 and model.y > 2.0):
+            return
+        gg = model.grid
+        dd = list(gg.data)
+        for row in range(gg.height):
+            for col in range(gg.width):
+                cx = gg.origin_x + (col + 0.5) * gg.resolution
+                if cx < -4.5:
+                    dd[row * gg.width + col] = 0
+        model.grid = Grid(gg.resolution, gg.origin_x, gg.origin_y, gg.width, gg.height, dd,
+                          gg.origin_yaw)
+    model.expand_fn = expand
+    kinds = record_kinds(w)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_mechanism", "back"),
+    ]
+    gs = goals(w)
+    # 中継は切れ目の中（x -4.5..-4.4・y 2.0..3.5 の中）に置かれていない
+    for gg in gs:
+        assert not (-4.6 < gg.x < -4.3 and 2.0 < gg.y < 3.5), (gg.x, gg.y)
+    # 見通しの候補（切れ目の正面の広い所: x > -4.0・y 2.0..3.5 付近）に着いている
+    assert any(gg.x > -4.0 and 2.0 < gg.y < 3.5 for gg in gs), [(gg.x, gg.y) for gg in gs]
+    # そのあと西の立ち位置へ一度に抜けている
+    assert gs[-1].x < -4.8
+    assert "waypoint" in kinds and "stand" in kinds
+    # 発進前の確認で断られた場面は一度もない
+    assert rejected == [], rejected
+
+
+def test_stand_on_unknown_patch_near_free_cells_does_not_enter_explore():
+    """今いる所のまわりの分からないマスに立ち位置が掛かる場面で、中継に入らず立ち位置を出す。
+
+    正面側の立ち位置 (1.611,0) のマスだけ分からないマスにし、まわりは空きのままにする。
+    explore_known_m 以内に空きがあるので中継に入らない。
+    """
+    w = World([WPanel(3.0, 0.0, d=2.0)])
+    g = w.th.model.grid
+    data = list(g.data)
+    # 立ち位置 (1.611,0) が入るマスだけ -1 にする
+    col = int((1.611 - g.origin_x) / g.resolution)
+    row = int((0.0 - g.origin_y) / g.resolution)
+    data[row * g.width + col] = -1
+    w.th.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                           g.origin_yaw)
+    kinds = record_kinds(w)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert "waypoint" not in kinds
+    gs = goals(w)
+    assert gs and abs(gs[0].x - 1.611) < 0.05 and abs(gs[0].y) < 0.05
+    # 偽の th は分からないマスの目的地へ経路を引かない（WP-AUTO-16 の決まり）ので、
+    # この訪問は no_path で飛ばされるが、中継に入らず立ち位置を出したことは縛れている
 
 
 def test_inside_free_stand_never_enters_explore():

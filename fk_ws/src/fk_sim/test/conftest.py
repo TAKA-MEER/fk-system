@@ -22,8 +22,11 @@ from fk_sim.fake_th import FakeThNode
 from th_system_msgs.srv import MeasureCommand
 
 # 試験は速く回すため、既定より短くする。待つ上限はここから計算する（固定 sleep にしない）
+# stand_margin_m=0.5 は params.yaml と同じ（立ち位置は盤の面から 0.889 m。
+# fake_th の発進前の確認 0.689 m の内側に止まらないため。WP-AUTO-17）
 RUNNER_PARAMS = dict(heartbeat_period_ms=100, runner_stall_ms=300, runner_period_ms=50,
-                     state_period_ms=200, th_status_stale_ms=300, panel_depth_min_m=0.3)
+                     state_period_ms=200, th_status_stale_ms=300, panel_depth_min_m=0.3,
+                     stand_margin_m=0.5)
 FAKE_PARAMS = dict(measure_link_timeout_ms=600, status_period_ms=50)
 MARGIN_S = 1.5   # DDS の発見・スケジューラのゆらぎ用の余裕
 ALLOWED_CMDS = {'meas.goal', 'meas.start', 'meas.reroute', 'meas.stop', 'meas.abort', 'meas.finish'}

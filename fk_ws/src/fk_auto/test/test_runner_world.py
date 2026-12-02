@@ -72,7 +72,13 @@ class World:
         self.p = params or Params(mechanism_bypass=not bool(mechanism))
         if self.p.panel_depth_min_m > 0.3:
             self.p = _dc.replace(self.p, panel_depth_min_m=0.3)
-        self.th = FakeTh(ThModel(**(th_kw or {})))
+        # 既存の盤の場面は立ち位置が盤の面から 0.389 m（Params 既定の stand_margin_m=0）で、
+        # 本物の th の発進前の確認（0.689 m）の内側に止まる。発進の拒否が目的な場面は
+        # th_kw=dict(departure_check_m=0.689) と stand_margin_m=0.5 の Params を渡す
+        # （WP-AUTO-17 の場面）。既定では確認を切って既存の場面の振る舞いを保つ。
+        _th_kw = dict(th_kw or {})
+        _th_kw.setdefault("departure_check_m", 0)
+        self.th = FakeTh(ThModel(**_th_kw))
         lift_kw = dict(lift_kw or {})
         lift_kw.setdefault("mechanism_attached", mechanism)
         self.lift = FakeLift(height_mm=lift_height_mm, **lift_kw)

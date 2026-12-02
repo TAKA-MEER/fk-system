@@ -42,12 +42,17 @@ RUNNING_STATES = ("NAV", "ALIGN", "BLOCKED")
 class ThModel:
     def __init__(self, interface_version: str = "1", measure_link_timeout_ms: float = 1000,
                  status_period_ms: float = 100, nav_time_ms: float = 1000,
-                 command_latency_ms: float = 0, grid: Optional[core.Grid] = None):
+                 command_latency_ms: float = 0, grid: Optional[core.Grid] = None,
+                 departure_check_m: float = 0.689):
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
         self.status_period_ms = status_period_ms
         self.nav_time_ms = nav_time_ms
         self.command_latency_ms = command_latency_ms
+        # 発進前の確認（WP-AUTO-17）。機体の中心からこの距離以内に地図の塞がったマスが
+        # あれば meas.goal・meas.start を corner_obstacle で断る（本物の th と同じ）。
+        # 0 なら確認しない。
+        self.departure_check_m = departure_check_m
         self.grid = grid or core.Grid(0.1, -10.0, -10.0, 200, 200, [0] * (200 * 200))
 
         self.mode = "IDLE"
@@ -257,6 +262,29 @@ class ThModel:
             return "link_lost"
         return self._reject_by_state(cmd, args)
 
+    def _departure_blocked(self) -> bool:
+        """発進前の確認: 機体の中心から departure_check_m 以内に塞がったマスがあるか。"""
+        r = self.departure_check_m
+        if r is None or r <= 0:
+            return False
+        grid = self.grid
+        res = grid.resolution
+        if res <= 0:
+            return False
+        gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+        wx, wy = self.x - grid.origin_x, self.y - grid.origin_y
+        lx, ly = gc * wx + gs * wy, -gs * wx + gc * wy
+        rad = int(math.ceil(r / res)) + 1
+        c0, r0 = int(math.floor(lx / res)), int(math.floor(ly / res))
+        for row in range(max(0, r0 - rad), min(grid.height, r0 + rad + 1)):
+            for col in range(max(0, c0 - rad), min(grid.width, c0 + rad + 1)):
+                if grid.data[row * grid.width + col] < 1:
+                    continue
+                cx, cy = (col + 0.5) * res, (row + 0.5) * res
+                if math.hypot(cx - lx, cy - ly) <= r + 1e-9:
+                    return True
+        return False
+
     def _reject_by_state(self, cmd: str, args: dict) -> Optional[str]:
         if cmd in KNOWN_UNSUPPORTED:
             return "state_not_accepting"  # ADJUST が無い簡略化（meas.* の未知は bad_argument で済む）
@@ -272,7 +300,7 @@ class ThModel:
                 return "state_not_accepting"
             if args.get("map_instance_id", "") != self.map_instance_id:
                 return "map_mismatch"
-            if self.corner_obstacle:
+            if self.corner_obstacle or self._departure_blocked():
                 return "corner_obstacle"
         elif cmd == "meas.reroute":
             if st not in ("NAV", "BLOCKED"):
@@ -280,7 +308,7 @@ class ThModel:
         elif cmd == "meas.start":
             if st != "PAUSE":
                 return "state_not_accepting"
-            if self.corner_obstacle and self._prev_state in ("NAV", "BLOCKED", "ALIGN"):
+            if (self.corner_obstacle or self._departure_blocked()) and self._prev_state in ("NAV", "BLOCKED", "ALIGN"):
                 return "corner_obstacle"
         elif cmd == "meas.stop":
             if st not in RUNNING_STATES:

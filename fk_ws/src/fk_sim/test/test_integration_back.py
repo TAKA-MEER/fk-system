@@ -27,8 +27,12 @@ def result_rows(h):
 
 
 def test_deep_panel_back_after_all_front(make_ss_harness):
+    # この場面は立ち位置が盤の面から 0.389 m（stand_margin_m=0）で組まれている。
+    # fake_th の発進前の確認（0.689 m。WP-AUTO-17）を入れると発進が断られるので、
+    # この場面だけ確認を切って元の立ち位置で回す。
     h = make_ss_harness(panels=[(3.0, 0.0, 2.0), (5.0, 3.0, 1.0)],
-                        fake_params=dict(nav_time_ms=300))
+                        fake_params=dict(nav_time_ms=300, departure_check_m=0.0),
+                        runner_params=dict(stand_margin_m=0.0))
     h.enter_auto()
     begin(h)
     assert wait_until(lambda: len(ids_of(h)) == 2 and h.phase == 'SELECT', LONG_S), h.state
