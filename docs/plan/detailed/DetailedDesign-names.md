@@ -176,6 +176,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
 | `lug_line_gap_max_m` | m | 2.0 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線に沿って隣り合う金具の間がこれを超えたら線を切る。列の金具の間は 1.5 m ほどまで） |
+| `lug_face_support_min` | 割合 | 0.6 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線の金具のうち、外向きに `lug_face_max_m` 以内に塞がったマスがあるものの割合の下限） |
 | `lug_face_max_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。外向きを地図で確かめる距離） |
 | `lug_pair_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。1 面の金具の対の間隔の下限） |
 | `lug_pair_max_m` | m | 1.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。幅 1.5 m までの盤。ss の大きな盤と揃える） |
