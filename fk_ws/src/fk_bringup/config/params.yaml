@@ -40,7 +40,6 @@ auto_runner:
     row_gap_max_m: 0.3
     footprint_half_m: 0.275
     map_occupied_min: 1
-    lug_layout: false
     lug_conf_min: 0.5
     lug_merge_m: 0.08
     lug_sigma0_m: 0.01
