@@ -86,6 +86,12 @@ class Params:
     lug_inside_check_m: float = 0.2
     lug_ring_above_top_m: float = 0.04
     panel_depth_min_m: float = 0.5
+    # 地図の外の目的地へ中継を総当たり（names.md §5。WP-AUTO-16 で足した）
+    explore_cluster_m: float = 0.5
+    explore_clear_m: float = 0.72
+    explore_min_move_m: float = 0.5
+    explore_tried_m: float = 0.5
+    explore_max_goals: int = 8
 
 
 # ---------------------------------------------------------------------------
@@ -1140,6 +1146,113 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         out.append(Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m, pn.front_length_m,
                          pn.depth_measured, pn.lugs, pn.top_height_m) if pid else pn)
     return out
+
+
+# ---------------------------------------------------------------------------
+# frontier_waypoints（§2.10・WP-AUTO-16）
+# ---------------------------------------------------------------------------
+
+def frontier_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pose,
+                       tried: Sequence[Pose], params: Params) -> List[Pose]:
+    """地図の「見ていない所との境」の中継の候補を、試す順に返す（§2.10）。
+
+    - 候補: 空きのマス（0 以上 map_occupied_min 未満）のうち、4 近傍に分からないマス
+      （負の値）があるか地図の縁にあるもの（境）。境のマスを explore_cluster_m 以内で
+      まとめ（つながりで束ねる）、まとまりごとに目的地に最も近いマスを候補にする。
+    - 候補のまわり explore_clear_m 以内に塞がったマス（map_occupied_min 以上）が
+      ある候補は外す（分からないマスは問わない）。
+    - 今の位置から explore_min_move_m 未満の候補は外す。
+    - 試した候補から explore_tried_m 以内の候補は外す。
+    - 順は（今の位置→候補）＋（候補→目的地）の直線距離の小さい順。向きは目的地へ向く。
+    """
+    p = params
+    res = grid.resolution
+    if res <= 0:
+        return []
+    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+
+    def center(col: int, row: int) -> Tuple[float, float]:
+        lx, ly = (col + 0.5) * res, (row + 0.5) * res
+        return (grid.origin_x + gc * lx - gs * ly, grid.origin_y + gs * lx + gc * ly)
+
+    # 境のマス（空きで、4 近傍に分からないマスか地図の縁）
+    frontier: List[Tuple[int, int]] = []
+    for row in range(grid.height):
+        for col in range(grid.width):
+            v = grid.data[row * grid.width + col]
+            if not (0 <= v < p.map_occupied_min):
+                continue
+            if col == 0 or row == 0 or col == grid.width - 1 or row == grid.height - 1:
+                frontier.append((col, row))
+                continue
+            if (grid.data[row * grid.width + col - 1] < 0
+                    or grid.data[row * grid.width + col + 1] < 0
+                    or grid.data[(row - 1) * grid.width + col] < 0
+                    or grid.data[(row + 1) * grid.width + col] < 0):
+                frontier.append((col, row))
+    if not frontier:
+        return []
+    centers = {cell: center(*cell) for cell in frontier}
+    # 候補のまわり explore_clear_m 以内に塞がったマスがある境のマスは外す
+    # （分からないマスは問わない）。今の位置から explore_min_move_m 未満のものと、
+    # 試した候補から explore_tried_m 以内のものも外す。これらはマスごとに見るので、
+    # まとめる前に外す（まとめたあとに外すと、代表のマスが外れただけで
+    # まとまり全体が消えてしまい、総当たりにならない）。
+    clear_r = p.explore_clear_m
+
+    def _clear(col: int, row: int) -> bool:
+        cx, cy = centers[(col, row)]
+        rad = int(math.ceil(clear_r / res)) + 1
+        for r2 in range(max(0, row - rad), min(grid.height, row + rad + 1)):
+            for c2 in range(max(0, col - rad), min(grid.width, col + rad + 1)):
+                if grid.data[r2 * grid.width + c2] < p.map_occupied_min:
+                    continue
+                ox, oy = center(c2, r2)
+                if math.hypot(ox - cx, oy - cy) <= clear_r + 1e-9:
+                    return False
+        return True
+
+    frontier = [cell for cell in frontier
+                if _clear(*cell)
+                and math.hypot(centers[cell][0] - current_xy[0],
+                             centers[cell][1] - current_xy[1]) >= p.explore_min_move_m - 1e-9
+                and not any(math.hypot(centers[cell][0] - t.x, centers[cell][1] - t.y)
+                            <= p.explore_tried_m + 1e-9 for t in tried)]
+    if not frontier:
+        return []
+    centers = {cell: center(*cell) for cell in frontier}
+    # 境のマスを explore_cluster_m 以内でまとめる（つながりで束ねる）
+    parent = list(range(len(frontier)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    cluster_r = p.explore_cluster_m
+    for i in range(len(frontier)):
+        xi, yi = centers[frontier[i]]
+        for j in range(i + 1, len(frontier)):
+            xj, yj = centers[frontier[j]]
+            if abs(xi - xj) > cluster_r or abs(yi - yj) > cluster_r:
+                continue
+            if math.hypot(xi - xj, yi - yj) <= cluster_r + 1e-9:
+                parent[find(i)] = find(j)
+    groups: Dict[int, List[Tuple[int, int]]] = {}
+    for i, cell in enumerate(frontier):
+        groups.setdefault(find(i), []).append(cell)
+    # まとまりごとに目的地に最も近いマスを候補にする
+    out: List[Tuple[float, Pose]] = []
+    for cells in groups.values():
+        cx, cy = min((centers[c] for c in cells),
+                     key=lambda c: math.hypot(c[0] - destination.x, c[1] - destination.y))
+        score = (math.hypot(cx - current_xy[0], cy - current_xy[1])
+                 + math.hypot(destination.x - cx, destination.y - cy))
+        yaw = wrap_angle(math.atan2(destination.y - cy, destination.x - cx))
+        out.append((score, Pose(cx, cy, yaw)))
+    out.sort(key=lambda e: e[0])
+    return [pose for _, pose in out]
 
 
 # ---------------------------------------------------------------------------

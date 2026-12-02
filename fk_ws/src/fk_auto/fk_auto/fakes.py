@@ -75,6 +75,11 @@ class ThModel:
         self._last_valid_hb_ms: Optional[float] = None
         self.status_ms: Optional[float] = None
         self.status_frozen = False       # 試験用: 状態の配信を止める（th が落ちた想定）
+        # 地図の外の目的地（WP-AUTO-16）。目的地のマスが地図の外か分からないマスなら、
+        # th は経路を引かず BLOCKED に移り、meas.reroute でも解けない（th Spec-measure §5）。
+        self._goal_unplannable = False
+        # 試験用: advance のたびに呼ばれる（地図を広げる場面を与える。grid を書き換える）。
+        self.expand_fn = None
         self.out_replies: List[ThReply] = []
         self.out_results: List[ThResult] = []
 
@@ -98,6 +103,8 @@ class ThModel:
         dt = 0.0 if self._last_adv is None else max(0.0, now_ms - self._last_adv)
         self._last_adv = now_ms
         self._now = now_ms
+        if self.expand_fn is not None:
+            self.expand_fn(self)               # 機体がある所まで来たら地図が広がる（試験用）
         while self._queue and self._queue[0][0] <= now_ms:
             _, cid, cmd, args = self._queue.popleft()
             self._handle(cid, cmd, args)
@@ -105,15 +112,16 @@ class ThModel:
         if self.mode == "AUTO_MEASURE" and self.state in RUNNING_STATES and not self.link_ok():
             self._pause()
         if self.mode == "AUTO_MEASURE" and self.state in ("NAV", "ALIGN"):
-            if self.state == "NAV" and self.blocked:
+            if self.state == "NAV" and (self.blocked or self._goal_unplannable):
                 self.state = "BLOCKED"        # reroute・goal のあと塞がっていれば次の周期で BLOCKED
-            self._remaining_ms -= dt
-            if self._remaining_ms <= 0.0:
-                self.x, self.y, self.yaw = self._goal
-                self.state = "WAIT"
-                self._finish_pending("ARRIVED")
-            elif self._remaining_ms <= 0.2 * self.nav_time_ms:
-                self.state = "ALIGN"
+            if not self._goal_unplannable:    # 地図の外へは経路が引けない（止まって BLOCKED）
+                self._remaining_ms -= dt
+                if self._remaining_ms <= 0.0:
+                    self.x, self.y, self.yaw = self._goal
+                    self.state = "WAIT"
+                    self._finish_pending("ARRIVED")
+                elif self._remaining_ms <= 0.2 * self.nav_time_ms:
+                    self.state = "ALIGN"
         if not self.status_frozen:
             self.status_ms = now_ms
 
@@ -225,6 +233,7 @@ class ThModel:
         self.pending = None
         self.pending_command_id = ""
         self._goal = None
+        self._goal_unplannable = False
 
     def _reply(self, cid: str, accepted: bool, reason: str = "") -> None:
         self.out_replies.append(ThReply(cid, accepted, reason, self.mode, self.state))
@@ -293,6 +302,8 @@ class ThModel:
             self.pending_command_id = cid
             self._goal = (args["x"], args["y"], args["yaw"])
             self._remaining_ms = self.nav_time_ms
+            v = core._grid_cell(self.grid, args["x"], args["y"])
+            self._goal_unplannable = v is None or v < 0   # 地図の外・分からない所へは引かない
             self.state = "NAV"              # 塞がっていれば次の周期で BLOCKED
             return
         if cmd == "meas.reroute":
