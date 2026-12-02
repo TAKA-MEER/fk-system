@@ -1,14 +1,15 @@
 """Runner の試験の道具（偽の口を組んで、盤のある世界を作る）。試験そのものは test_runner_*.py。
 
 世界の盤は地図の座標。盤の正面の向き yaw は盤から外向き（既定は π: 機体の側 −x に向く）。
-ss の偽物は、依頼の時点の th の位置から見た機体基準の矩形を返す（方位角の範囲・距離で絞る）。
+ss の偽物は、依頼の時点の th の位置から見た機体基準の矩形と吊り金具を返す
+（方位角の範囲・距離で絞る。自律測定は金具の側だけを使う）。地図には盤の矩形だけ塞がっている。
 """
 import math
 from dataclasses import dataclass
 from typing import List, Optional
 
 from fk_auto import core
-from fk_auto.core import Params, SsRect
+from fk_auto.core import Grid, Params, SsLug, SsRect
 from fk_auto.fakes import FakeArm, FakeLift, FakeSs, FakeTh, Sim, SsResponse, ThModel, facing_ss_rect
 from fk_auto.ports import NoMechanism
 from fk_auto.runner import Runner
@@ -66,7 +67,11 @@ class World:
                  th_kw=None, lift_kw=None, ss_kw=None, command_id_prefix=None):
         self.panels = panels
         # mechanism=False（測定機構なし）はバイパスで入り、True はバイパスでない（§2.3）
+        # panel_depth_min_m は浅い盤（既定 0.6 m）の金具の線の距離（0.4 m）を通すよう緩める
+        import dataclasses as _dc
         self.p = params or Params(mechanism_bypass=not bool(mechanism))
+        if self.p.panel_depth_min_m > 0.3:
+            self.p = _dc.replace(self.p, panel_depth_min_m=0.3)
         self.th = FakeTh(ThModel(**(th_kw or {})))
         lift_kw = dict(lift_kw or {})
         lift_kw.setdefault("mechanism_attached", mechanism)
@@ -79,6 +84,44 @@ class World:
                        self.arm if hasattr(self.arm, "advance") else None)
         self.hide: set = set()           # 見えなくする盤の番号（見つからない筋書き用）
         self.recheck_shift: List[float] = []   # 盤前の認識し直しで盤の x をずらす量（依頼ごとに 1 つ使う）
+        # 地図は盤の矩形だけ塞がっている（金具の道の推定が内側を空きでないと確かめるため）
+        self.th.model.grid = self._make_grid()
+
+    def _make_grid(self) -> Grid:
+        # ThModel の既定の地図と同じ寸法（-10..10・0.1）。盤の矩形だけ塞ぐ。
+        # 同じ金具の線（中心と奥行きが同じ盤が並ぶ）に複数の盤があるときは、
+        # 線の外向きの確かめが盤の間を空きと誤認しないよう、その盤の列を
+        # 1 つの矩形として塞ぐ（列でない盤はそれぞれの矩形のまま）。
+        w = h = 200
+        res = 0.1
+        ox, oy = -10.0, -10.0
+        data = [0] * (w * h)
+        rects = []
+        for wp in self.panels:
+            fx, fy = math.cos(wp.yaw), math.sin(wp.yaw)
+            rx, ry = -fy, fx
+            corners = []
+            for sa in (1, -1):
+                for sd in (1, -1):
+                    corners.append((wp.x + sa * wp.w / 2.0 * rx - sd * wp.d / 2.0 * fx,
+                                    wp.y + sa * wp.w / 2.0 * ry - sd * wp.d / 2.0 * fy))
+            # 幅の向きに 0.3 m 広げる（盤の辺の向きの金具の線が、辺に沿った線に
+            # 取り違えられないよう。立ち位置の塞がり判定には影響しない）
+            rects.append((min(c[0] for c in corners), min(c[1] for c in corners) - 0.3,
+                          max(c[0] for c in corners), max(c[1] for c in corners) + 0.3))
+        groups = {}
+        for wp, r in zip(self.panels, rects):
+            groups.setdefault((round(wp.x, 3), round(wp.d, 3)), []).append(r)
+        rects = []
+        for rs in groups.values():
+            rects.append((min(r[0] for r in rs), min(r[1] for r in rs),
+                          max(r[2] for r in rs), max(r[3] for r in rs)))
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if any(x0 <= cx <= x1 and y0 <= cy <= y1 for (x0, y0, x1, y1) in rects):
+                    data[row * w + col] = 100
+        return Grid(res, ox, oy, w, h, data)
 
     # --- ss の中身 ---
     def pose(self):
@@ -95,8 +138,36 @@ class World:
                       for i, wp in enumerate(self.panels)
                       if i not in self.hide and visible(wp, pose, req.azimuth_from_rad,
                                                         req.azimuth_span_rad, req.max_distance_m))
-        return SsResponse("completed" if rects else "no_lugs", rects, (req.azimuth_from_rad,),
-                          (req.azimuth_span_rad,))
+        lugs = []
+        for i, wp in enumerate(self.panels):
+            if i in self.hide:
+                continue
+            lugs.extend(self._lugs_of(WPanel(wp.x + shift, wp.y, wp.yaw, wp.w, wp.d,
+                                             wp.pos_std, wp.yaw_std, wp.unmeasured),
+                                      pose, req))
+        return SsResponse("completed" if (rects or lugs) else "no_lugs", rects,
+                          (req.azimuth_from_rad,), (req.azimuth_span_rad,), lugs=tuple(lugs))
+
+    def _lugs_of(self, wp: WPanel, pose, req):
+        """盤の四隅の金具（inset 0.1 m 内側）から、依頼の範囲・距離に入るものを機体基準で返す。"""
+        fx, fy = math.cos(wp.yaw), math.sin(wp.yaw)
+        rx, ry = -fy, fx
+        half_along = max(0.0, wp.w / 2.0 - 0.1)
+        half_depth = max(0.0, wp.d / 2.0 - 0.1)
+        out = []
+        for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+            wx = wp.x + sa * half_along * rx - sd * half_depth * fx
+            wy = wp.y + sa * half_along * ry - sd * half_depth * fy
+            dx, dy = wx - pose.x, wy - pose.y
+            if math.hypot(dx, dy) > (req.max_distance_m or 10.0):
+                continue
+            c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+            bx, by = c * dx + s * dy, -s * dx + c * dy
+            rel = (math.atan2(by, bx) - req.azimuth_from_rad) % TWO_PI
+            if req.azimuth_span_rad < TWO_PI - 1e-6 and rel > req.azimuth_span_rad:
+                continue
+            out.append(SsLug(bx, by, 2.39, 0.9))
+        return out
 
     # --- 進める ---
     def tick(self, n=1):

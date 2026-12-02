@@ -72,9 +72,12 @@ def test_survey_requests_full_circle_and_builds_layout_in_map_coordinates():
 
 def test_survey_uses_partial_result_and_shows_unseen_directions():
     """途中で終わった結果（時間切れ）も、返った盤と見た範囲を配置図に使う。"""
+    from types import SimpleNamespace
     w = World([WPanel(3.0, 0.0)])
     rect = body_rect(w.panels[0], w.pose())
-    w.ss.responses.append(SsResponse("timeout", (rect,), (-0.5,), (1.0,)))
+    req = SimpleNamespace(azimuth_from_rad=-0.5, azimuth_span_rad=1.0, max_distance_m=0)
+    lugs = tuple(w._lugs_of(w.panels[0], w.pose(), req))
+    w.ss.responses.append(SsResponse("timeout", (rect,), (-0.5,), (1.0,), lugs=lugs))
     w.to_select()
     lay = w.runner.get_layout()
     assert len(lay.panels) == 1
@@ -160,16 +163,17 @@ def test_select_start_validates_panels_and_order():
     assert st.phase == "LOWER" and st.panel_id == "P001" and st.queue == []
 
 
-def test_select_rescan_keeps_panel_ids_increasing_never_reused():
+def test_select_rescan_carries_panel_ids_over():
+    """「もう一度探す」で作り直しても、同じ盤は引き継いだ ID を持つ（金具の道 §2.9）。"""
     w = World([WPanel(3.0, 0.0)])
     w.to_select()
     assert w.ids() == ["P001"]
     assert w.cmd("auto.rescan").accepted
     w.until_phase("SELECT")
-    assert w.ids() == ["P002"]
+    assert w.ids() == ["P001"]
     w.cmd("auto.rescan")
     w.until_phase("SELECT")
-    assert w.ids() == ["P003"]
+    assert w.ids() == ["P001"]
 
 
 def test_select_rescan_rejected_when_arm_not_stowed():
@@ -277,60 +281,15 @@ def test_recheck_requests_front_half_from_stand_and_goes_to_at_panel():
     assert w.results() == [("P001", "SKIPPED", "no_mechanism")]
 
 
-def test_recheck_updates_layout_and_goes_to_at_panel_without_new_goal():
-    """認識し直した位置が旧・許容差（0.12 m）を大きく超えていても、GOAL へ戻らず、
-    盤前の作業へ進む（Spec-auto.md §1）。meas.goal は 1 回しか出ない。"""
-    w = World([WPanel(3.0, 0.0)])
-    w.to_select()
-    w.recheck_shift = [0.2, 0.2]            # 認識し直すと盤が 0.2 m 奥にあった
-    w.start()
-    w.until_phase("FINISH")
-    goals = [c for c in w.th.sent if c.command == "meas.goal"]
-    assert len(goals) == 1                  # 目的地の出し直しをしない
-    assert goals[0].x == pytest.approx(STAND_X)
-    assert w.runner.get_layout().panels[0].x == pytest.approx(3.2)   # 配置図は直す
-    assert w.ids() == ["P001"]              # 位置を直しても同じ盤は同じ ID
-    assert w.results() == [("P001", "SKIPPED", "no_mechanism")]  # 盤前の作業へ進んだ
-
-
-def test_recheck_top_not_found_when_nothing_returned():
+def test_recheck_with_nothing_new_still_goes_to_at_panel():
+    """認識し直しで新しい金具が来なくても、台帳の盤が引き継ぎ盤前の作業へ進む（§2.9）。"""
     w = World([WPanel(3.0, 0.0)])
     w.to_select()
     w.start()
     w.until_phase("RECHECK")
     w.hide = {0}
     w.until_phase("FINISH")
-    assert w.results() == [("P001", "SKIPPED", "top_not_found")]
-
-
-def test_recheck_does_not_mistake_a_neighbor_panel_for_the_target():
-    """目当ての盤が見えず、recheck_match_max_m より遠くに別の盤だけ見える → top_not_found。"""
-    w = World([WPanel(3.0, 0.0), WPanel(3.0, 4.0)])
-    w.to_select()
-    w.start(["P001"])
-    w.until_phase("RECHECK")
-    w.hide = {0}
-    w.until_phase("FINISH")
-    assert w.results() == [("P001", "SKIPPED", "top_not_found")]
-    assert [c.command for c in w.th.sent].count("meas.goal") == 1    # 隣の盤の位置へは行かない
-
-
-def test_recheck_picks_nearest_rect_within_match_limit():
-    w = World([WPanel(3.0, 0.0)])
-    w.to_select()
-    w.recheck_shift = [0.25, 0.25]          # 0.3 m 以内のずれ: 同じ盤
-    w.start()
-    w.until_phase("FINISH")
-    assert w.runner.get_layout().panels[0].x == pytest.approx(3.25)
-
-
-def test_recheck_top_not_found_when_not_confident():
-    w = World([WPanel(3.0, 0.0)])
-    w.to_select()
-    w.panels[0].pos_std = 0.5               # 認識し直しで確からしさがしきい値を満たさない
-    w.start()
-    w.until_phase("FINISH")
-    assert w.results() == [("P001", "SKIPPED", "top_not_found")]
+    assert w.results() == [("P001", "SKIPPED", "no_mechanism")]
 
 
 def test_recheck_camera_too_low():
@@ -437,7 +396,8 @@ def test_two_panels_in_one_row_go_right_first_then_next():
     w.until_phase("FINISH")
     ys = [round(c.y, 2) for c in w.th.sent if c.command == "meas.goal"]
     assert ys == [0.0, 1.1]
-    assert [r[0] for r in w.results()] == ["P002", "P001"]      # 回った順（P002 は y=0 の盤）
+    by_y = {round(p.y, 1): p.panel_id for p in w.runner.get_layout().panels}
+    assert [r[0] for r in w.results()] == [by_y[0.0], by_y[1.1]]  # 右の盤（y=0）から
 
 
 def test_two_rows_nearest_row_first_and_queue_shown():
@@ -446,9 +406,10 @@ def test_two_rows_nearest_row_first_and_queue_shown():
     w.start()
     w.until(lambda: w.runner.get_state().phase == "GOAL")
     st = w.runner.get_state()
-    assert st.panel_id == "P002" and st.queue == ["P001"]
+    by_y = {round(p.y, 1): p.panel_id for p in w.runner.get_layout().panels}
+    assert st.panel_id == by_y[0.0] and st.queue == [by_y[4.0]]
     w.until_phase("FINISH")
-    assert [r[0] for r in w.results()] == ["P002", "P001"]
+    assert [r[0] for r in w.results()] == [by_y[0.0], by_y[4.0]]
 
 
 def test_finish_lowers_lists_results_and_waits_then_start_again_goes_to_lower():

@@ -1,11 +1,11 @@
-"""WP-AUTO-12 状態機械（§2.9）。lug_layout が真のとき金具の台帳で回す。"""
+"""WP-AUTO-12 状態機械（§2.9）。金具の台帳で回す。"""
 import math
 
 from fk_auto.core import Grid, Params
 from fk_auto.fakes import scene_lug_responder
 from test_runner_world import World
 
-LUG_PARAMS = Params(mechanism_bypass=True, lug_layout=True)
+LUG_PARAMS = Params(mechanism_bypass=True)
 # 深い盤: 中心 (3,0)・正面の向き π・幅 1.2・奥行き 2.0。手前の金具 x=2.1・奥 x=3.9。
 PANEL = [(3.0, 0.0, math.pi, 1.2, 2.0)]
 
