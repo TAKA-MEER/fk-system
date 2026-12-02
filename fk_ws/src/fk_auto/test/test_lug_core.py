@@ -122,6 +122,15 @@ def test_estimate_two_back_candidates_not_bound():
     assert front[0].lugs == 2
 
 
+def test_estimate_along_offset_back_pair_not_bound():
+    # 列に沿った中心の差が lug_match_along_m を超える奥の対とは結ばない。
+    back = [lug(1.4, 0.05, Pose(3, 0, math.pi)), lug(1.4, 0.85, Pose(3, 0.8, math.pi))]
+    panels = estimate_panels(FRONT_LUGS + back, make_grid([(0.5, -0.55, 1.55, 1.0)]), [], P)
+    front = [p for p in panels if abs(abs(p.front_yaw) - math.pi) < 0.1]
+    assert len(front) == 1
+    assert not front[0].depth_measured
+
+
 def test_estimate_l_shape_three_lugs_bound():
     # 奥が 1 個だけ（L 字の 3 個）でも結ぶ。
     lugs = list(FRONT_LUGS) + [lug(1.4, 0.4, Pose(3, 0.4, math.pi))]
