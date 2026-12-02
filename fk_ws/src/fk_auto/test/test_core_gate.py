@@ -44,7 +44,7 @@ def with_ss(snap, **kw):
     return replace(snap, ss=replace(snap.ss, **kw))
 
 
-MOVING = ["meas.goal", "meas.start", "meas.reroute"]
+MOVING = ["meas.goal", "meas.start", "meas.reroute", "meas.turn"]
 HALTING = ["meas.stop", "meas.abort", "meas.finish"]
 
 
@@ -277,14 +277,14 @@ def test_gate_ss_does_not_need_bottom():
 
 # --- 表に無い指示 --------------------------------------------------------------
 
-@pytest.mark.parametrize("cmd", ["meas.turn", "meas.translate", "meas.set_limits", "meas.done",
+@pytest.mark.parametrize("cmd", ["meas.translate", "meas.set_limits", "meas.done",
                                  "meas.unknown", "", "foo", "MEAS.GOAL", "meas.goal ", "ui.estop"])
 def test_gate_unlisted_not_passed_even_when_everything_ok(cmd):
     assert reason(cmd, good()) == "not_listed"
 
 
 def test_gate_unlisted_not_passed_with_nothing_readable():
-    assert reason("meas.turn", Snapshot(now_ms=NOW)) == "not_listed"
+    assert reason("meas.translate", Snapshot(now_ms=NOW)) == "not_listed"
 
 
 # --- drive_watch --------------------------------------------------------------

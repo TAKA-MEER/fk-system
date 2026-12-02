@@ -414,3 +414,35 @@ def test_overlap_same_panel_front_and_unbound_back_is_one():
             lug(1.4, -0.25, Pose(3, 0, math.pi)), lug(1.4, 0.25, Pose(3, 0, math.pi))]
     panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
     assert len(panels) == 1
+
+
+# WP-AUTO-20 の場面（架空の値。期待値は手で書く）
+# 隙間なく並ぶ幅 0.7 m の盤 6 面の手前の線（x=0.8・金具は対の間隔 0.5 m・12 個）。
+# その線の延長上に、最後の金具（y=3.75）から 3 m・6 m・9 m の所に偽の金具 3 個。
+SIX_Y = (-0.25, 0.25, 0.45, 0.95, 1.15, 1.65, 1.85, 2.35, 2.55, 3.05, 3.25, 3.75)
+SIX_OCC = [(0.7, -0.4, 1.3, 3.9)]
+
+
+def test_line_cut_by_gap_keeps_six_panels():
+    lugs = _row_lugs([0.8], SIX_Y, 0) + [lug(0.8, y, Pose(0, y, 0)) for y in (6.75, 9.75, 12.75)]
+    panels = estimate_panels(lugs, make_grid(SIX_OCC), [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert math.cos(pn.front_yaw) < -0.9
+        assert not pn.depth_measured
+
+
+def test_line_not_cut_when_gap_max_is_large():
+    # lug_line_gap_max_m を 20 にすると線を切らない（切ることが効いていることを線で確かめる）。
+    # 同じ線の上の偽の金具は対にならない（間隔 3 m > lug_pair_max_m）ので、盤の数だけでは
+    # 切る／切らないの差が出ない。切ったあとの線の金具の数で確かめる。
+    import dataclasses
+    lugs = _row_lugs([0.8], SIX_Y, 0) + [lug(0.8, y, Pose(0, y, 0)) for y in (6.75, 9.75, 12.75)]
+    grid = make_grid(SIX_OCC)
+    cut = core._lug_lines(lugs, grid, P)
+    assert sorted(len(l.members) for l in cut) == [1, 1, 1, 12]
+    uncut = core._lug_lines(lugs, grid, dataclasses.replace(P, lug_line_gap_max_m=20.0))
+    assert sorted(len(l.members) for l in uncut) == [1, 1, 1, 15] or \
+        sorted(len(l.members) for l in uncut) == [15]
