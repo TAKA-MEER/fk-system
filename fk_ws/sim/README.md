@@ -98,6 +98,8 @@ docker exec sim_fk bash -c 'set +u; source /opt/ros/humble/setup.bash; source /r
 ```
 
 手順・出力の既定は `tools/sim_auto_check/README.md`。
+本システムの `gate_reason` は同じ理由が `--gate-reject-hold-s`
+（既定 10 s）続いたときだけ「断られた」として終える（WP-SIM-15）。
 
 ## 機体を置き直して ss に依頼する（結果と正解を比べる）
 

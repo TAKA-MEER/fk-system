@@ -20,6 +20,11 @@ th を `IDLE` に入れる開発モードの手設定（`dev_mode`・`dev_ignore
 
 `--panels P001,P002` で選ぶ盤を絞れる（既定は配置図の全部）。
 `--out` で出力先を変えられる（既定は `sim_out/auto_check/<時刻>/`）。
+`--gate-reject-hold-s` で本システムの `gate_reason` を「断られた」として
+終えるまでの保持時間（既定 10 s。WP-SIM-15）を変えられる。
+同じ理由がこの秒数続いたときだけ `rejected` になるので、盤に着いた直後の
+一瞬の `th_not_waiting` では打ち切らない。理由が変わる・空に戻ると数え直す。
+`th_reject_reason` が残って `SELECT` のときは従来どおりすぐ `rejected`。
 `ROS_DOMAIN_ID=78` で回すこと。
 
 ## やること
@@ -33,6 +38,11 @@ th を `IDLE` に入れる開発モードの手設定（`dev_mode`・`dev_ignore
    時刻つきで記録し続ける（`trace.jsonl`）
 6. 終わりで、盤ごとの結果と、配置図の盤と `scene.json` の正解の盤の
    対応（中心のずれ）を表で出す（`summary.json` と標準出力）
+
+終わり方の分類（`check.py` の `classify_end`）で、本システムの
+`gate_reason` は同じ理由が `--gate-reject-hold-s`（既定 10 s）続いたときだけ
+`rejected` にする（WP-SIM-15）。時刻は `run.py` が今の時刻を渡し、
+`GateRejectHold` が継続を数える（純関数で合成時刻を渡して試験できる）。
 
 ## 純関数
 

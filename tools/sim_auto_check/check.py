@@ -110,7 +110,44 @@ def is_pass(results, selected_ids):
     return True
 
 
-def classify_end(state, results, selected_ids):
+# `gate_reason`（本システム側の関門の拒否）が同じ理由のままこの秒数
+# 続いたときだけ `rejected` で終える（WP-SIM-15）。盤に着いた直後、
+# th がまだ `ALIGN` の間に一瞬 `th_not_waiting` が出るため。
+DEFAULT_GATE_REJECT_HOLD_S = 10.0
+
+
+class GateRejectHold:
+    """`gate_reason` の同じ理由が `hold_s` 続いたかを数える係数（純関数側）。
+
+    時刻は呼び出し側（`run.py`）が渡すため、純関数のまま試験で合成時刻を
+    与えられる。理由が変わる・空に戻ると数え直す。`observe` は
+    断られたとして終えてよい（=`rejected`）かどうかを返す。
+    """
+
+    def __init__(self, hold_s=DEFAULT_GATE_REJECT_HOLD_S):
+        self.hold_s = float(hold_s)
+        self.reason = ""
+        self.since = None
+
+    def observe(self, gate_reason, now):
+        """今の `gate_reason` と時刻 `now` を受けて、打ち切ってよいかを返す。
+
+        空なら数えを消して `False`。理由が変わった手はその時刻から
+        数え直して `False`。同じ理由が `hold_s` 以上続いていれば `True`。
+        """
+        reason = gate_reason or ""
+        if not reason:
+            self.reason = ""
+            self.since = None
+            return False
+        if reason != self.reason or self.since is None:
+            self.reason = reason
+            self.since = float(now)
+            return False
+        return float(now) - self.since >= self.hold_s
+
+
+def classify_end(state, results, selected_ids, *, now=None, gate_hold=None):
     """終わり方の分類。`run.py` の記録と表に出す。
 
     戻り値: `finished_waiting`（最後の盤の前で指示待ち）・
@@ -128,7 +165,14 @@ def classify_end(state, results, selected_ids):
     に戻り、`th_reject_reason`（例: th が発進を拒否した理由）が残っている
     場合も含む（WP-SIM-08）。この状態では本システムは指示待ちで何も進まない
     ため、時間切れまで待たずに終える。`finished_waiting`（全盤が済んだ）が
-    優先する。
+    優先する。`th_reject_reason` は従来どおりすぐ `rejected` にする。
+
+    本システムの `gate_reason` は、同じ理由が `gate_hold`
+    （`GateRejectHold`。保持時間は作るときに与える。既定は
+    `DEFAULT_GATE_REJECT_HOLD_S`）の保持時間続いたときだけ `rejected` にする
+    （WP-SIM-15）。`now` は呼び出し側の時刻。時刻・係数のどちらか一方が
+    無いときは、継続したことが確かめられていないので `rejected` にせず
+    `running` が続く。
     """
     phase = (state or {}).get("phase", "")
     halt = (state or {}).get("halt_reason", "")
@@ -146,8 +190,18 @@ def classify_end(state, results, selected_ids):
     if (state or {}).get("th_reject_reason") and phase == "SELECT" \
             and not is_pass(results, selected_ids):
         return "rejected"
-    if (state or {}).get("gate_reason"):
-        return "rejected"
+    gate = (state or {}).get("gate_reason") or ""
+    if gate:
+        # 同じ理由が保持時間続いたこと（WP-SIM-15）が確かめられたときだけ
+        # rejected。時刻・係数のどちらかが無いときは running のまま待つ。
+        if gate_hold is not None and now is not None \
+                and gate_hold.observe(gate, now):
+            return "rejected"
+        return "running"
+    if gate_hold is not None:
+        # 空に戻ったら数え直す（次の理由が同じ文字列でも継続とは見ない）。
+        gate_hold.reason = ""
+        gate_hold.since = None
     return "running"
 
 
