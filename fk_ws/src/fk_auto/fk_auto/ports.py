@@ -88,8 +88,9 @@ class ThPort(ABC):
 
     @abstractmethod
     def send(self, command_id: str, command: str, map_instance_id: str = "",
-             x: float = 0.0, y: float = 0.0, yaw: float = 0.0) -> None:
-        """meas.* を出す。Runner の送り口だけが呼ぶ。"""
+             x: float = 0.0, y: float = 0.0, yaw: float = 0.0,
+             angle_rad: float = 0.0) -> None:
+        """meas.* を出す。Runner の送り口だけが呼ぶ。angle_rad は meas.turn の旋回量。"""
 
     @abstractmethod
     def poll_replies(self) -> List[ThReply]: ...

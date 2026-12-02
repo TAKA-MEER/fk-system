@@ -99,10 +99,12 @@ class RosThPort(ThPort):
     def grid(self):
         return self._grid
 
-    def send(self, command_id, command, map_instance_id='', x=0.0, y=0.0, yaw=0.0) -> None:
+    def send(self, command_id, command, map_instance_id='', x=0.0, y=0.0, yaw=0.0,
+             angle_rad=0.0) -> None:
         req = MeasureCommand.Request()
         req.command_id, req.command, req.map_instance_id = command_id, command, map_instance_id
         req.x, req.y, req.yaw = float(x), float(y), float(yaw)
+        req.angle_rad = float(angle_rad)
         # サービスが見えなければ溜めて後で送らず、その場で拒否（th_unreachable）の返事にする
         # （関門を通した時点から様子が変わっているかもしれないため）
         if not self._cli.service_is_ready():

@@ -22,7 +22,8 @@ from fk_auto.ports import (ArmPort, ArmResult, LiftPort, SsCleanup, SsPort, SsRe
 #
 # 簡略化（段階 A。モデルが持たないもの）:
 # - 状態は WAIT・NAV・ALIGN・BLOCKED・PAUSE だけ。ADJUST（旋回・並進）・AT_PANEL は無い。
-#   meas.turn・translate・set_limits・done は state_not_accepting で拒否する。
+#   meas.translate・set_limits・done は state_not_accepting で拒否する。meas.turn は
+#   AUTO_MEASURE/WAIT で受けて向きを変え DONE を返す（WP-AUTO-20 の見回し用）。
 # - 非常停止・手押し（th §6・Spec-modes §6）は、モードごと ESTOP・CARRY（状態 NONE）で表す。
 #   目的地は持ったまま結果を出さず、解除すると AUTO_MEASURE/PAUSE に戻る。
 # - 自己位置を見失ったとき（-142）は ESTOP に落とし、目的地を CANCELLED + localization_lost
@@ -35,7 +36,7 @@ from fk_auto.ports import (ArmPort, ArmResult, LiftPort, SsCleanup, SsPort, SsRe
 #   3. 生存確認が途絶えている -> link_lost
 #   4. 状態に応じた拒否（このファイルの _reject_by_state）
 
-KNOWN_UNSUPPORTED = ("meas.turn", "meas.translate", "meas.set_limits", "meas.done")
+KNOWN_UNSUPPORTED = ("meas.translate", "meas.set_limits", "meas.done")
 RUNNING_STATES = ("NAV", "ALIGN", "BLOCKED")
 
 
@@ -45,7 +46,9 @@ class ThModel:
                  command_latency_ms: float = 0, grid: Optional[core.Grid] = None,
                  departure_check_m: float = 0.689, departure_inner_check_m: float = 0.589,
                  stop_and_go_ms: float = 0.0,
-                 stop_and_go_count: int = 0):
+                 stop_and_go_count: int = 0,
+                 yaw_blocked_yaw: Optional[float] = None,
+                 yaw_blocked_tol_rad: float = 0.1):
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
         self.status_period_ms = status_period_ms
@@ -57,6 +60,11 @@ class ThModel:
         # （着いた瞬間に跳ねるのではなく、nav_time_ms で線形に近づく）。既定（0）は止まらない。
         self.stop_and_go_ms = stop_and_go_ms
         self.stop_and_go_count = stop_and_go_count
+        # 向き依存の死角（WP-AUTO-20 の見回しの場面）。yaw_blocked_yaw に機体の向きが
+        # yaw_blocked_tol_rad 以内にある間だけ、目的地へは経路が引かれず BLOCKED
+        #（path_unknown）になる。meas.turn で向きが変わると解ける場面を作る。
+        self.yaw_blocked_yaw = yaw_blocked_yaw
+        self.yaw_blocked_tol_rad = yaw_blocked_tol_rad
         # 発進前の確認（WP-AUTO-17・WP-AUTO-19）。機体の中心からこの距離（外側の円。
         # 本物の th の corner_clear_radius_m 0.689 m）以内に地図の致死マスがあれば、
         # 走り出す向きに物がある。内側の円（departure_inner_check_m。本物の th の
@@ -122,6 +130,11 @@ class ThModel:
     def link_ok(self) -> bool:
         return (self._last_valid_hb_ms is not None
                 and self._now - self._last_valid_hb_ms <= self.measure_link_timeout_ms)
+
+    def _yaw_blocked(self) -> bool:
+        if self.yaw_blocked_yaw is None:
+            return False
+        return abs(core.angle_diff(self.yaw, self.yaw_blocked_yaw)) <= self.yaw_blocked_tol_rad + 1e-9
 
     # --- 指示 ---
     def submit(self, command_id: str, command: str, now_ms: float, **args) -> None:
@@ -319,6 +332,10 @@ class ThModel:
             return "bad_argument"
         if cid in self._seen_ids:           # 進行中・完了済みの id の重複は bad_argument
             return "bad_argument"
+        if cmd == "meas.turn":
+            a = args.get("angle_rad", 0.0)
+            if not (isinstance(a, (int, float)) and math.isfinite(float(a)) and float(a) != 0.0):
+                return "bad_argument"
         # ② 版（版の合う受信が一度も無いときだけ。一度受けたあとは途絶の判定）
         if (not self._ever_valid_hb and self._last_hb_version is not None
                 and self._last_hb_version != self.interface_version):
@@ -409,6 +426,9 @@ class ThModel:
         elif cmd == "meas.reroute":
             if st not in ("NAV", "BLOCKED"):
                 return "state_not_accepting"
+        elif cmd == "meas.turn":
+            if st != "WAIT":
+                return "state_not_accepting"
         elif cmd == "meas.start":
             if st != "PAUSE":
                 return "state_not_accepting"
@@ -444,7 +464,7 @@ class ThModel:
             self._next_stop_fwd = self._stop_step
             self._blocked_until = None
             v = core._grid_cell(self.grid, args["x"], args["y"])
-            self._goal_unplannable = v is None or v < 0   # 地図の外・分からない所へは引かない
+            self._goal_unplannable = v is None or v < 0 or self._yaw_blocked()
             self.state = "NAV"              # 塞がっていれば次の周期で BLOCKED
             self._departure_pending = True
             return
@@ -457,6 +477,10 @@ class ThModel:
             self.state = "NAV" if prev in ("NAV", "BLOCKED") else "ALIGN" if prev == "ALIGN" else "WAIT"
             self._departure_pending = self.state == "NAV"
             self._prev_state = None
+        elif cmd == "meas.turn":
+            # 旋回（ADJUST の簡略化。th §6.4）: 向きを変えて DONE を返す。状態は WAIT のまま。
+            self.yaw = core.wrap_angle(self.yaw + float(args.get("angle_rad", 0.0)))
+            self._goal_unplannable = False
         elif cmd == "meas.stop":
             self._pause()
         elif cmd == "meas.abort":
@@ -485,6 +509,7 @@ class SentCommand:
     y: float
     yaw: float
     at_ms: float
+    angle_rad: float = 0.0
 
 
 class FakeTh(ThPort):
@@ -515,10 +540,12 @@ class FakeTh(ThPort):
     def grid(self) -> Optional[core.Grid]:
         return self.model.grid
 
-    def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0) -> None:
-        self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw, self._now))
+    def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0,
+             angle_rad=0.0) -> None:
+        self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw, self._now,
+                                   angle_rad))
         self.model.submit(command_id, command, self._now, map_instance_id=map_instance_id,
-                          x=x, y=y, yaw=yaw)
+                          x=x, y=y, yaw=yaw, angle_rad=angle_rad)
 
     def poll_replies(self) -> List[ThReply]:
         out, self._replies = self._replies, []
