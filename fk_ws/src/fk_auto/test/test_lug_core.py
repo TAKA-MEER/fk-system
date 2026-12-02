@@ -279,3 +279,36 @@ def test_scene_d_single_line_outward_is_seen_side():
     assert len(panels) == 1
     assert math.cos(panels[0].front_yaw) < -0.9
     assert not panels[0].depth_measured
+
+
+def test_overlap_adjacent_panels_all_kept():
+    # 隣り合う盤が「重なる」とみなされて落ちないこと。幅は対の間隔＋2×inset。
+    # 対 (3.55,4.21)・(4.36,4.91)・(5.06,5.61) → 幅 0.86・0.75・0.75、中心 3.88・4.635・5.335
+    ys = (3.55, 4.21, 4.36, 4.91, 5.06, 5.61)
+    panels = estimate_panels(_row_lugs([0.8], ys, 0), make_grid([(0.7, 3.4, 1.3, 5.8)]), [], P)
+    assert len(panels) == 3
+    assert sorted(round(pn.y, 6) for pn in panels) == [3.88, 4.635, 5.335]
+    assert sorted(round(pn.front_length_m, 6) for pn in panels) == [0.75, 0.75, 0.86]
+
+
+def test_overlap_six_panels_front_and_back_lines_all_kept():
+    # 幅0.74mの盤が6面隙間なく並ぶ（中心の間隔0.7m）。手前の線の対は1・2・4・6面目、
+    # 奥の線の対は3・5面目。6面とも出る（3・5面目は奥の線から奥行き不明として）。
+    front_y = (-0.27, 0.27, 0.43, 0.97, 1.83, 2.37, 3.23, 3.77)
+    back_y = (1.13, 1.67, 2.53, 3.07)
+    lugs = _row_lugs([0.8], front_y, 0) + _row_lugs([1.6], back_y, 3)
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.4, 1.7, 3.9)]), [], P)
+    assert len(panels) == 6
+    assert sorted(round(pn.y, 6) for pn in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert abs(pn.front_length_m - 0.74) < 0.05
+        assert not pn.depth_measured
+
+
+def test_overlap_same_panel_front_and_unbound_back_is_one():
+    # 同じ盤の手前の対と結べなかった奥の対（列に沿って同じ位置）は1面にまとまる。
+    # 奥の対の間隔（0.5m）が手前（0.8m）と違い lug_match_width_m を超えるので結ばない。
+    lugs = [lug(0.6, -0.4, Pose(0, 0, 0)), lug(0.6, 0.4, Pose(0, 0, 0)),
+            lug(1.4, -0.25, Pose(3, 0, math.pi)), lug(1.4, 0.25, Pose(3, 0, math.pi))]
+    panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
