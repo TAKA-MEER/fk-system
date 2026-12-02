@@ -266,13 +266,15 @@ class AutoRunner(Node):
         m.mechanism_bypass = v.mechanism_bypass
         m.reentry_required = v.reentry_required
         m.th_mode, m.th_state, m.th_reject_reason = v.th_mode, v.th_state, v.th_reject_reason
+        m.goal_kind = v.goal_kind
         return m
 
     @staticmethod
     def _state_key(m):
         return (m.phase, m.panel_id, tuple(m.queue), m.side, tuple(m.queue_side), m.halt_reason, m.gate_reason,
                 m.lift_at_bottom, m.lift_readable, m.arm_stowed, m.mechanism_attached,
-                m.mechanism_bypass, m.reentry_required, m.th_mode, m.th_state, m.th_reject_reason)
+                m.mechanism_bypass, m.reentry_required, m.th_mode, m.th_state, m.th_reject_reason,
+                m.goal_kind)
 
     def _publish_state(self):
         m = self._build_state()

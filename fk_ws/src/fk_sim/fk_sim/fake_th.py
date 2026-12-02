@@ -55,6 +55,7 @@ class FakeThNode(Node):
             status_period_ms=self.get_parameter('status_period_ms').value,
             nav_time_ms=self.get_parameter('nav_time_ms').value)
         self._map_id_published = None
+        self._map_data_published = None   # 地図が同じ世代のまま広がったときも出し直す（WP-AUTO-16）
         self._status_on = True
 
         self._status_pub = self.create_publisher(MeasureStatus, '/measure/status', QOS_STATUS)
@@ -130,10 +131,13 @@ class FakeThNode(Node):
 
     def _publish_map(self):
         mo = self.model
-        if self._map_id_published == mo.map_instance_id:
+        g = mo.grid
+        data_sig = tuple(g.data)
+        if (self._map_id_published == mo.map_instance_id
+                and self._map_data_published == data_sig):
             return
         self._map_id_published = mo.map_instance_id
-        g = mo.grid
+        self._map_data_published = data_sig
         m = OccupancyGrid()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'map'
