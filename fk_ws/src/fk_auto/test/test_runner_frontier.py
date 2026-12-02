@@ -319,6 +319,49 @@ def test_stop_and_go_without_enough_progress_still_no_path():
     assert w.th_cmds().count("meas.reroute") == p.reroute_max
 
 
+def test_stop_and_go_small_steps_cumulative_progress_reaches_goal():
+    """「止まっては進む」は累計で数える（WP-AUTO-23 §2.10）。1 回の進みが 2 cm（progress_min_m
+    未満）でも、目的地を出した所から数回分累計が progress_min_m に達するたびに
+    再計算の回数が 0 に戻るので、0.6 m 先の目的地への 20 回以上の BLOCKED のあいだ no_path にならない。
+    旧形（BLOCKED の間ごとに見ると 2 cm を「進んでいない」と数える）ではこの場面は
+    reroute_max で no_path になる。"""
+    import math
+    p = Params(mechanism_bypass=True, progress_min_m=0.055, look_max=0)
+    w = World([WPanel(1.30, 0.0)], params=p,
+              th_kw=dict(nav_time_ms=60000, stop_and_go_ms=6000, stop_and_go_count=30))
+    entries = []
+    orig_status = w.th.model.status
+
+    def status():
+        s = orig_status()
+        if s.state == "BLOCKED" and (not entries or entries[-1] != "BLOCKED"):
+            entries.append("BLOCKED")
+        elif s.state != "BLOCKED":
+            entries.append(s.state)
+        return s
+    w.th.model.status = status
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    gs = goals(w)
+    assert gs and abs(math.hypot(gs[0].x, gs[0].y) - 0.6) < 0.06, gs[0]  # 目的地は 0.6 m 先
+    assert w.results() == [("P001", "SKIPPED", "no_mechanism")]   # 着いた（no_path でない）
+    assert entries.count("BLOCKED") >= 20, entries.count("BLOCKED")  # 2 cm ずつ 20 回以上
+    assert w.th_cmds().count("meas.reroute") > p.reroute_max
+
+
+def test_stalled_blocked_without_any_progress_still_no_path():
+    """進まないまま BLOCKED を繰り返す場面は今までどおり reroute_max で no_path（WP-AUTO-23）。"""
+    w = World([WPanel(3.0, 0.0)])
+    w.to_select()
+    w.start()
+    w.until(lambda: w.th.model.state == "NAV")
+    w.th.model.set_blocked(True)
+    w.until_phase("FINISH")
+    assert ("P001", "SKIPPED", "no_path") in w.results()
+    assert w.th_cmds().count("meas.reroute") == Params().reroute_max
+
+
 def test_waypoint_beyond_frontier_unseen_obstacle_no_departure_rejection():
     """境の先に「着いてから見える物」がある場面で、中継に着いたあと th が発進を
     corner_obstacle で断る場面が一度も起きず、次の目的地へ進む（WP-AUTO-18）。
