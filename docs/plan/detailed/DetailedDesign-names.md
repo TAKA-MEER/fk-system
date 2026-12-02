@@ -153,6 +153,9 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `reroute_max` | 回 | 3 | 暫定（仕様は「何回か」） |
 | `blocked_wait_s` | s | 5 | 暫定（`BLOCKED` がこれだけ続いたら経路の再計算を出す） |
 | `progress_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10「止まっては進む」。`BLOCKED` の間にこれだけ進んでいれば経路の再計算の回数を 0 に戻す） |
+| `look_wait_s` | s | 8 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.10「見回し」。`path_unknown` がこれだけ続き進んでいなければ見回す） |
+| `look_turn_deg` | ° | 30 | 暫定（同。見回しで回る角度。死角はそれぞれ 15° ほどの幅） |
+| `look_max` | 回 | 2 | 暫定（同。1 つの目的地につき見回す回数の上限） |
 | `ss_result_timeout_s` | s | 300 | 暫定（ss へ制限時間として渡す。ss は過ぎたら「時間切れ」で後片付けして返す） |
 | `ss_status_stale_ms` | ms | 1000 | 先方（ss の勧め。ss の状態は 200 ms ごと。その 5 回分。届かなければ `ss_link_lost`） |
 | `ss_pos_std_max_m` | m | 0.15 | 暫定（盤を「確か」とみなす位置の標準偏差の上限。ss の配置図向けの精度の目標 ±15 cm に揃えた） |
@@ -172,6 +175,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_sigma0_m` | m | 0.01 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。金具の位置の重みの σ の距離によらない分。sim で近くの誤差が約 1 cm） |
 | `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
+| `lug_line_gap_max_m` | m | 2.0 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線に沿って隣り合う金具の間がこれを超えたら線を切る。列の金具の間は 1.5 m ほどまで） |
 | `lug_face_max_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。外向きを地図で確かめる距離） |
 | `lug_pair_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。1 面の金具の対の間隔の下限） |
 | `lug_pair_max_m` | m | 1.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。幅 1.5 m までの盤。ss の大きな盤と揃える） |
