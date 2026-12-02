@@ -913,6 +913,10 @@ class Runner:
         v = core._grid_cell(grid, pose.x, pose.y)
         return v is None or v < 0
 
+    def _needs_explore(self, grid: core.Grid, pose: Pose) -> bool:
+        """中継に入るか（§2.10。地図の外か分からない所で、まわりにも空きが無いときだけ）。"""
+        return core.needs_explore(grid, pose, self.p)
+
     def _explore_next(self, snap) -> None:
         """中継の候補を 1 つ選んで出す準備をする（§2.10）。候補が無い・打ち切りは no_path。"""
         g = self._goal
@@ -925,6 +929,9 @@ class Runner:
             self._skip(SkipEvent.PATH_NOT_FOUND)
             return
         cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
+        if not cands:
+            # 境の候補を出し尽くしたら見通しの候補を試す（§2.10。同じ数え方で数える）
+            cands = core.view_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
         if not cands:
             self._skip(SkipEvent.PATH_NOT_FOUND)    # 試せる候補が無い: 訪問を飛ばす（no_path）
             return
@@ -940,7 +947,7 @@ class Runner:
                     g.tried.append(g.stand)
                 grid = self._th.grid() if self._th else None
                 if grid is not None and g.stand_target is not None \
-                        and not self._outside_map(grid, g.stand_target):
+                        and not self._needs_explore(grid, g.stand_target):
                     if core.stand_blocked(grid, g.stand_target, self.p.footprint_half_m,
                                           self.p.map_occupied_min):
                         self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
@@ -969,8 +976,8 @@ class Runner:
                 self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
                 return
             g.stand_target = stand
-            if grid is not None and self._outside_map(grid, stand):
-                # 立ち位置が地図の外か分からない所: 中継に入る（§2.10）
+            if grid is not None and self._needs_explore(grid, stand):
+                # 立ち位置が地図の外か分からない所でまわりにも空きが無い: 中継に入る（§2.10）
                 self._explore_next(snap)
             else:
                 g.stand, g.kind, g.stage = stand, "stand", "send"
