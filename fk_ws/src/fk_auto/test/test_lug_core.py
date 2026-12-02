@@ -281,6 +281,108 @@ def test_scene_d_single_line_outward_is_seen_side():
     assert not panels[0].depth_measured
 
 
+# WP-AUTO-15 の場面 E〜H。地図は背景が分からない（-1）で、空きの矩形だけ 0。
+def make_grid_custom(background=-1, free=(), occupied=()):
+    w = h = 80
+    res = 0.1
+    ox, oy = -2.0, -2.0
+    data = [background] * (w * h)
+    for (x0, y0, x1, y1) in free:
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    data[row * w + col] = 0
+    for (x0, y0, x1, y1) in occupied:
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    data[row * w + col] = 100
+    return Grid(res, ox, oy, w, h, data)
+
+
+# 場面 E・F の地図: 列の線（x=0.8）より機体側（通路）が空き、向こう（盤の中）は分からない。
+CORRIDOR_GRID = make_grid_custom(background=-1, free=[(-2.0, -2.0, 0.8, 6.0)])
+
+
+def test_scene_e_corridor_false_line_not_back_to_back():
+    # 場面 E: 隙間なく並ぶ 4 面の手前の線（x=0.8）と、その線から機体側へ 0.6 m の
+    # 所（x=0.2）に偽の金具 3 個が列に沿って並ぶ。線の間の地図は通路で空き。
+    # 4 面とも外向きが機体側のまま、正しい列に沿った中心で出る。
+    false_lugs = [lug(0.2, y, Pose(0, y, 0)) for y in (-0.25, 0.25, 0.45)]
+    lugs = _row_lugs([0.8], ROW_Y, 0) + false_lugs
+    panels = estimate_panels(lugs, CORRIDOR_GRID, [], P)
+    assert len(panels) == 4
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1]
+    for pn in panels:
+        assert math.cos(pn.front_yaw) < -0.9
+        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert not pn.depth_measured
+        assert pn.lugs == 2
+
+
+def test_scene_f_corridor_single_not_l_shape():
+    # 場面 F: 手前の対 1 組（x=0.8・y=±0.4）と、その対の片方の金具から機体側へ
+    # 0.6 m の所（x=0.2・y=0.4）に偽の金具 1 個。対と 1 個の間の地図は空き。
+    # L 字に結ばれず、奥行きが分からない盤として出る。
+    lugs = [lug(0.8, -0.4, Pose(0, 0, 0)), lug(0.8, 0.4, Pose(0, 0, 0)),
+            lug(0.2, 0.4, Pose(0, 0, 0))]
+    panels = estimate_panels(lugs, CORRIDOR_GRID, [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert not pn.depth_measured
+    assert pn.lugs == 2
+    assert abs(pn.y - 0.0) < 0.05
+    assert abs(pn.front_length_m - 1.0) < 0.05
+    assert math.cos(pn.front_yaw) < -0.9
+
+
+def test_scene_g_true_back_to_back_still_bound():
+    # 場面 G: 本当の背中合わせ（2 本の線の間の地図が分からない・塞がっている）は
+    # 今までどおり結ばれる。場面 C と同じ形（既存の試験 test_scene_c の再掲ではなく、
+    # 線の間に空きが無いことは背景を分からないに置いて確かめる）。
+    lugs = _row_lugs([0.8], (-0.4, 0.4), 0) + _row_lugs([1.6], (-0.4, 0.4), 0)
+    grid = make_grid_custom(background=-1, occupied=[(0.7, -0.55, 2.0, 0.55)],
+                            free=[(-2.0, -2.0, 0.6, 6.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert math.cos(pn.front_yaw) < -0.9
+    assert abs(2 * pn.front_half_m - 1.0) < 0.05
+
+
+def test_scene_h_far_pair_across_free_not_bound():
+    # 場面 H（段 5 の奥の対を縛る）: 手前の線（x=0.8）と奥の線（x=1.6 ではなく
+    # 1.4）の間は、線の中点どうしの中ほどだけ空き（通路）、近くは分からない。
+    # 手前の対の内側の確かめ（段 8）は通るが、線の間に空きがあるので結ばない。
+    grid = make_grid_custom(background=-1,
+                            free=[(-2.0, -2.0, 0.6, 2.0), (1.6, -2.0, 6.0, 2.0),
+                                  (1.15, -0.55, 1.25, 0.55)])
+    lugs = [lug(0.8, -0.4, Pose(0, 0, 0)), lug(0.8, 0.4, Pose(0, 0, 0)),
+            lug(1.4, -0.4, Pose(3, 0, math.pi)), lug(1.4, 0.4, Pose(3, 0, math.pi))]
+    panels = estimate_panels(lugs, grid, [], P)
+    front = [pn for pn in panels if math.cos(pn.front_yaw) < -0.9]
+    assert len(front) == 1
+    assert not front[0].depth_measured
+    assert front[0].lugs == 2
+    assert abs(front[0].y - 0.0) < 0.05
+
+
+def test_between_free_ignores_unknown_and_inset():
+    # _between_free は分からないマスを空きにせず、両端の inset の中は見ない。
+    # 線分 (0.8,0)-(0.2,0): 全部分からない地図では空き無し。
+    assert not core._between_free(make_grid_custom(background=-1), 0.8, 0.0, 0.2, 0.0, P)
+    # 空きが inset の内側だけ（x=0.85 のマス。線分は x=0.7 までしか見ない）なら空き無し。
+    grid = make_grid_custom(background=-1, free=[(0.82, -0.06, 0.88, 0.06)])
+    assert not core._between_free(grid, 0.8, 0.0, 0.2, 0.0, P)
+    # 空きが区間の真ん中にあるなら空き有り。
+    grid = make_grid_custom(background=-1, free=[(0.44, -0.06, 0.56, 0.06)])
+    assert core._between_free(grid, 0.8, 0.0, 0.2, 0.0, P)
+
+
 def test_overlap_adjacent_panels_all_kept():
     # 隣り合う盤が「重なる」とみなされて落ちないこと。幅は対の間隔＋2×inset。
     # 対 (3.55,4.21)・(4.36,4.91)・(5.06,5.61) → 幅 0.86・0.75・0.75、中心 3.88・4.635・5.335
