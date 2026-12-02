@@ -678,19 +678,40 @@ def _split_line_segments(members: Sequence[LedgerLug], d: float, p: Params) -> L
 
 def _face_support_ratio(members: Sequence[LedgerLug], outward: float, grid: Grid,
                         p: Params) -> float:
-    """線の金具のうち、外向きに lug_face_max_m 以内に塞がったマスがあるものの割合（段 1）。"""
+    """線の金具のうち、外向きに lug_face_max_m 以内に塞がったマスがあるものの割合（段 1）。
+
+    金具ごとに外向きの範囲を 3 つに分ける: (a) 塞がったマスがある = 支えあり
+    (b) 塞がったマスは無く空きのマスがある = 支えなし (c) 分からないマス（と地図の
+    外）だけ = 数えない。割合は (a) / ((a) + (b))。手で書いた期待値の試験は
+    test_lug_core.py の WP-AUTO-22 の場面を見よ。
+    """
     if not members:
         return 0.0
     ox, oy = math.cos(outward), math.sin(outward)
     steps = max(1, int(p.lug_face_max_m / 0.05))
-    supported = 0
+    supported = 0    # (a)
+    unsupported = 0  # (b)
     for lug in members:
+        has_occupied = False
+        has_free = False
         for s in range(1, steps + 1):
             dist = s * 0.05
-            if _cell_occupied(grid, lug.x + dist * ox, lug.y + dist * oy, p):
-                supported += 1
-                break
-    return supported / len(members)
+            v = _grid_cell(grid, lug.x + dist * ox, lug.y + dist * oy)
+            if v is None or v < 0:
+                continue    # (c) 分からないマスと地図の外は数えない
+            if v >= p.map_occupied_min:
+                has_occupied = True
+            else:
+                has_free = True
+        if has_occupied:
+            supported += 1
+        elif has_free:
+            unsupported += 1
+    denom = supported + unsupported
+    if denom == 0:
+        # 分からないマスだけの金具しか無い線は面の線とみなす（§2.9 の段 1）。
+        return 1.0
+    return supported / denom
 
 
 def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLine]:
