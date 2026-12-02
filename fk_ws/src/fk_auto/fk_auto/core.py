@@ -69,6 +69,23 @@ class Params:
     front_approach_min_m: float = 0.58
     corner_inset_m: float = 0.10
     panel_depth_max_m: float = 2.04
+    # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9）
+    lug_layout: bool = False
+    lug_conf_min: float = 0.5
+    lug_merge_m: float = 0.08
+    lug_sigma0_m: float = 0.01
+    lug_sigma_k: float = 0.001
+    lug_line_tol_m: float = 0.05
+    lug_face_max_m: float = 0.3
+    lug_pair_min_m: float = 0.3
+    lug_pair_max_m: float = 1.4
+    lug_between_max_m: float = 0.4
+    lug_match_along_m: float = 0.1
+    lug_match_width_m: float = 0.1
+    lug_edge_inset_m: float = 0.1
+    lug_inside_check_m: float = 0.2
+    lug_ring_above_top_m: float = 0.04
+    panel_depth_min_m: float = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +163,48 @@ class Panel:
     front_half_m: float = 0.0    # 中心から正面の辺まで
     front_length_m: float = 0.0  # 正面の辺の長さ
     depth_measured: bool = True   # 奥行きを測れたか（配置図の盤前の作業が読む。DetailedDesign-auto.md §2.5）
+    lugs: int = 0                # 結べた吊り金具の数（§2.9 の道では台帳の金具。ss の矩形の道では ss が使った数）
+    top_height_m: float = 0.0    # 天面の高さ（§2.9 の道では金具の高さから。ss の矩形の道では runner が置く）
+
+
+# ss の盤の高さの既定（§2.9 の「ss の盤の高さの既定と同じ値」。偽物の置き方 fakes.facing_ss_rect と同じ 2.35）
+TOP_HEIGHT_DEFAULT_M = 2.35
+
+
+@dataclass(frozen=True)
+class SsLug:
+    """ss の吊り金具（拾った吊り金具ごと。依頼した時点の機体基準。前が x・左が y）。
+
+    height_m はリングの高さ（無ければ None）。conf は確からしさ。
+    """
+    x_m: float
+    y_m: float
+    height_m: Optional[float] = None
+    conf: float = 0.0
+
+
+@dataclass(frozen=True)
+class MapLug:
+    """地図の座標に直した吊り金具（lug_to_map の出力）。"""
+    x: float
+    y: float
+    height_m: Optional[float] = None
+    conf: float = 0.0
+    distance_m: float = 0.0      # 依頼した時点の機体の中心からの水平の距離
+
+
+@dataclass
+class LedgerLug:
+    """金具の台帳の 1 件（§2.9）。位置は地図の座標。weight_sum は重みの合計。
+
+    first_pose は最初に見たときの機体の位置（地図の座標。線の外向きを決める）。
+    """
+    x: float
+    y: float
+    height_m: Optional[float] = None
+    weight_sum: float = 0.0
+    count: int = 0
+    first_pose: Optional[Pose] = None
 
 
 @dataclass(frozen=True)
@@ -603,6 +662,517 @@ def merge_back(panel: Panel, rect: MapRect, panel_depth_max_m: float,
     mid = (front_coord + back_coord) / 2.0
     return Panel(panel.panel_id, panel.x + mid * fx, panel.y + mid * fy,
                  panel.front_yaw, depth / 2.0, panel.front_length_m, True)
+
+
+# ---------------------------------------------------------------------------
+# lug_to_map・merge_lugs・estimate_panels（§2.9・§3）
+# ---------------------------------------------------------------------------
+
+def lug_to_map(lug: SsLug, request_pose: Pose) -> MapLug:
+    """ss の金具（依頼した時点の機体基準）を、依頼した時点の自己位置で地図の座標に直す。
+
+    あわせて機体の中心からの水平の距離を添える（重みの分母になる）。to_map と同じ回し方。
+    """
+    c, s = math.cos(request_pose.yaw), math.sin(request_pose.yaw)
+    return MapLug(x=request_pose.x + c * lug.x_m - s * lug.y_m,
+                  y=request_pose.y + s * lug.x_m + c * lug.y_m,
+                  height_m=lug.height_m, conf=lug.conf,
+                  distance_m=math.hypot(lug.x_m, lug.y_m))
+
+
+def _lug_weight(distance_m: float, p: Params) -> float:
+    sigma = p.lug_sigma0_m + p.lug_sigma_k * distance_m * distance_m
+    return 1.0 / (sigma * sigma)
+
+
+def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: Params,
+               first_pose: Optional[Pose] = None) -> List[LedgerLug]:
+    """新しい金具を台帳にまとめる（§2.9 の「金具の台帳」）。
+
+    新しい金具から lug_merge_m 以内（そのときの台帳の位置で見る）に台帳の金具があれば同じ金具とし、
+    位置を遠くから見たものほど軽くした加重平均に直す（重み = 1/σ²、σ = lug_sigma0_m +
+    lug_sigma_k × d²）。無ければ足す。金具ごとに重みの合計・見えた回数・最初に見えたときの
+    機体の位置を持つ。高さは重み付き平均（無い見え方が混ざるときは None のまま残す）。
+    """
+    out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
+    for nl in new_lugs:
+        w = _lug_weight(nl.distance_m, params)
+        hit = None
+        for l in out:
+            if math.hypot(l.x - nl.x, l.y - nl.y) <= params.lug_merge_m:
+                hit = l
+                break
+        if hit is None:
+            out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose))
+        else:
+            total = hit.weight_sum + w
+            hit.x = (hit.x * hit.weight_sum + nl.x * w) / total
+            hit.y = (hit.y * hit.weight_sum + nl.y * w) / total
+            if hit.height_m is not None and nl.height_m is not None:
+                hit.height_m = (hit.height_m * hit.weight_sum + nl.height_m * w) / total
+            elif hit.height_m is None:
+                hit.height_m = nl.height_m
+            hit.weight_sum = total
+            hit.count += 1
+    return out
+
+
+def _grid_cell(grid: Grid, x: float, y: float) -> Optional[int]:
+    """地図の座標の点が入るマスの値（地図の外は None）。"""
+    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+    wx, wy = x - grid.origin_x, y - grid.origin_y
+    lx, ly = gc * wx + gs * wy, -gs * wx + gc * wy
+    col = int(math.floor(lx / grid.resolution))
+    row = int(math.floor(ly / grid.resolution))
+    if col < 0 or row < 0 or col >= grid.width or row >= grid.height:
+        return None
+    return grid.data[row * grid.width + col]
+
+
+def _cell_free(grid: Grid, x: float, y: float, p: Params) -> bool:
+    """空きのマスか（分からないマス・地図の外は空きでない。§2.9 の外向きの確かめ）。"""
+    v = _grid_cell(grid, x, y)
+    return v is not None and 0 <= v < p.map_occupied_min
+
+
+def _cell_occupied(grid: Grid, x: float, y: float, p: Params) -> bool:
+    v = _grid_cell(grid, x, y)
+    return v is not None and v >= p.map_occupied_min
+
+
+@dataclass
+class _LugLine:
+    """金具の線（§2.9 の推定の段 1）。members は台帳の金具。dir_rad は線の方向。"""
+    members: List[LedgerLug]
+    dir_rad: float
+    outward_rad: float = 0.0   # 線の外向き（段 2 で決める）
+
+
+def _line_dir(members: Sequence[LedgerLug]) -> float:
+    """金具の並びの方向（主成分。1 個だけなら不明なので 0）。"""
+    if len(members) < 2:
+        return 0.0
+    mx = sum(l.x for l in members) / len(members)
+    my = sum(l.y for l in members) / len(members)
+    sxx = sum((l.x - mx) ** 2 for l in members)
+    sxy = sum((l.x - mx) * (l.y - my) for l in members)
+    syy = sum((l.y - my) ** 2 for l in members)
+    return 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+
+
+def _seen_side(members: Sequence[LedgerLug], d: float) -> int:
+    """線の法線（d + 90° / d - 90° の番号）で、最初に見たときの機体の側。"""
+    normals = [wrap_angle(d + math.pi / 2.0), wrap_angle(d - math.pi / 2.0)]
+    mx = sum(l.x for l in members) / len(members)
+    my = sum(l.y for l in members) / len(members)
+    votes = [0, 0]
+    for l in members:
+        if l.first_pose is None:
+            continue
+        vx, vy = l.first_pose.x - mx, l.first_pose.y - my
+        for k, n in enumerate(normals):
+            if vx * math.cos(n) + vy * math.sin(n) > 0.0:
+                votes[k] += 1
+    return 0 if votes[0] >= votes[1] else 1
+
+
+def _has_free_toward(grid: Grid, members: Sequence[LedgerLug], outward: float, p: Params) -> bool:
+    mx = sum(l.x for l in members) / len(members)
+    my = sum(l.y for l in members) / len(members)
+    ox, oy = math.cos(outward), math.sin(outward)
+    steps = max(1, int(p.lug_face_max_m / 0.05))
+    for s in range(1, steps + 1):
+        dist = s * 0.05
+        if _cell_free(grid, mx + dist * ox, my + dist * oy, p):
+            return True
+    return False
+
+
+def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLine]:
+    """金具をまっすぐ並ぶ組（金具の線）に分ける（段 1）。
+
+    線からの外れが lug_line_tol_m 以内の金具を同じ線にする。2 個以上の線をまず抽出し、
+    残った 1 個は「L 字の 3 個（奥が 1 個）」の段 5 のため、1 個だけの線として残す
+    （その線の向きは段 5 で手前の線の向きと平行なものとして扱う）。
+    候補の取り方は、見た側に空きがある線（盤の列の線）を先に取る。盤を横切る
+    対角の線（前と奥の金具を結ぶ線）は、見た側が盤の内側で空きが無いので後回しになる。
+    """
+    remaining = list(lugs)
+    lines: List[_LugLine] = []
+    while len(remaining) >= 2:
+        best = None   # (score, members, direction)
+        for i in range(len(remaining)):
+            for j in range(i + 1, len(remaining)):
+                dx, dy = remaining[j].x - remaining[i].x, remaining[j].y - remaining[i].y
+                if math.hypot(dx, dy) < 1e-9:
+                    continue
+                d = math.atan2(dy, dx)
+                nx, ny = -math.sin(d), math.cos(d)
+                members = [l for l in remaining
+                           if abs((l.x - remaining[i].x) * nx + (l.y - remaining[i].y) * ny)
+                           <= p.lug_line_tol_m]
+                if len(members) < 2:
+                    continue
+                cand_dir = _line_dir(members)
+                pairs = _pairs_on_line(_LugLine(members, cand_dir), p)
+                if not pairs:
+                    continue
+                seen = _seen_side(members, cand_dir)
+                seen_normal = wrap_angle(cand_dir + math.pi / 2.0) if seen == 0 else \
+                    wrap_angle(cand_dir - math.pi / 2.0)
+                good = _has_free_toward(grid, members, seen_normal, p)
+                mean_count = sum(l.count for l in members) / len(members)
+                # （見た側に空き, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
+                score = (1 if good else 0, mean_count, len(pairs),
+                         -(len(members) - 2 * len(pairs)), len(members))
+                if best is None or score > best[0]:
+                    best = (score, members, cand_dir)
+        if best is None:
+            break
+        _, members, d = best
+        lines.append(_LugLine(members, d))
+        remaining = [l for l in remaining if l not in members]
+    for l in remaining:
+        lines.append(_LugLine([l], 0.0))
+    return lines
+
+
+def _line_outward(grid: Grid, line: _LugLine, p: Params) -> float:
+    """線の外向き（段 2）。最初に見たときの機体の側を原に、地図の空きで確かめる。
+
+    地図で線から外向きに lug_face_max_m までに空きのマスが無ければ、地図の空き側
+    （内向き）を外向きにする。どちらも空きでなければ、見た側のまま。
+    """
+    d = line.dir_rad
+    normals = [wrap_angle(d + math.pi / 2.0), wrap_angle(d - math.pi / 2.0)]
+    seen = _seen_side(line.members, d)
+    if _has_free_toward(grid, line.members, normals[seen], p):
+        return normals[seen]
+    if _has_free_toward(grid, line.members, normals[1 - seen], p):
+        return normals[1 - seen]
+    return normals[seen]
+
+
+def _pairs_on_line(line: _LugLine, p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
+    """線の上の金具を線に沿って並べ、隣り合う 2 個を 1 面の対にする（段 3）。
+
+    対の間隔は lug_pair_min_m〜lug_pair_max_m、隣の対との隙間は lug_between_max_m 以下
+    （隣の対が無ければ問わない）。対にできる数が最も多くなる分け方を選び、それが
+    1 通りに決まらない区間の盤は出さない（全最適解に共通する対だけ出す）。
+    """
+    d = line.dir_rad
+    ax, ay = math.cos(d), math.sin(d)
+    ordered = sorted(line.members, key=lambda l: l.x * ax + l.y * ay)
+    n = len(ordered)
+    t = [l.x * ax + l.y * ay for l in ordered]
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def best(i: int, prev_end: int):
+        """i 番目から先の最大の対数と、その数え方（2 を上限）。prev_end は前の対の
+        末尾の金具の番号（-1 は前の対が無い）。"""
+        if i >= n:
+            return (0, 1)
+        cnt, ways = best(i + 1, prev_end)          # i を使わない
+        if i + 1 < n:
+            gap_ok = prev_end < 0 or (t[i] - t[prev_end]) <= p.lug_between_max_m + 1e-9
+            pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
+            if gap_ok and pair_ok:
+                c2, w2 = best(i + 2, i + 1)
+                c2 += 1
+                if c2 > cnt:
+                    cnt, ways = c2, w2
+                elif c2 == cnt:
+                    ways = min(2, ways + w2)
+        return (cnt, ways)
+
+    # 全最適解を列挙して共通する対を求める（金具は少数なので足りる）
+    optimum = best(0, -1)[0]
+    optimal: List[List[Tuple[int, int]]] = []
+
+    def walk(i: int, prev_end: int, chosen: List[Tuple[int, int]], count: int) -> None:
+        if len(optimal) > 64:
+            return
+        if i >= n:
+            if count == optimum:
+                optimal.append(list(chosen))
+            return
+        if count + best(i + 1, prev_end)[0] == optimum:
+            walk(i + 1, prev_end, chosen, count)   # i を使わない道でも最適に届く
+        if i + 1 < n:
+            gap_ok = prev_end < 0 or (t[i] - t[prev_end]) <= p.lug_between_max_m + 1e-9
+            pair_ok = p.lug_pair_min_m - 1e-9 <= (t[i + 1] - t[i]) <= p.lug_pair_max_m + 1e-9
+            if gap_ok and pair_ok:
+                if count + best(i + 2, i + 1)[0] + 1 == optimum:
+                    chosen.append((i, i + 1))
+                    walk(i + 2, i + 1, chosen, count + 1)
+                    chosen.pop()
+    walk(0, -1, [], 0)
+    if not optimal:
+        return []
+    common = set(optimal[0])
+    for sol in optimal[1:]:
+        common &= set(sol)
+    return [(ordered[i], ordered[j]) for (i, j) in sorted(common)]
+
+
+def _pair_mid(pair) -> Tuple[float, float]:
+    return ((pair[0].x + pair[1].x) / 2.0, (pair[0].y + pair[1].y) / 2.0)
+
+
+def _pair_spacing(pair) -> float:
+    return math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y)
+
+
+def _inside_free(grid: Grid, pair, outward: float, p: Params) -> bool:
+    """対の内側（線から内向きに lug_inside_check_m）の地図に空きのマスがあるか（段 8）。
+
+    分からないマスは空きでない（捨てない）。
+    """
+    ix, iy = -math.cos(outward), -math.sin(outward)
+    mx, my = _pair_mid(pair)
+    for along_frac in (0.25, 0.5, 0.75):
+        bx = pair[0].x + (pair[1].x - pair[0].x) * along_frac
+        by = pair[0].y + (pair[1].y - pair[0].y) * along_frac
+        for dist in (p.lug_inside_check_m * 0.5, p.lug_inside_check_m):
+            if _cell_free(grid, bx + dist * ix, by + dist * iy, p):
+                return True
+    return False
+
+
+def _depth_guess(grid: Grid, front_edge_cx: float, front_edge_cy: float,
+                 outward: float, p: Params) -> float:
+    """奥行きの見当（段 6）。正面の辺から内向きに塞がったマスが続く長さ。
+
+    panel_depth_min_m〜panel_depth_max_m に収め、見当が付かなければ panel_depth_max_m。
+    """
+    ix, iy = -math.cos(outward), -math.sin(outward)
+    run = 0.0
+    steps = int(p.panel_depth_max_m / 0.05)
+    for s in range(1, steps + 1):
+        dist = s * 0.05
+        if _cell_occupied(grid, front_edge_cx + dist * ix, front_edge_cy + dist * iy, p):
+            run = dist
+        else:
+            break
+    if run <= 0.0:
+        return p.panel_depth_max_m
+    return min(p.panel_depth_max_m, max(p.panel_depth_min_m, run))
+
+
+def _median(values) -> Optional[float]:
+    vs = sorted(values)
+    if not vs:
+        return None
+    mid = len(vs) // 2
+    if len(vs) % 2:
+        return vs[mid]
+    return (vs[mid - 1] + vs[mid]) / 2.0
+
+
+def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequence[Panel],
+                    params: Params) -> List[Panel]:
+    """台帳と地図から盤の一覧を推定する（§2.9 の表 1〜9・§3）。
+
+    返る盤の panel_id は、作り直す前の盤と手前の対の中点が recheck_match_max_m 以内なら
+    引き継ぐ（§2.9）。そうでなければ空で返すので、Runner が新しい ID を付ける。
+    """
+    p = params
+    lugs = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
+    lines = _lug_lines(lugs, grid, p)
+    for line in lines:
+        if len(line.members) >= 2:
+            line.dir_rad = _line_dir(line.members)
+            line.outward_rad = _line_outward(grid, line, p)
+    # 1 個だけの線は段 5 で手前の線と平行なものとして扱う（向きは結ぶときに見る）
+    one_lines = [ln for ln in lines if len(ln.members) == 1]
+    pair_lines = [ln for ln in lines if len(ln.members) >= 2]
+    # 対ごとに盤の候補を作る（段 3・4・8）
+    # cand = dict(line, pair, mid, spacing, front_cx, front_cy, outward, lugs_in_pair)
+    cands = []
+    for line in pair_lines:
+        for pair in _pairs_on_line(line, p):
+            if _inside_free(grid, pair, line.outward_rad, p):
+                continue
+            mx, my = _pair_mid(pair)
+            ox, oy = math.cos(line.outward_rad), math.sin(line.outward_rad)
+            cands.append(dict(line=line, pair=pair, mid=(mx, my),
+                              spacing=_pair_spacing(pair),
+                              front=(mx + p.lug_edge_inset_m * ox, my + p.lug_edge_inset_m * oy),
+                              outward=line.outward_rad, single=None))
+    for line in one_lines:
+        # 1 個だけの線は、そのままでは盤にしない（段 5 の L 字の奥の 1 個としてだけ使う）
+        pass
+    # 奥の対と結ぶ（段 5）。候補は両方向で数える：どちらかから見ても候補が 2 つ以上なら
+    # 結ばない（取り違えより、分からないを選ぶ）。結べた盤は、見えた回数の多い線を
+    # 正面として作る（最初に見た側を正面に保つ。両方向が見える盤は 1 枚だけ出す）。
+    cand_index = {}
+    for ci, cand in enumerate(cands):
+        cand_index[(id(cand["line"]), id(cand["pair"][0]), id(cand["pair"][1]))] = ci
+    for cand in cands:
+        line = cand["line"]
+        found = []
+        for other in pair_lines:
+            if other is line:
+                continue
+            if abs(abs(angle_diff(other.outward_rad, cand["outward"])) - math.pi) > p.row_yaw_tol_rad:
+                continue
+            if abs(angle_diff(other.dir_rad, line.dir_rad)) > p.row_yaw_tol_rad and \
+               abs(abs(angle_diff(other.dir_rad, line.dir_rad)) - math.pi) > p.row_yaw_tol_rad:
+                continue
+            # 線どうしの距離（法線方向）
+            nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
+            dist_line = abs((other.members[0].x - line.members[0].x) * nx
+                            + (other.members[0].y - line.members[0].y) * ny)
+            for opair in _pairs_on_line(other, p):
+                omx, omy = _pair_mid(opair)
+                ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
+                along = abs((omx - cand["mid"][0]) * ax + (omy - cand["mid"][1]) * ay)
+                if along > p.lug_match_along_m:
+                    continue
+                if abs(_pair_spacing(opair) - cand["spacing"]) > p.lug_match_width_m:
+                    continue
+                if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
+                    continue
+                found.append((other, opair, dist_line))
+        single_found = []
+        for sline in one_lines:
+            lug = sline.members[0]
+            nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
+            dist_line = abs((lug.x - line.members[0].x) * nx + (lug.y - line.members[0].y) * ny)
+            if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
+                continue
+            ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
+            t_lug = lug.x * ax + lug.y * ay
+            t_ends = (cand["pair"][0].x * ax + cand["pair"][0].y * ay,
+                      cand["pair"][1].x * ax + cand["pair"][1].y * ay)
+            if min(abs(t_lug - t_ends[0]), abs(t_lug - t_ends[1])) > p.lug_match_along_m:
+                continue
+            single_found.append((sline, lug, dist_line))
+        cand["pair_candidates"] = found
+        cand["single_candidates"] = single_found
+    bound = {}      # index -> dict(back_pair, back_line, dist, single)
+    for ci, cand in enumerate(cands):
+        found, single_found = cand["pair_candidates"], cand["single_candidates"]
+        if len(found) == 1 and not single_found:
+            other, opair, dist_line = found[0]
+            oi = cand_index.get((id(other), id(opair[0]), id(opair[1])))
+            if oi is not None and len(cands[oi]["pair_candidates"]) != 1:
+                continue    # 向こうから見ると候補が 2 つ以上（取り違え側）
+            bound[ci] = dict(back_pair=opair, back_line=other, dist=dist_line, single=None,
+                             other_index=oi)
+        elif len(found) == 0 and len(single_found) == 1:
+            sline, lug, dist_line = single_found[0]
+            sline.outward_rad = wrap_angle(cand["outward"] + math.pi)
+            bound[ci] = dict(back_pair=None, back_line=sline, dist=dist_line, single=lug,
+                             other_index=None)
+    # 盤を作る順：見えた回数の多い線の対から（最初の正面を保つ）
+    order = sorted(range(len(cands)),
+                   key=lambda ci: (-(cands[ci]["pair"][0].count + cands[ci]["pair"][1].count), ci))
+    used_lugs = set()
+    panels: List[Panel] = []
+    rects = []   # 重なり判定用（center, outward, width, depth）
+    for ci in order:
+        cand = cands[ci]
+        lug_ids = {id(cand["pair"][0]), id(cand["pair"][1])}
+        if lug_ids & used_lugs:
+            continue    # 別の盤の奥の対として使われた対は、別に盤にしない
+        line = cand["line"]
+        width = cand["spacing"] + 2.0 * p.lug_edge_inset_m
+        heights = [l.height_m for l in cand["pair"] if l.height_m is not None]
+        if ci in bound:
+            b = bound[ci]
+            used_lugs |= lug_ids
+            if b["back_pair"] is not None:
+                used_lugs |= {id(b["back_pair"][0]), id(b["back_pair"][1])}
+            depth = b["dist"] + 2.0 * p.lug_edge_inset_m
+            # 中心 = 2 つの正面の辺の中央
+            if b["back_pair"] is not None:
+                bmx, bmy = _pair_mid(b["back_pair"])
+                heights += [l.height_m for l in b["back_pair"] if l.height_m is not None]
+                nlugs = 4
+            else:
+                bmx, bmy = b["single"].x, b["single"].y
+                if b["single"].height_m is not None:
+                    heights.append(b["single"].height_m)
+                nlugs = 3
+            # 背面の辺は奥の線から奥の線の外向きに inset。中央は 2 つの辺の中央。
+            box_, boy_ = math.cos(b["back_line"].outward_rad), math.sin(b["back_line"].outward_rad)
+            back_front = (bmx + p.lug_edge_inset_m * box_, bmy + p.lug_edge_inset_m * boy_)
+            cx = (cand["front"][0] + back_front[0]) / 2.0
+            cy = (cand["front"][1] + back_front[1]) / 2.0
+            measured, n_lugs = True, nlugs
+            hh = _median(heights)
+            height = (hh - p.lug_ring_above_top_m) if hh is not None else TOP_HEIGHT_DEFAULT_M
+            panels.append(Panel("", cx, cy, cand["outward"], depth / 2.0, width,
+                                measured, n_lugs, height))
+            rects.append((cx, cy, cand["outward"], width, depth, len(panels) - 1))
+        else:
+            used_lugs |= lug_ids
+            depth = _depth_guess(grid, cand["front"][0], cand["front"][1], cand["outward"], p)
+            ox, oy = math.cos(cand["outward"]), math.sin(cand["outward"])
+            cx = cand["front"][0] - (depth / 2.0) * ox
+            cy = cand["front"][1] - (depth / 2.0) * oy
+            hh = _median(heights)
+            height = (hh - p.lug_ring_above_top_m) if hh is not None else TOP_HEIGHT_DEFAULT_M
+            panels.append(Panel("", cx, cy, cand["outward"], depth / 2.0, width,
+                                False, 2, height))
+            rects.append((cx, cy, cand["outward"], width, depth, len(panels) - 1))
+    # 奥の対と結べなかった奥の対は、手前の対の盤と重なるなら盤として出さない（§2.9）
+    keep = [True] * len(panels)
+    def _front_outside_occupied(rect) -> bool:
+        """盤の正面の辺の外（出た側すぐ）が塞がっているか。真の正面は外が空く。"""
+        cx, cy, oyaw, w, d, idx = rect
+        ox, oy = math.cos(oyaw), math.sin(oyaw)
+        px = cx + (d / 2.0 + 0.15) * ox
+        py = cy + (d / 2.0 + 0.15) * oy
+        return _cell_occupied(grid, px, py, p)
+    for i, rect_i in enumerate(rects):
+        for j, rect_j in enumerate(rects):
+            if i >= j or not keep[i] or not keep[j]:
+                continue
+            cx, cy, oyaw, w, d, idx = rect_i
+            ox2, oy2, oyaw2, w2, d2, jdx = rect_j
+            # 中心が奥行き方向に重なり、列に沿って重なるとき重なるとみなす
+            fx, fy = math.cos(oyaw), math.sin(oyaw)
+            rx, ry = -fy, fx
+            dxm, dym = ox2 - cx, oy2 - cy
+            along = abs(dxm * rx + dym * ry)
+            lon = abs(dxm * fx + dym * fy)
+            if along < (w + w2) / 2.0 and lon < (d + d2) / 2.0:
+                # 疑わしい方の正面の外が塞がっている（盤の内側を向いている）方を落とす。
+                # どちらも同じなら奥行きが測れていない方を落とす（両方同じなら j）。
+                if _front_outside_occupied(rect_i) and not _front_outside_occupied(rect_j):
+                    keep[idx] = False
+                elif _front_outside_occupied(rect_j) and not _front_outside_occupied(rect_i):
+                    keep[jdx] = False
+                elif not panels[idx].depth_measured and panels[jdx].depth_measured:
+                    keep[idx] = False
+                elif panels[idx].depth_measured and not panels[jdx].depth_measured:
+                    keep[jdx] = False
+                else:
+                    keep[jdx] = False
+    out: List[Panel] = []
+    # ID の引き継ぎ（§2.9。手前の対の中点が recheck_match_max_m 以内）
+    prev_fronts = []
+    for prev in prev_panels:
+        fx, fy = math.cos(prev.front_yaw), math.sin(prev.front_yaw)
+        prev_fronts.append((prev.panel_id, prev.x + prev.front_half_m * fx,
+                            prev.y + prev.front_half_m * fy))
+    for idx, pn in enumerate(panels):
+        if not keep[idx]:
+            continue
+        fx, fy = math.cos(pn.front_yaw), math.sin(pn.front_yaw)
+        front_cx, front_cy = pn.x + pn.front_half_m * fx, pn.y + pn.front_half_m * fy
+        pid = ""
+        best = None
+        for prev_id, px, py in prev_fronts:
+            dd = math.hypot(front_cx - px, front_cy - py)
+            if dd <= p.recheck_match_max_m and (best is None or dd < best):
+                best, pid = dd, prev_id
+        out.append(Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m, pn.front_length_m,
+                         pn.depth_measured, pn.lugs, pn.top_height_m) if pid else pn)
+    return out
 
 
 # ---------------------------------------------------------------------------

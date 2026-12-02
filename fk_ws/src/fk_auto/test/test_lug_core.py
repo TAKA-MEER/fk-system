@@ -1,0 +1,173 @@
+"""WP-AUTO-12 純関数（lug_to_map・merge_lugs・estimate_panels）の試験。"""
+import math
+
+from fk_auto import core
+from fk_auto.core import (Grid, LedgerLug, MapLug, Params, Panel, Pose, SsLug, estimate_panels,
+                          lug_to_map, merge_lugs)
+
+P = Params(lug_layout=True)
+
+
+# ---------------------------------------------------------------------------
+# 地図の道具（塞がった盤の矩形がある地図。res 0.1・原点 (-2,-2)・80x80）
+# ---------------------------------------------------------------------------
+
+def make_grid(occupied=(), unknown=False):
+    w = h = 80
+    res = 0.1
+    ox, oy = -2.0, -2.0
+    data = [-1 if unknown else 0] * (w * h)
+    for (x0, y0, x1, y1) in occupied:
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    data[row * w + col] = 100
+    return Grid(res, ox, oy, w, h, data)
+
+
+def lug(x, y, first=None, height=None):
+    return LedgerLug(x, y, height, 1.0, 1, first)
+
+
+# 盤: 中心 (1,0)・正面の向き π（-x 側）・幅 1.0・奥行き 1.0。
+# 手前の金具: x=0.6・y=±0.4。奥の金具: x=1.4・y=±0.4（線の距離 0.8）。
+PANEL_OCC = [(0.5, -0.55, 1.5, 0.55)]
+FRONT_LUGS = [lug(0.6, -0.4, Pose(0, 0, 0)), lug(0.6, 0.4, Pose(0, 0, 0))]
+BACK_LUGS = [lug(1.4, -0.4, Pose(3, 0, math.pi)), lug(1.4, 0.4, Pose(3, 0, math.pi))]
+
+
+def test_lug_to_map_rotates_and_measures_distance():
+    m = lug_to_map(SsLug(1.0, 0.5, 2.39, 0.9), Pose(10.0, 20.0, math.pi / 2))
+    # 機体基準 (1, 0.5) を 90 度回す: x' = -0.5, y' = 1.0
+    assert abs(m.x - 9.5) < 1e-9 and abs(m.y - 21.0) < 1e-9
+    assert abs(m.distance_m - math.hypot(1.0, 0.5)) < 1e-9
+    assert m.height_m == 2.39 and m.conf == 0.9
+
+
+def test_merge_lugs_weighted_average_by_distance():
+    # 近い見え方（1 m）と遠い見え方（5 m）を合わせる。期待値は重み 1/σ² の加重平均。
+    s1 = P.lug_sigma0_m + P.lug_sigma_k * 1.0 ** 2
+    s5 = P.lug_sigma0_m + P.lug_sigma_k * 5.0 ** 2
+    w1, w5 = 1.0 / s1 ** 2, 1.0 / s5 ** 2
+    expected = (w1 * 1.0 + w5 * 1.04) / (w1 + w5)
+    ledger = merge_lugs([], [MapLug(1.0, 0.0, distance_m=1.0)], P, first_pose=Pose(0, 0, 0))
+    ledger = merge_lugs(ledger, [MapLug(1.04, 0.0, distance_m=5.0)], P)
+    assert len(ledger) == 1
+    assert abs(ledger[0].x - expected) < 1e-9
+    assert ledger[0].count == 2
+    # 単純平均ではない
+    assert abs(ledger[0].x - 1.02) > 0.005
+
+
+def test_merge_lugs_same_lug_from_two_poses_is_one():
+    ledger = merge_lugs([], [MapLug(0.8, 0.4, distance_m=1.0)], P, first_pose=Pose(0, 0, 0))
+    ledger = merge_lugs(ledger, [MapLug(0.81, 0.39, distance_m=1.7)], P)
+    assert len(ledger) == 1
+    ledger = merge_lugs(ledger, [MapLug(0.8, -0.4, distance_m=1.0)], P)
+    assert len(ledger) == 2
+
+
+def test_estimate_single_panel_depth_measured():
+    panels = estimate_panels(FRONT_LUGS + BACK_LUGS, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(pn.x - 1.0) < 0.05 and abs(pn.y - 0.0) < 0.05
+    assert abs(pn.front_yaw - math.pi) < 1e-6 or abs(abs(pn.front_yaw) - math.pi) < 1e-6
+    assert abs(2 * pn.front_half_m - 1.0) < 0.05   # 線の距離 0.8 + 2 × inset 0.1
+
+
+def test_estimate_front_only_depth_unknown():
+    panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
+    assert not panels[0].depth_measured
+    assert panels[0].lugs == 2
+    assert abs(panels[0].front_length_m - 1.0) < 0.05   # 対の間隔 0.8 + 2 × 0.1
+
+
+def test_estimate_adjacent_panels_not_mixed_up():
+    # 隙間なく並ぶ同じ幅の盤 2 つ。金具の対の分け方で取り違えない。
+    lugs = []
+    for yc in (0.0, 1.0):
+        for dy in (-0.4, 0.4):
+            lugs.append(lug(0.8, yc + dy, Pose(0, yc, 0)))
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.55, 1.3, 1.55)]), [], P)
+    assert len(panels) == 2
+    centers = sorted(p.y for p in panels)
+    assert abs(centers[0] - 0.0) < 0.05 and abs(centers[1] - 1.0) < 0.05
+    for pn in panels:
+        assert abs(pn.front_length_m - 1.0) < 0.05
+
+
+def test_estimate_missing_lug_ambiguous_no_panel():
+    # 金具が 1 個欠けて左右どちらとも対になれる区間は盤を出さない。
+    lugs = [lug(0.8, -0.4, Pose(0, 0, 0)), lug(0.8, 0.4, Pose(0, 0, 0)),
+            lug(0.8, 1.2, Pose(0, 1.2, 0))]
+    panels = estimate_panels(lugs, make_grid([(0.7, -0.55, 1.3, 1.35)]), [], P)
+    assert panels == []
+
+
+def test_estimate_two_back_candidates_not_bound():
+    # 奥の対の候補が 2 つあれば結ばない。
+    lugs = list(FRONT_LUGS)
+    for x in (1.4, 1.55):   # 奥に 2 本の線（どちらも奥行きの範囲）
+        for dy in (-0.4, 0.4):
+            lugs.append(lug(x, dy, Pose(3, dy, math.pi)))
+    panels = estimate_panels(lugs, make_grid([(0.5, -0.55, 1.75, 0.55)]), [], P)
+    front = [p for p in panels if abs(abs(p.front_yaw) - math.pi) < 0.1]
+    assert len(front) == 1
+    assert not front[0].depth_measured
+    assert front[0].lugs == 2
+
+
+def test_estimate_l_shape_three_lugs_bound():
+    # 奥が 1 個だけ（L 字の 3 個）でも結ぶ。
+    lugs = list(FRONT_LUGS) + [lug(1.4, 0.4, Pose(3, 0.4, math.pi))]
+    panels = estimate_panels(lugs, make_grid([(0.5, -0.55, 1.55, 0.55)]), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 3
+    assert abs(2 * pn.front_half_m - (0.8 + 0.2)) < 0.05   # 線の距離 0.8 + 2 × 0.1
+
+
+def test_estimate_outward_faces_seen_side():
+    # 見た側が外向きになる（正面と背面を逆にしない）。
+    panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
+    assert len(panels) == 1
+    # 正面の向きは機体の側（-x）へ向く
+    assert math.cos(panels[0].front_yaw) < -0.9
+
+
+def test_estimate_non_panel_inside_free_discarded():
+    # 対の内側の地図が空きなら盤でない物として捨てる。
+    grid = make_grid([], unknown=False)   # 全部空き
+    panels = estimate_panels(FRONT_LUGS, grid, [], P)
+    assert panels == []
+
+
+def test_estimate_inside_unknown_not_discarded():
+    # 分からないマスなら捨てない（地図ができる前の盤を消さない）。
+    grid = make_grid([], unknown=True)
+    panels = estimate_panels(FRONT_LUGS, grid, [], P)
+    assert len(panels) == 1
+
+
+def test_estimate_id_carried_over():
+    prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 1.0)]
+    panels = estimate_panels(FRONT_LUGS + BACK_LUGS, make_grid(PANEL_OCC), prev, P)
+    assert len(panels) == 1
+    assert panels[0].panel_id == "P007"
+
+
+def test_estimate_height_from_lug_ring():
+    lugs = [lug(0.8, -0.4, Pose(0, 0, 0), height=2.39), lug(0.8, 0.4, Pose(0, 0, 0), height=2.39)]
+    panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
+    assert abs(panels[0].top_height_m - 2.35) < 1e-9
+
+
+def test_estimate_height_default_without_ring_height():
+    panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
+    assert panels[0].top_height_m == core.TOP_HEIGHT_DEFAULT_M
