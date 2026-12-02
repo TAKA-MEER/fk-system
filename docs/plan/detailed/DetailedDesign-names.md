@@ -165,6 +165,20 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `ss_pose_tol_m` | m | 0.02 | 暫定（ss の依頼の間に機体が動いていないとみなす差） |
 | `ss_pose_tol_rad` | rad | 0.02 | 暫定（同上） |
 | `row_yaw_tol_rad` | rad | 0.17 | 暫定（約 10°。同じ列とみなす正面の向きの差） |
+| `lug_layout` | — | `false` | 2026-12-02（[-auto.md](DetailedDesign-auto.md) §2.9。`true` で ss の金具から盤を推定する。ss が金具を返す版が入ったら既定を `true` にし、この設定ごと消す） |
+| `lug_conf_min` | — | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた） |
+| `lug_merge_m` | m | 0.08 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。別の場所から見た同じ金具の差は 5 cm 以内だった） |
+| `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
+| `lug_face_max_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。外向きを地図で確かめる距離） |
+| `lug_pair_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。1 面の金具の対の間隔の下限） |
+| `lug_pair_max_m` | m | 1.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。幅 1.5 m までの盤。ss の大きな盤と揃える） |
+| `lug_between_max_m` | m | 0.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。隣の盤の金具との隙間の上限） |
+| `lug_match_along_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具を同じ盤とみなす、列に沿った位置の差） |
+| `lug_match_width_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の対の間隔の差） |
+| `lug_edge_inset_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の座の中心から天面の縁まで） |
+| `lug_inside_check_m` | m | 0.2 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。盤でない物を除くとき、対の内側の地図を見る距離） |
+| `lug_ring_above_top_m` | m | 0.04 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。リングの中心の天面からの高さ） |
+| `panel_depth_min_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具の線の距離の下限） |
 | `row_gap_max_m` | m | 0.3 | 暫定（同じ列とみなす隣との隙間） |
 | `footprint_half_m` | m | 0.275 | 先方（th の機体の外形 0.55 m 角の半分。th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md) §3.5）。`stand_blocked` が立ち位置に置く機体の形（正方形）。2026-11-11 に足した |
 | `map_occupied_min` | — | 1 | 暫定（`/map` のマスの値がこれ以上なら塞がっているとみなす。slam_toolbox は 0・100・−1 しか出さないので、0 より大きければ塞がっている。−1（分からない）は塞がっていないとみなす（[-auto.md](DetailedDesign-auto.md) §3 `stand_blocked`）。2026-11-11 に足した） |
