@@ -231,6 +231,43 @@ def test_back_recheck_without_depth_is_top_not_found():
     assert w.runner.get_layout().panels[0].depth_measured is False
 
 
+def test_back_recheck_flip_inherits_id_not_top_not_found():
+    # WP-AUTO-26。背面側の RECHECK で ss が奥の線の金具を多く返す（見えた回数が
+    # 逆転する）場面。背面側が top_not_found にならず奥の点まで進み、配置図に
+    # 同じ盤が 2 面（中心が同じで向きが π 違う盤）出ない。
+    from dataclasses import replace
+    w = World([], params=LUG_PARAMS)
+    w.th.model.grid = make_grid()
+    base_front = scene_lug_responder(w.pose, PANEL, hide_back=True)
+
+    def responder(rec):
+        is_recheck = rec.azimuth_span_rad < 2 * math.pi - 1e-6
+        resp = base_front(rec)
+        # 背面側（盤の中心より奥）では奥の線の金具を 3 回分返す。手前の金具は
+        # SURVEY と正面側 RECHECK で各 1 回の計 2 回なので、奥の回数が逆転する。
+        if is_recheck and w.pose().x > 3.0 and resp.lugs:
+            resp = replace(resp, lugs=resp.lugs * 3)
+        return resp
+    w.ss.responder = responder
+    w.to_select()
+    w.start(["P001"])
+    w.until_phase("FINISH")
+    # 背面側は top_not_found にならず、測定機構なしの道で奥の点まで進む
+    assert w.results_side() == [
+        ("P001", "SKIPPED", "no_mechanism", "front"),
+        ("P001", "SKIPPED", "no_mechanism", "back"),
+    ]
+    layout = w.runner.get_layout()
+    # 同じ盤が 2 面無い。ID が引き継がれ、奥行きが測れている
+    assert len(layout.panels) == 1
+    pn = layout.panels[0]
+    assert pn.panel_id == "P001"
+    assert pn.depth_measured and pn.lugs == 4
+    assert abs(pn.x - 3.0) < 0.1 and abs(pn.y - 0.0) < 0.1
+    assert abs(pn.front_yaw - math.pi) < 0.1 or abs(abs(pn.front_yaw) - math.pi) < 0.1
+    assert abs(pn.depth_m - 2.0) < 0.1
+
+
 def test_map_generation_change_drops_ledger():
     # 地図の世代が変わったら前の世代の金具が配置図に残らない
     # （「もう一度探す」で地図の世代が変わった場面）
