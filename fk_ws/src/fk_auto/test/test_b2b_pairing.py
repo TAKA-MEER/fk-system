@@ -103,11 +103,8 @@ def test_ambiguous_end_panel_stays_unknown():
             + [lug(2.8, -0.91, 3)])
     grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
     panels = estimate_panels(lugs, grid, [], P)
-    # 端の盤（y=0.0）は出ないか、奥行きが分からない
-    for pn in panels:
-        if abs(pn.y - 0.0) < 0.1:
-            assert not pn.depth_measured, pn
-    assert all(abs(pn.y - 0.0) > 0.1 or not pn.depth_measured for pn in panels)
+    # 端の盤（y=0.0）は出さない（決まらない分け方を 1 つ選んで出すと取り違える）
+    assert all(abs(pn.y - 0.0) > 0.1 for pn in panels), panels
     # ほかの盤は出て奥行きが測れる
     measured = sorted(round(pn.y, 6) for pn in panels if pn.depth_measured)
     assert measured == [0.7, 1.4, 2.1, 2.8, 3.5]
