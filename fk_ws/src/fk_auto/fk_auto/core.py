@@ -987,6 +987,53 @@ def _b2b_context(lines, _cache):
     return cents, line_keys, order, ext_a
 
 
+def _pairs_mid_spacing(line, p, _cache, line_keys):
+    """線の対（_pairs_on_line）の（中点・間隔）一覧。WP-AUTO-30。
+
+    _cache があるときは線ごとに 1 回だけ数える（鍵は線の覚えの鍵）。
+    覚えの鍵は ("pairs", 線の鍵) で、_b2b_one の距離の覚え（線の鍵の組）と
+    混ざらない。p は 1 回の推定の中で変わらない前提で覚える。
+    """
+    key = None
+    if _cache is not None and line_keys is not None:
+        key = ("pairs", line_keys[id(line)])
+        if key in _cache:
+            return _cache[key]
+    out = [(_pair_mid(pair), _pair_spacing(pair)) for pair in _pairs_on_line(line, p)]
+    if key is not None:
+        _cache[key] = out
+    return out
+
+
+def _match_pair_count(line, other, p, _cache, line_keys):
+    """line の対と other の対のうち揃う組の数（WP-AUTO-30）。
+
+    列に沿った中心の差が lug_match_along_m 以内・間隔の差が
+    lug_match_width_m 以内の組の数。線ごとの対は _pairs_on_line でよい
+    （相手で絞る前のもの）。覚えは _cache に ("match", 線の鍵, 相手の鍵) で持つ。
+    """
+    key = None
+    if _cache is not None and line_keys is not None:
+        key = ("match", line_keys[id(line)], line_keys[id(other)])
+        if key in _cache:
+            return _cache[key]
+    d = line.dir_rad
+    ax, ay = math.cos(d), math.sin(d)
+    mine = _pairs_mid_spacing(line, p, _cache, line_keys)
+    theirs = _pairs_mid_spacing(other, p, _cache, line_keys)
+    count = 0
+    for (mx, my), spacing in mine:
+        for (omx, omy), ospacing in theirs:
+            if abs((omx - mx) * ax + (omy - my) * ay) > p.lug_match_along_m:
+                continue
+            if abs(ospacing - spacing) > p.lug_match_width_m:
+                continue
+            count += 1
+    if key is not None:
+        _cache[key] = count
+    return count
+
+
 def _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache):
     """1 本の線の背中合わせの入口（_back_to_back の 1 本分）。無ければ None。"""
     cents, line_keys, order, ext_a = ctx
@@ -1042,7 +1089,15 @@ def _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache):
         return None
     # 距離の順。同じ距離は元の線の順（窓の順で走査したので、順でそろえる）
     found.sort(key=lambda e: (e[0], e[1]))
-    _, _, nearest = found[0]
+    if len(found) >= 2:
+        # 候補が 2 本以上なら、対の揃う数が最も多い線を相手にする（WP-AUTO-30）。
+        # 揃う数が同じなら近い線（さらに同じなら元の線の順）。
+        scored = [(-_match_pair_count(line, other, p, _cache, line_keys), dist, oidx, other)
+                  for dist, oidx, other in found]
+        scored.sort(key=lambda e: (e[0], e[1], e[2]))
+        nearest = scored[0][3]
+    else:
+        _, _, nearest = found[0]
     ox, oy = cents[id(nearest)]
     sign = 1.0 if (cx - ox) * nx + (cy - oy) * ny >= 0.0 else -1.0
     outward = math.atan2(sign * ny, sign * nx)
@@ -1068,12 +1123,16 @@ def _line_outward(grid: Grid, line: _LugLine, p: Params) -> float:
     return normals[seen]
 
 
-def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset()) -> List[Tuple[LedgerLug, LedgerLug]]:
+def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset(),
+                   counterparts: Optional[Sequence[LedgerLug]] = None) -> List[Tuple[LedgerLug, LedgerLug]]:
     """線の上の金具を線に沿って並べ、隣り合う 2 個を 1 面の対にする（段 3）。
 
     対の間隔は lug_pair_min_m〜lug_pair_max_m、隣の対との隙間は lug_between_max_m 以下
     （隣の対が無ければ問わない）。対にできる数が最も多くなる分け方を選び、それが
     1 通りに決まらない区間の盤は出さない（全最適解に共通する対だけ出す）。
+    背中合わせの線の金具（counterparts）があるときは、最も多くなる分け方のうち
+    相手の線の金具と両端がそろう対が最も多い分け方を数え、それが 1 通りなら
+    その分け方の対をすべて出す（WP-AUTO-30）。2 通り以上なら今と同じ。
     """
     d = line.dir_rad
     ax, ay = math.cos(d), math.sin(d)
@@ -1135,6 +1194,15 @@ def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset()) -> List[Tup
     walk(0, -1, [], 0)
     if not optimal:
         return []
+    if counterparts:
+        # 相手の線の金具と両端がそろう対の数で分け方を絞る（WP-AUTO-30）。
+        ct = sorted(l.x * ax + l.y * ay for l in counterparts)
+        matched = [any(abs(tv - cv) <= p.lug_match_along_m for cv in ct) for tv in t]
+        scores = [sum(1 for (i, j) in sol if matched[i] and matched[j]) for sol in optimal]
+        best_score = max(scores)
+        winners = [sol for sol, sc in zip(optimal, scores) if sc == best_score]
+        if len(winners) == 1:
+            return [(ordered[i], ordered[j]) for (i, j) in sorted(winners[0])]
     common = set(optimal[0])
     for sol in optimal[1:]:
         common &= set(sol)
@@ -1160,7 +1228,7 @@ def _pairs_on_line_filtered(line: _LugLine, counterparts: Sequence[LedgerLug],
     ct = sorted(l.x * ax + l.y * ay for l in counterparts)
     forbidden = set()
     while True:
-        pairs = _pairs_on_line(line, p, frozenset(forbidden))
+        pairs = _pairs_on_line(line, p, frozenset(forbidden), counterparts)
         bad = []
         for pair in pairs:
             t0 = pair[0].x * ax + pair[0].y * ay
