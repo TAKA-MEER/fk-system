@@ -127,3 +127,44 @@ def test_result_for_a_different_visit_is_discarded():
     assert w.phase == "RECHECK"
     assert list(w.runner.get_layout().panels) == before
     assert w.results_side() == []
+
+
+def test_result_after_map_change_is_discarded():
+    # 待つ間に地図の ID が変わったら、遅れて返った結果を使わない（配置図は変わらず、盤前の作業へ進まない）
+    proxy = FakeEstimateProxy()
+    w = async_world(proxy)
+    before = to_recheck(w)
+    w.runner._layout_map_id = "map-changed"
+    proxy.complete()
+    w.tick(5)
+    assert w.phase == "RECHECK"
+    first = 1
+    assert w.runner._recheck_pending is None or w.runner._recheck_pending.handle != first
+    assert list(w.runner.get_layout().panels) == before
+    assert w.results_side() == []
+
+
+class RaisingEstimateProxy(FakeEstimateProxy):
+    """推定が例外を投げる口。poll は (True, 例外) を返す（実際のスレッドの口と同じ形）。"""
+
+    def poll(self, handle):
+        if handle in self._jobs:
+            try:
+                self._jobs[handle][0]()
+            except Exception as e:      # noqa: BLE001
+                return (True, e)
+        return (True, None)
+
+
+def test_estimate_exception_skips_visit_as_top_not_found():
+    def boom():
+        raise RuntimeError("estimate failed")
+
+    proxy = RaisingEstimateProxy()
+    w = async_world(proxy)
+    before = to_recheck(w)
+    # 頼まれた仕事を例外を投げるものに差し替える
+    for h in list(proxy._jobs):
+        proxy._jobs[h][0] = boom
+    w.until(lambda: w.results_side()[:1] == [("P001", "SKIPPED", "top_not_found", "front")])
+    assert list(w.runner.get_layout().panels) == before
