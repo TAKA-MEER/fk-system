@@ -260,6 +260,37 @@ def test_estimate_flip_without_prev_uses_majority_line():
     assert abs(back[0].x - 1.0) < 0.01 and abs(back[0].y - 0.0) < 0.01
 
 
+def test_estimate_one_prev_id_only_to_nearest_panel():
+    # 差し戻し（WP-AUTO-26）（架空の値。期待値は場面の値から手で書く）
+    # 前の盤の正面の辺の中点 (0.5, 0) に対して、正面の辺で合う盤と背面の辺で
+    # 合う盤の 2 面が出る。2 面とも重なりで落ちない（列に沿った中心の差 0.28 m
+    # は幅 0.5 m の半分 0.25 m を超える）。前の盤の ID は距離が最も近い 1 面
+    # （背面の辺で一致する盤。距離 0）にだけ付き、ほかの盤は空になる。
+    # 盤 A: 西の線だけ（金具 x=0.6・y=0.28±0.15）。正面の辺の中点 (0.5, 0.28)。
+    # 盤 B: 東の線だけ（金具 x=1.4・y=0±0.15）。背面の辺の中点 (0.5, 0)。
+    # いずれも奥行きは地図の見当（1.0 m ほど。front_half_m は 0.475〜0.5 になる）。
+    lugs = [LedgerLug(0.6, 0.13, None, 1.0, 5, Pose(-3, 0.28, 0)),
+            LedgerLug(0.6, 0.43, None, 1.0, 5, Pose(-3, 0.28, 0)),
+            LedgerLug(1.4, -0.15, None, 1.0, 5, Pose(3, 0, math.pi)),
+            LedgerLug(1.4, 0.15, None, 1.0, 5, Pose(3, 0, math.pi))]
+    grid = make_grid([(0.5, -0.25, 1.5, 0.55)])
+    without_prev = estimate_panels(lugs, grid, [], P)
+    assert len(without_prev) == 2
+    # 前の盤: 中心 (1,0)・正面の向き π・front_half_m 0.5 なので正面の辺の中点は (0.5, 0)
+    prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 0.5, True, 2, 2.35)]
+    panels = estimate_panels(lugs, grid, prev, P)
+    assert len(panels) == 2
+    assert sum(1 for pn in panels if pn.panel_id == "P007") == 1
+    nearest = [pn for pn in panels if pn.panel_id == "P007"][0]
+    assert abs(nearest.x - 1.0) < 0.05 and abs(nearest.y - 0.0) < 0.01
+    # 背面の辺で合ったので前の盤の正面の向き（π）で出す
+    assert abs(nearest.front_yaw - math.pi) < 1e-6
+    other = [pn for pn in panels if pn.panel_id != "P007"][0]
+    assert other.panel_id == ""
+    assert abs(other.y - 0.28) < 0.01
+    assert abs(other.front_yaw - math.pi) < 1e-6
+
+
 def test_estimate_front_match_does_not_rotate():
     # 正面の辺の中点で合う場合は今までどおり（向きを回さない）。
     prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 1.0, True, 4, 2.35)]
