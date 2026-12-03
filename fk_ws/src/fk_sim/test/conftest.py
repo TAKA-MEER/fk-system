@@ -102,7 +102,7 @@ class Harness:
     """
 
     def __init__(self, fake_version='1', ports=False, panels=((3.0, 0.0), (3.0, 4.0)),
-                 fake_params=None, runner_params=None):
+                 fake_params=None, runner_params=None, estimate_proxy=None):
         self.panels = list(panels)
         self.errors = []
         self.break_step = False        # pre_step の段階で例外を出す
@@ -117,6 +117,7 @@ class Harness:
         else:
             pre = [self._maybe_break]
         self.runner = AutoRunner(lift=self.lift, ss=self.ss, pre_step=pre,
+                                 estimate_proxy=estimate_proxy,
                                  parameter_overrides=_overrides(dict(RUNNER_PARAMS,
                                                                      **(runner_params or {}))))
         fp = dict(FAKE_PARAMS, interface_version=fake_version, **(fake_params or {}))
@@ -173,6 +174,7 @@ class Harness:
         pre = [self.lift.advance, self.ss.advance, self._maybe_break]
         self.runner = AutoRunner(lift=self.lift, ss=self.ss, pre_step=pre,
                                  parameter_overrides=_overrides(RUNNER_PARAMS))
+        # estimate_proxy は渡されなかったときのスレッドの口は呼び出し側で片付ける（既定の口）
         self._runner_dead = False
         ex = SingleThreadedExecutor()
         ex.add_node(self.runner)
@@ -235,6 +237,11 @@ class Harness:
             ex.shutdown()
         for n in (self.runner, self.fake, self.probe):
             n.destroy_node()
+        if getattr(self.runner, '_estimate_proxy', None) is not None:
+            try:
+                self.runner._estimate_proxy.shutdown()
+            except Exception:
+                pass
 
 
 @pytest.fixture(scope='session', autouse=True)

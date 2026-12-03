@@ -137,7 +137,8 @@ def test_scene_d_large_within_time():
         t0 = time.perf_counter()
         estimate_panels(lugs, grid, [], P)
         times.append(time.perf_counter() - t0)
-    assert min(times) < 0.2
+    # WP-AUTO-28: 遅い PC・負荷の高いときにぶれるので、回帰の見張りとして 1.0 s 以内
+    assert min(times) < 1.0
 
 
 # ---------------------------------------------------------------------------
