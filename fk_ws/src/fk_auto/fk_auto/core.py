@@ -938,6 +938,26 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params,
         if best is None:
             break
         _, members, d = best
+        # WP-AUTO-31: 選んだ線の金具を 1 個を除いてすべて含み、金具がより多い別の
+        # 使える候補の線があれば、そちらを取る（複数あれば金具の最も多いもの、
+        # 同じなら今の点の順＝scored の順）。含む関係は金具の id の集合で見る。
+        best_ids = {id(l) for l in members}
+        replacement = None
+        for score, line in scored:
+            if len(line.members) <= len(members):
+                continue
+            # ほぼ平行な線だけを比べる（直行する線への取り替えは、列の線を壊す）。
+            _ad = abs(angle_diff(line.dir_rad, d))
+            if _ad > p.row_yaw_tol_rad and abs(math.pi - _ad) > p.row_yaw_tol_rad:
+                continue
+            if len(best_ids - {id(l) for l in line.members}) > 1:
+                continue
+            if not _eligible(line):
+                continue
+            if replacement is None or len(line.members) > len(replacement.members):
+                replacement = line
+        if replacement is not None:
+            members, d = replacement.members, replacement.dir_rad
         lines.append(_LugLine(members, d))
         remaining = [l for l in remaining if l not in members]
     for l in remaining:
