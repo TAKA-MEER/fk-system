@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from fk_auto import core
+from fk_auto import diag as _diagmod
 from fk_auto.core import HaltEvent, Pose, SkipEvent
 from fk_auto.ports import ArmPort, LiftPort, SsCleanup, SsPort, SsResult, ThPort, ThReply, ThResult
 
@@ -200,6 +201,7 @@ class _RecheckPending:
     epoch: int
     submitted_ms: float
     prev: List[core.Panel] = field(default_factory=list)
+    ledger: List[core.LedgerLug] = field(default_factory=list)   # 頼んだときの台帳（記録用）
 
 
 @dataclass
@@ -216,7 +218,7 @@ class _Abort:
 class Runner:
     def __init__(self, th: Optional[ThPort], lift: Optional[LiftPort], ss: Optional[SsPort],
                  arm: Optional[ArmPort], params: Optional[core.Params] = None,
-                 command_id_prefix: Optional[str] = None, estimate_proxy=None):
+                 command_id_prefix: Optional[str] = None, estimate_proxy=None, diag=None):
         self.p = params or core.Params()
         # th は終わった command_id も覚えていて重複を bad_argument で拒否するので、
         # 起動ごとに変わる接頭辞を付ける（既定は起動時刻。試験では固定できる）。
@@ -224,6 +226,8 @@ class Runner:
         self._th, self._lift, self._ss, self._arm = th, lift, ss, arm
         # WP-AUTO-28: 盤前の推定を頼む口。None のときは今までどおりその場で呼ぶ。
         self._estimate_proxy = estimate_proxy
+        # WP-AUTO-29: 調べ物の記録の口 diag(kind, dict)。None なら何も書かない
+        self._diag_fn = diag
         self._recheck_pending: Optional[_RecheckPending] = None
         self._recheck_epoch = 0
         self._now = 0.0
@@ -712,7 +716,48 @@ class Runner:
                 return
         self._results.append(rec)
 
-    def _skip(self, event: SkipEvent) -> None:
+    # --- 調べ物の記録（WP-AUTO-29） ---
+
+    def _diag(self, kind: str, **data) -> None:
+        if self._diag_fn is None:
+            return
+        try:
+            data["now_ms"] = self._now
+            self._diag_fn(kind, data)
+        except Exception:      # noqa: BLE001 記録の失敗で状態機械を止めない
+            pass
+
+    def _diag_ss_result(self, job_kind: str, req: Pose, res: SsResult) -> None:
+        if self._diag_fn is None:
+            return
+        self._diag("ss_result", job=job_kind, panel_id=self._cur, side=self._cur_side,
+                   reason=res.reason,
+                   req_pose={"x": req.x, "y": req.y, "yaw": req.yaw},
+                   lugs=[{"x_m": l.x_m, "y_m": l.y_m, "height_m": l.height_m, "conf": l.conf}
+                         for l in res.lugs])
+
+    def _diag_estimate(self, phase: str, ledger, prev, panels, grid, error: str = "") -> None:
+        if self._diag_fn is None:
+            return
+        if self.p.diag_map:
+            self._diag("map", map_id=self._layout_map_id, **_diagmod.grid_to_record(grid))
+        self._diag("estimate", phase=phase, panel_id=self._cur, side=self._cur_side,
+                   map_id=self._layout_map_id, error=error,
+                   ledger=_diagmod.ledger_to_record(ledger),
+                   prev=[_diagmod.panel_to_record(p) for p in prev],
+                   panels=[_diagmod.panel_to_record(p) for p in (panels or [])])
+
+    def _skip(self, event: SkipEvent, detail: str = "", error: str = "", fresh=()) -> None:
+        if self._diag_fn is not None:
+            near = []
+            before = self._core_panels.get(self._cur)
+            if before is not None:
+                lim = 2.0 * self.p.recheck_match_max_m
+                near = [_diagmod.panel_to_record(pn) for pn in fresh
+                        if math.hypot(pn.x - before.x, pn.y - before.y) <= lim]
+            self._diag("skip", panel_id=self._cur, side=self._cur_side or "front",
+                       event=event.name, reason=core.classify_skip(event), detail=detail,
+                       error=error, near_panels=near)
         self._record(self._cur, "SKIPPED", core.classify_skip(event), self._cur_side or "front")
         self._next_panel()
 
@@ -903,6 +948,8 @@ class Runner:
             self._set_layout(snap, None, None)
         else:
             rs = done.result.reason
+            self._diag_ss_result("survey", Pose(done.th_req.x, done.th_req.y, done.th_req.yaw),
+                                 done.result)
             self._survey_reason = "" if rs == "completed" else rs
             self._set_layout(snap, done.result, done.th_req)
         self._enter("SELECT")
@@ -944,7 +991,9 @@ class Runner:
         new_lugs = [core.lug_to_map(l, req) for l in result.lugs
                     if l.conf >= self.p.lug_conf_min]
         self._lug_ledger = core.merge_lugs(self._lug_ledger, new_lugs, self.p, first_pose=req)
-        panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev_panels, self.p)
+        grid = self._lug_grid()
+        panels = core.estimate_panels(self._lug_ledger, grid, prev_panels, self.p)
+        self._diag_estimate("SURVEY", self._lug_ledger, prev_panels, panels, grid)
         cps = []
         for pn in panels:
             if pn.panel_id:
@@ -1133,16 +1182,21 @@ class Runner:
             else:
                 if snap.now_ms - pend.submitted_ms > self.p.estimate_timeout_s * 1000.0:
                     self._recheck_pending = None   # 遅れて返った結果は捨てる
-                    self._skip(SkipEvent.TOP_NOT_FOUND)
+                    self._diag_estimate("RECHECK", pend.ledger, pend.prev, None,
+                                        self._lug_grid(), error="timeout")
+                    self._skip(SkipEvent.TOP_NOT_FOUND, detail="estimate_timeout")
                     return
                 done, result = self._estimate_proxy.poll(pend.handle)
                 if not done:
                     return                       # RECHECK のまま待つ（関門の見張りは step の先で続く）
                 self._recheck_pending = None
                 if isinstance(result, Exception):
-                    self._skip(SkipEvent.TOP_NOT_FOUND)
+                    err = f"{type(result).__name__}: {result}"
+                    self._diag_estimate("RECHECK", pend.ledger, pend.prev, None,
+                                        self._lug_grid(), error=err)
+                    self._skip(SkipEvent.TOP_NOT_FOUND, detail="estimate_exception", error=err)
                     return
-                self._apply_recheck_panels(result, pend.prev)
+                self._apply_recheck_panels(result, pend.prev, pend.ledger)
                 return
         if self._job is None:
             self._job = _SsJob("recheck")
@@ -1167,6 +1221,7 @@ class Runner:
             self._gate_reason = "camera_pose_unknown"
             return
         req = Pose(done.th_req.x, done.th_req.y, done.th_req.yaw)
+        self._diag_ss_result("recheck", req, res)
         # §2.9。台帳に足して作り直す（正面側・背面側とも同じ）。ss の矩形は使わない。
         self._recheck_lug(req, res)
 
@@ -1194,13 +1249,14 @@ class Runner:
             self._recheck_pending = _RecheckPending(
                 handle=handle, panel_id=self._cur, side=self._cur_side or "front",
                 map_id=self._layout_map_id, epoch=self._recheck_epoch,
-                submitted_ms=self._now, prev=prev)
+                submitted_ms=self._now, prev=prev, ledger=ledger_copy)
             return
         panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev, self.p)
-        self._apply_recheck_panels(panels, prev)
+        self._apply_recheck_panels(panels, prev, self._lug_ledger)
 
-    def _apply_recheck_panels(self, panels, prev) -> None:
+    def _apply_recheck_panels(self, panels, prev, ledger=()) -> None:
         """推定の結果を受けて配置図を作り直す（今まで _recheck_lug の後半）。"""
+        self._diag_estimate("RECHECK", ledger, prev, panels, self._lug_grid())
         prev_by_id = {pn.panel_id: pn for pn in prev}
         # 作り直した盤のうち、ID を引き継いだ盤は新しい値で置き換え、新しく出た盤は
         # 新しい ID を付けて足す（SURVEY と同じ）。作り直しで出なくなった盤は、
@@ -1222,10 +1278,10 @@ class Runner:
         # 今の盤の判定は残した前の値で見る（WP-AUTO-27）
         cur = next((pn for pn in fresh if pn.panel_id == self._cur), None)
         if cur is None:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
+            self._skip(SkipEvent.TOP_NOT_FOUND, detail="no_inherited_id", fresh=fresh)
             return
         if self._cur_side == "back" and not cur.depth_measured:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
+            self._skip(SkipEvent.TOP_NOT_FOUND, detail="back_depth_not_measured", fresh=fresh)
             return
         fresh_ids = {pn.panel_id for pn in fresh}
         for pn in fresh:
