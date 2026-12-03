@@ -740,6 +740,56 @@ class FakeSs(SsPort):
 
 
 # ---------------------------------------------------------------------------
+# 推定を頼む口の偽物（WP-AUTO-28）
+# ---------------------------------------------------------------------------
+
+class FakeEstimateProxy:
+    """盤前の推定の偽物。submit(fn) -> handle・poll(handle) -> (done, result)。
+
+    delay_polls: poll をその回数呼ぶまで (False, None) を返し、その次から fn を呼んで
+    (True, 結果) を返す。None なら手動で complete() を呼ぶまで返らない（時刻は読まない）。"""
+
+    def __init__(self, delay_polls=None):
+        self.delay_polls = delay_polls
+        self.submitted = []          # 頼まれた仕事(fn)すべて
+        self._jobs = {}              # handle -> [fn, polls, result, done]
+        self._seq = 0
+
+    def submit(self, fn):
+        self._seq += 1
+        handle = self._seq
+        self.submitted.append(fn)
+        self._jobs[handle] = [fn, 0, None, False]
+        return handle
+
+    def complete(self, handle=None):
+        """頼まれた仕事を今呼ぶ（手動の偽物用）。"""
+        for h, job in list(self._jobs.items()):
+            if handle is None or h == handle:
+                if not job[3]:
+                    job[2], job[3] = job[0](), True
+
+    def poll(self, handle):
+        job = self._jobs.get(handle)
+        if job is None:
+            return (True, None)
+        if job[3]:
+            return (True, job[2])
+        job[1] += 1
+        if self.delay_polls is not None and job[1] > self.delay_polls:
+            job[2], job[3] = job[0](), True
+            return (True, job[2])
+        return (False, None)
+
+
+class NeverEstimateProxy(FakeEstimateProxy):
+    """いつまでも返らない推定（estimate_timeout_s の試験用）。"""
+
+    def __init__(self):
+        super().__init__(delay_polls=None)
+
+
+# ---------------------------------------------------------------------------
 # ss の偽物の盤の置き方（WP-AUTO-10）
 # ---------------------------------------------------------------------------
 

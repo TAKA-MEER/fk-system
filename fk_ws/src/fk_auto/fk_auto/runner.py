@@ -190,6 +190,19 @@ class _Goal:
 
 
 @dataclass
+class _RecheckPending:
+    """盤前の作り直しの推定を頼んだときの記録（WP-AUTO-28）。
+    返ったときに訪問・地図・世代が頼んだときと違えば結果を捨てる。"""
+    handle: object
+    panel_id: str
+    side: str
+    map_id: str
+    epoch: int
+    submitted_ms: float
+    prev: List[core.Panel] = field(default_factory=list)
+
+
+@dataclass
 class _Abort:
     kind: str                           # "human" | "no_path" | "explore_next"
     stage: str = "th"                   # th / ss / arm
@@ -203,12 +216,16 @@ class _Abort:
 class Runner:
     def __init__(self, th: Optional[ThPort], lift: Optional[LiftPort], ss: Optional[SsPort],
                  arm: Optional[ArmPort], params: Optional[core.Params] = None,
-                 command_id_prefix: Optional[str] = None):
+                 command_id_prefix: Optional[str] = None, estimate_proxy=None):
         self.p = params or core.Params()
         # th は終わった command_id も覚えていて重複を bad_argument で拒否するので、
         # 起動ごとに変わる接頭辞を付ける（既定は起動時刻。試験では固定できる）。
         self._cmd_prefix = command_id_prefix if command_id_prefix is not None else _default_prefix()
         self._th, self._lift, self._ss, self._arm = th, lift, ss, arm
+        # WP-AUTO-28: 盤前の推定を頼む口。None のときは今までどおりその場で呼ぶ。
+        self._estimate_proxy = estimate_proxy
+        self._recheck_pending: Optional[_RecheckPending] = None
+        self._recheck_epoch = 0
         self._now = 0.0
         self._snap = core.Snapshot(now_ms=0.0)
         self._cmd_seq = 0
@@ -378,6 +395,7 @@ class Runner:
             return self._no("phase_not_accepting")
         if self._abort is None:
             self._abort = _Abort("human")
+            self._invalidate_recheck()
         self._run_req = False
         return CommandReply(True)
 
@@ -608,9 +626,15 @@ class Runner:
         self._run_req = False
         self._goal = _Goal()
 
+    def _invalidate_recheck(self) -> None:
+        """頼んだ推定の結果が使えなくなる（WP-AUTO-28）。世代を上げるだけ。
+        返ってきた結果は _do_recheck で捨てる（スレッドの仕事は止めない）。"""
+        self._recheck_epoch += 1
+
     def _pause(self, cause: str) -> None:
         if self._phase == "PAUSED":
             return
+        self._invalidate_recheck()
         self._paused_from, self._paused_cause = self._phase, cause
         job = self._job
         if job is not None and job.request_id and job.cleanup is None:
@@ -637,12 +661,14 @@ class Runner:
             self._enter(frm)                  # 段の頭からやり直す（RECHECK は機体が動いたかもしれない）
 
     def _halt(self, reason: str) -> None:
+        self._invalidate_recheck()
         self._phase = "HALTED"
         self._halt_reason = reason
         self._abort = None
         self._job = None
 
     def _to_reentry(self) -> None:
+        self._invalidate_recheck()
         job = self._job
         if job is not None and job.request_id and job.cleanup is None:
             self._emit("ss.cancel", request_id=job.request_id)
@@ -653,6 +679,7 @@ class Runner:
         self._phase = "REENTRY"
 
     def _to_idle(self) -> None:
+        self._invalidate_recheck()
         job = self._job
         if job is not None and job.request_id and job.cleanup is None:
             self._emit("ss.cancel", request_id=job.request_id)
@@ -672,6 +699,7 @@ class Runner:
         self._stop_id = None
 
     def _back_to_select(self) -> None:
+        self._invalidate_recheck()
         self._cur, self._queue, self._queue_side, self._cur_side, self._back_wait = "", [], [], "", []
         self._abort = None
         self._enter("SELECT")
@@ -1096,6 +1124,26 @@ class Runner:
     # --- RECHECK ---
 
     def _do_recheck(self, snap):
+        pend = self._recheck_pending
+        if pend is not None:
+            # WP-AUTO-28: 推定を頼んだあとの待ち。状態機械は回り続ける（RECHECK のまま）。
+            if pend.epoch != self._recheck_epoch or pend.panel_id != self._cur \
+                    or pend.side != (self._cur_side or "front") or pend.map_id != self._layout_map_id:
+                self._recheck_pending = None   # 頼んだときと違う: 結果を捨てる
+            else:
+                if snap.now_ms - pend.submitted_ms > self.p.estimate_timeout_s * 1000.0:
+                    self._recheck_pending = None   # 遅れて返った結果は捨てる
+                    self._skip(SkipEvent.TOP_NOT_FOUND)
+                    return
+                done, result = self._estimate_proxy.poll(pend.handle)
+                if not done:
+                    return                       # RECHECK のまま待つ（関門の見張りは step の先で続く）
+                self._recheck_pending = None
+                if isinstance(result, Exception):
+                    self._skip(SkipEvent.TOP_NOT_FOUND)
+                    return
+                self._apply_recheck_panels(result, pend.prev)
+                return
         if self._job is None:
             self._job = _SsJob("recheck")
         done = self._ss_step(snap, self._job)
@@ -1136,8 +1184,24 @@ class Runner:
                     if l.conf >= self.p.lug_conf_min]
         self._lug_ledger = core.merge_lugs(self._lug_ledger, new_lugs, self.p, first_pose=req)
         prev = list(self._core_panels.values())
-        prev_by_id = {pn.panel_id: pn for pn in prev}
+        if self._estimate_proxy is not None:
+            # WP-AUTO-28: 推定を頼むだけ。RECHECK のまま待つ（結果は _apply_recheck_panels）。
+            ledger_copy = list(self._lug_ledger)
+            grid = self._lug_grid()
+            params = self.p
+            handle = self._estimate_proxy.submit(
+                lambda: core.estimate_panels(ledger_copy, grid, prev, params))
+            self._recheck_pending = _RecheckPending(
+                handle=handle, panel_id=self._cur, side=self._cur_side or "front",
+                map_id=self._layout_map_id, epoch=self._recheck_epoch,
+                submitted_ms=self._now, prev=prev)
+            return
         panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev, self.p)
+        self._apply_recheck_panels(panels, prev)
+
+    def _apply_recheck_panels(self, panels, prev) -> None:
+        """推定の結果を受けて配置図を作り直す（今まで _recheck_lug の後半）。"""
+        prev_by_id = {pn.panel_id: pn for pn in prev}
         # 作り直した盤のうち、ID を引き継いだ盤は新しい値で置き換え、新しく出た盤は
         # 新しい ID を付けて足す（SURVEY と同じ）。作り直しで出なくなった盤は、
         # 選択と回る順・結果がその ID を持っているので前の値のまま残す。
