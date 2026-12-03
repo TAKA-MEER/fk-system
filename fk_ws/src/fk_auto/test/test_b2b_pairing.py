@@ -1,0 +1,130 @@
+"""WP-AUTO-30 の試験。偽の金具に強い背中合わせの相手選びと、対の分け方。
+
+場面はすべて試験の中で合成した架空の値。期待値は場面の値から手で書く。
+列は y 方向。盤は幅 0.7 m（金具の間隔 0.5 m）が 6 面・隙間なく並ぶ。
+手前の線 x=0.8・奥の線 x=2.8（線の距離 2.0 m）。機体は x=0 側。
+"""
+import math
+
+from fk_auto.core import Grid, LedgerLug, Params, Pose, estimate_panels
+
+P = Params()
+
+
+def make_grid(occupied=()):
+    w = h = 80
+    res = 0.1
+    ox, oy = -2.0, -2.0
+    data = [0] * (w * h)
+    for (x0, y0, x1, y1) in occupied:
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    data[row * w + col] = 100
+    return Grid(res, ox, oy, w, h, data)
+
+
+def lug(x, y, pose_x):
+    return LedgerLug(x, y, None, 1.0, 1, Pose(pose_x, y, 0))
+
+
+def _row_lugs(xs, ys, pose_x):
+    return [lug(x, y, pose_x) for x in xs for y in ys]
+
+
+def _row_y():
+    ys = []
+    for k in range(6):
+        ys += [k * 0.7 - 0.25, k * 0.7 + 0.25]
+    return ys
+
+
+ROW_Y = _row_y()
+ROW_CENTERS = [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+
+
+def _row_panels_by_y(panels):
+    # 手前の線（x=0.8）の盤だけを列に沿った中心で返す
+    front = [pn for pn in panels if math.cos(pn.front_yaw) < -0.9 and pn.x < 2.5]
+    return {round(pn.y, 6): pn for pn in front}
+
+
+def test_false_row_of_close_lugs_does_not_steal_back_line():
+    # (a) 偽の並び: 奥の線の外側 0.6 m（x=3.4）に 0.15 m おきの偽の金具 10 個。
+    # 0.15 m おきでは対にならない（間隔 0.15 m < lug_pair_min_m）ので、対が
+    # できる所（0.30 m の隙間 1 つ）だけが線の対になる。偽の並びの対は
+    # 手前の対と揃わない（中心の差・間隔の差が範囲外）。
+    # 直す前は偽の並びが距離 0.6 m で最も近い相手になり、奥の線の外向きが
+    # 逆になって列の盤がすべて depth_measured=False になった。
+    false_y = [3.45, 3.75, 3.90, 4.05, 4.20, 4.35, 4.50, 4.65, 4.80, 4.95]
+    lugs = (_row_lugs([0.8], ROW_Y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + _row_lugs([3.4], false_y, 3))
+    grid = make_grid(occupied=[(0.7, -0.4, 3.8, 5.4)])
+    panels = estimate_panels(lugs, grid, [], P)
+    by_y = _row_panels_by_y(panels)
+    assert sorted(by_y) == ROW_CENTERS
+    for y in ROW_CENTERS:
+        pn = by_y[y]
+        assert pn.depth_measured, pn
+        assert pn.lugs == 4
+        assert abs(pn.x - 1.8) < 0.05           # 0.8 + inset 0.1 + (2.0 + 2*0.1) / 2
+        assert abs(2 * pn.front_half_m - 2.2) < 0.05   # 線の距離 2.0 + 2 × inset 0.1
+        assert abs(pn.front_length_m - 0.7) < 0.05
+
+
+def test_extra_lug_beyond_row_end_resolves_end_panel():
+    # (b) 端の外の 1 個: 奥の線の端の外に、端の金具から盤の幅ほど
+    # （0.66 m。lug_pair_min_m〜lug_pair_max_m の範囲）離れた一直線の金具を 1 個足す。
+    # 直す前は端の 3 個（-0.91, -0.25, 0.25）が (0,0.66) とも (0.66,1.32) とも
+    # 対になれて決まらず、端の盤の depth_measured が偽になった。
+    lugs = (_row_lugs([0.8], ROW_Y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + [lug(2.8, -0.25 - 0.66, 3)])
+    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    by_y = _row_panels_by_y(panels)
+    # 正面（見えた回数の多い線）は奥の線になるので、向きは +x 側の盤も含めて見る
+    all_by_y = {round(pn.y, 6): pn for pn in panels if pn.depth_measured}
+    assert sorted(all_by_y) == ROW_CENTERS
+    end = all_by_y[0.0]
+    assert end.depth_measured
+    assert end.lugs == 4
+    assert abs(2 * end.front_half_m - 2.2) < 0.05
+    assert abs(end.front_length_m - 0.7) < 0.05
+
+
+def test_ambiguous_end_panel_stays_unknown():
+    # (c) 決まらないままにする場面: 背中合わせの線があっても、そろう対の数が
+    # 同じ分け方が 2 通り残る。奥の線に端の外の 1 個（-0.91）を足し、手前の線の
+    # 端の金具（-0.25）を欠ける。奥の線の端はどちらの分け方でも両端がそろわず、
+    # 手前の線にも端の対が無い。取り違えより分からないを選ぶ。
+    front_y = [y for y in ROW_Y if y != -0.25]
+    lugs = (_row_lugs([0.8], front_y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + [lug(2.8, -0.91, 3)])
+    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    # 端の盤（y=0.0）は出ないか、奥行きが分からない
+    for pn in panels:
+        if abs(pn.y - 0.0) < 0.1:
+            assert not pn.depth_measured, pn
+    assert all(abs(pn.y - 0.0) > 0.1 or not pn.depth_measured for pn in panels)
+    # ほかの盤は出て奥行きが測れる
+    measured = sorted(round(pn.y, 6) for pn in panels if pn.depth_measured)
+    assert measured == [0.7, 1.4, 2.1, 2.8, 3.5]
+
+
+def test_tie_in_match_count_picks_nearest_line():
+    # (d) 段 2 の同点: 対の揃う数が同じ候補が 2 本なら近い方を相手にする。
+    # 奥の線の外側 0.6 m に、手前の対とそろう対を持つ線（同じ y の金具）を置く。
+    # 揃う数が本当の相手（6 組）と偽の線（6 組）で同じなので、近い偽の線が
+    # 相手になり、奥の線の外向きは逆のまま（今の振る舞い）。
+    lugs = (_row_lugs([0.8], ROW_Y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + _row_lugs([3.4], ROW_Y, 3))
+    grid = make_grid(occupied=[(0.7, -0.4, 3.8, 4.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    front = [pn for pn in panels if math.cos(pn.front_yaw) < -0.9 and pn.x < 2.5]
+    assert len(front) == 6
+    assert sorted(round(pn.y, 6) for pn in front) == ROW_CENTERS
+    for pn in front:
+        assert not pn.depth_measured, pn
+        assert pn.lugs == 2
