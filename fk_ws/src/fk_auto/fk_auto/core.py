@@ -1227,7 +1227,10 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
                 else:
                     keep[jdx] = False
     out: List[Panel] = []
-    # ID の引き継ぎ（§2.9。手前の対の中点が recheck_match_max_m 以内）
+    # ID の引き継ぎ（§2.9。新しい盤の正面の辺の中点か背面の辺の中点が、
+    # 前の盤の正面の辺の中点から recheck_match_max_m 以内。背面の辺で合ったときは
+    # 前の盤の正面の向きで出すため front_yaw を π 回す。中心・front_half・
+    # front_length・depth_measured・lugs・高さは変えない）
     prev_fronts = []
     for prev in prev_panels:
         fx, fy = math.cos(prev.front_yaw), math.sin(prev.front_yaw)
@@ -1238,14 +1241,26 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             continue
         fx, fy = math.cos(pn.front_yaw), math.sin(pn.front_yaw)
         front_cx, front_cy = pn.x + pn.front_half_m * fx, pn.y + pn.front_half_m * fy
+        back_cx, back_cy = pn.x - pn.front_half_m * fx, pn.y - pn.front_half_m * fy
         pid = ""
         best = None
+        best_back = False
         for prev_id, px, py in prev_fronts:
-            dd = math.hypot(front_cx - px, front_cy - py)
-            if dd <= p.recheck_match_max_m and (best is None or dd < best):
-                best, pid = dd, prev_id
-        out.append(Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m, pn.front_length_m,
-                         pn.depth_measured, pn.lugs, pn.top_height_m) if pid else pn)
+            dd_front = math.hypot(front_cx - px, front_cy - py)
+            if dd_front <= p.recheck_match_max_m and (best is None or dd_front < best):
+                best, pid, best_back = dd_front, prev_id, False
+            dd_back = math.hypot(back_cx - px, back_cy - py)
+            if dd_back <= p.recheck_match_max_m and (best is None or dd_back < best):
+                best, pid, best_back = dd_back, prev_id, True
+        if pid and best_back:
+            out.append(Panel(pid, pn.x, pn.y, wrap_angle(pn.front_yaw + math.pi),
+                             pn.front_half_m, pn.front_length_m, pn.depth_measured,
+                             pn.lugs, pn.top_height_m))
+        elif pid:
+            out.append(Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m, pn.front_length_m,
+                             pn.depth_measured, pn.lugs, pn.top_height_m))
+        else:
+            out.append(pn)
     return out
 
 
