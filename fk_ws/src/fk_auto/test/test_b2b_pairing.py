@@ -11,11 +11,11 @@ from fk_auto.core import Grid, LedgerLug, Params, Pose, estimate_panels
 P = Params()
 
 
-def make_grid(occupied=()):
+def make_grid(occupied=(), background=0):
     w = h = 80
     res = 0.1
     ox, oy = -2.0, -2.0
-    data = [0] * (w * h)
+    data = [background] * (w * h)
     for (x0, y0, x1, y1) in occupied:
         for row in range(h):
             for col in range(w):
@@ -52,15 +52,16 @@ def _row_panels_by_y(panels):
 
 def test_false_row_of_close_lugs_does_not_steal_back_line():
     # (a) 偽の並び: 奥の線の外側 0.6 m（x=3.4）に 0.15 m おきの偽の金具 10 個。
-    # 0.15 m おきでは対にならない（間隔 0.15 m < lug_pair_min_m）ので、対が
-    # できる所（0.30 m の隙間 1 つ）だけが線の対になる。偽の並びの対は
-    # 手前の対と揃わない（中心の差・間隔の差が範囲外）。
+    # 1.5 m にわたって列の 2 面（y=0.0・0.7）の対の内側に重なる。0.15 m おきでは
+    # 対にならない（間隔 0.15 m < lug_pair_min_m）ので、対ができる所（0.30 m の
+    # 隙間 1 つ）だけが線の対になる。偽の並びの対は手前の対と揃わない。
+    # 偽の並びのあたりの地図は分からない（-1）。
     # 直す前は偽の並びが距離 0.6 m で最も近い相手になり、奥の線の外向きが
     # 逆になって列の盤がすべて depth_measured=False になった。
-    false_y = [3.45, 3.75, 3.90, 4.05, 4.20, 4.35, 4.50, 4.65, 4.80, 4.95]
+    false_y = [-0.25, -0.10, 0.05, 0.20, 0.50, 0.65, 0.80, 0.95, 1.10, 1.25]
     lugs = (_row_lugs([0.8], ROW_Y, 0) + _row_lugs([2.8], ROW_Y, 3)
             + _row_lugs([3.4], false_y, 3))
-    grid = make_grid(occupied=[(0.7, -0.4, 3.8, 5.4)])
+    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)], background=-1)
     panels = estimate_panels(lugs, grid, [], P)
     by_y = _row_panels_by_y(panels)
     assert sorted(by_y) == ROW_CENTERS
