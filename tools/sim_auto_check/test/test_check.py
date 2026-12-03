@@ -279,6 +279,67 @@ def test_table_matches_layout_against_all_scene_panels():
     assert abs(rows[0]["center_err_m"] - 0.02) < 1e-9
 
 
+# --- WP-SIM-17: FINISH のあと、増えた盤を選んで続ける ---
+
+
+def test_next_round_panels_subtracts_every_chosen_round():
+    from check import next_round_panels
+    assert next_round_panels(["A", "B", "C"], [["A"]]) == ["B", "C"]
+    assert next_round_panels(["A", "B", "C", "D"], [["A", "B"], ["C"]]) == ["D"]
+    # どの回でも選んでいない盤が無いなら続けない（空）。
+    assert next_round_panels(["A", "B"], [["A", "B"]]) == []
+    # 選んだ盤を引かない（同じ盤を選び直す）壊し方で落ちる。
+    assert next_round_panels(["A"], [["A"]]) != ["A"]
+
+
+def test_should_start_next_round_only_after_finish_with_new_panels():
+    from check import should_start_next_round
+    assert should_start_next_round("finished_waiting", 1, 2, ["B"]) is True
+    assert should_start_next_round("finished_with_failures", 1, 3, ["B"]) is True
+    # --rounds 1 なら 2 回目を出さない。
+    assert should_start_next_round("finished_waiting", 1, 1, ["B"]) is False
+    # 上限に達した回では続けない。
+    assert should_start_next_round("finished_waiting", 2, 2, ["C"]) is False
+    # 新しい盤が無いなら続けない。
+    assert should_start_next_round("finished_waiting", 1, 2, []) is False
+
+
+def test_should_start_next_round_stops_after_halt_or_reject():
+    from check import should_start_next_round
+    for cls in ("halted", "rejected", "timeout", "running"):
+        assert should_start_next_round(cls, 1, 3, ["B"]) is False, cls
+
+
+def test_merge_results_keeps_previous_round_when_latest_cleared():
+    from check import merged_results, merge_results
+    before = merge_results(None, [{"panel_id": "A", "result": "DONE",
+                                   "reason": "", "side": "front"}])
+    # 2 回目の結果だけが来る（1 回目の結果が消えた）場面でも、前の回が残る。
+    # 前の回を落とす壊し方で落ちる。
+    after = merge_results(before, [{"panel_id": "B", "result": "DONE",
+                                    "reason": "", "side": "front"}])
+    ids = [r["panel_id"] for r in merged_results(after)]
+    assert ids == ["A", "B"]
+    assert "A" in ids
+
+
+def test_run_py_rounds_wiring():
+    import ast
+    run_path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "run.py")
+    with open(run_path, encoding="utf-8") as f:
+        src = f.read()
+    assert '--rounds' in src
+    assert '"rounds": rounds' in src or '"rounds"' in src
+    assert 'next_round_panels' in src
+    assert 'should_start_next_round' in src
+    assert 'merge_results' in src
+    tree = ast.parse(src)
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    assert 'next_round_panels' in names
+    assert 'should_start_next_round' in names
+
+
 def test_run_py_passes_results_settle_and_all_panels_table():
     # run.py が沈黙の係数と盤の対応の表の比べ先を渡していること。
     # 渡さなくなった・比べ先を見えていた盤に戻す壊し方で落ちる。
