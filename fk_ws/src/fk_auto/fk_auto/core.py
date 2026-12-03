@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import bisect
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -206,6 +206,13 @@ class Grid:
     height: int
     data: Sequence[int]
     origin_yaw: float = 0.0
+    # 原点の向きの cos・sin を前もって計算したもの（_grid_cell の毎回の cos・sin を省く。WP-AUTO-25）。
+    _cos_yaw: float = field(default=1.0, init=False, repr=False, compare=False)
+    _sin_yaw: float = field(default=0.0, init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "_cos_yaw", math.cos(self.origin_yaw))
+        object.__setattr__(self, "_sin_yaw", math.sin(self.origin_yaw))
 
 
 @dataclass(frozen=True)
@@ -563,7 +570,7 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
 
 def _grid_cell(grid: Grid, x: float, y: float) -> Optional[int]:
     """地図の座標の点が入るマスの値（地図の外は None）。"""
-    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+    gc, gs = grid._cos_yaw, grid._sin_yaw
     wx, wy = x - grid.origin_x, y - grid.origin_y
     lx, ly = gc * wx + gs * wy, -gs * wx + gc * wy
     col = int(math.floor(lx / grid.resolution))
@@ -584,13 +591,28 @@ def _cell_occupied(grid: Grid, x: float, y: float, p: Params) -> bool:
     return v is not None and v >= p.map_occupied_min
 
 
-def _between_free(grid: Grid, ax: float, ay: float, bx: float, by: float, p: Params) -> bool:
+def _between_free(grid: Grid, ax: float, ay: float, bx: float, by: float, p: Params,
+                  _cache=None) -> bool:
     """2 つの線（または対と 1 個の金具）の間に空きのマスがあるか（§2.9 の段 5 の先頭の文）。
 
     点 (ax, ay) から (bx, by) への線分を地図の解像度ほどの刻みでたどり、両端から
     lug_edge_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
     1 つでもあれば真。盤の中は塞がっているか分からない。通路は空き。
+    _cache が渡されたら、端点の組（順序はどちらでも同じ）で結果を覚える（WP-AUTO-25）。
     """
+    key = None
+    if _cache is not None:
+        key = (ax, ay, bx, by) if (ax, ay) <= (bx, by) else (bx, by, ax, ay)
+        if key in _cache:
+            return _cache[key]
+    result = _between_free_uncached(grid, ax, ay, bx, by, p)
+    if _cache is not None:
+        _cache[key] = result
+    return result
+
+
+def _between_free_uncached(grid: Grid, ax: float, ay: float, bx: float, by: float,
+                           p: Params) -> bool:
     dx, dy = bx - ax, by - ay
     length = math.hypot(dx, dy)
     inset = p.lug_edge_inset_m
@@ -714,7 +736,8 @@ def _face_support_ratio(members: Sequence[LedgerLug], outward: float, grid: Grid
     return supported / denom
 
 
-def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLine]:
+def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params,
+               _between_cache=None, _b2b_cache=None) -> List[_LugLine]:
     """金具をまっすぐ並ぶ組（金具の線）に分ける（段 1）。
 
     線からの外れが lug_line_tol_m 以内の金具を同じ線にする。線は線に沿って
@@ -727,63 +750,184 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
     「L 字の 3 個（奥が 1 個）」の段 5 のため、1 個だけの線として残す
     （その線の向きは段 5 で手前の線の向きと平行なものとして扱う）。
     """
+    # WP-AUTO-25: 1 回の線分けの中で使い回す覚え（金具の組を鍵にする。
+    # estimate_panels の呼び出しをまたいで使わないので、地図・値が変わっても古い結果は出ない）。
+    all_lugs = list(lugs)
+    all_xs = [l.x for l in all_lugs]
+    all_ys = [l.y for l in all_lugs]
+    all_ids = [id(l) for l in all_lugs]
+    tol = p.lug_line_tol_m
+    atan2, sin, cos = math.atan2, math.sin, math.cos
+    band_cache: Dict[tuple, List[int]] = {}   # 金具の対 -> その 2 点の線の帯に入る金具の番号（最初の台帳）
+    # 帯の前計算（WP-AUTO-25）: 金具 i から見た他の金具の向き（π で割った値）を並べ、
+    # 向きの近い窓だけを正確に確かめる。窓の外の金具は帯に入れない（向きの差が
+    # asin(tol / i からの距離）を超えるので、線からの外れが tol を超える）。
+    _n_all = len(all_lugs)
+    for _i in range(_n_all):
+        _rx, _ry = all_xs[_i], all_ys[_i]
+        _others = []
+        _d_min = math.inf
+        for _k in range(_n_all):
+            if _k == _i:
+                continue
+            _dxk, _dyk = all_xs[_k] - _rx, all_ys[_k] - _ry
+            _dk = math.hypot(_dxk, _dyk)
+            if _dk < _d_min:
+                _d_min = _dk
+            _others.append((atan2(_dyk, _dxk) % math.pi, _k))
+        _others.sort()
+        _angs = [_a for _a, _ in _others]
+        _ks = [_k for _, _k in _others]
+        _ext_angs = _angs + [_a + math.pi for _a in _angs]
+        _ext_ks = _ks + _ks
+        _w = math.pi / 2.0 if _d_min <= tol else math.asin(tol / _d_min)
+        _w += 1e-12
+        for _pos in range(len(_others)):
+            _a, _k = _others[_pos]
+            if _k < _i:
+                continue
+            _dx, _dy = all_xs[_k] - _rx, all_ys[_k] - _ry
+            if _dx * _dx + _dy * _dy < 1e-18:
+                continue
+            _d = atan2(_dy, _dx)
+            _nx, _ny = -sin(_d), cos(_d)
+            _center = _a + math.pi
+            _lo = bisect.bisect_left(_ext_angs, _center - _w)
+            _hi = bisect.bisect_right(_ext_angs, _center + _w)
+            _band = [_i]
+            for _t in range(_lo, _hi):
+                _kk = _ext_ks[_t]
+                if _kk == _k or abs((all_xs[_kk] - _rx) * _nx
+                                   + (all_ys[_kk] - _ry) * _ny) <= tol:
+                    _band.append(_kk)
+            _band.sort()
+            _ida, _idb = all_ids[_i], all_ids[_k]
+            band_cache[(_ida, _idb) if _ida < _idb else (_idb, _ida)] = _band
+    pairs_cache: Dict[frozenset, list] = {}          # 金具の組 -> 線の上の対
+    dir_cache: Dict[frozenset, float] = {}           # 金具の組 -> 線の向き（_line_dir）
+    segs_cache: Dict[tuple, tuple] = {}              # 金具の対 -> （帯の金具の番号, 切り分け）
+    if _between_cache is None:
+        _between_cache = {}
+    if _b2b_cache is None:
+        _b2b_cache = {}
     remaining = list(lugs)
     lines: List[_LugLine] = []
     while len(remaining) >= 2:
+        remaining_ids = {id(l) for l in remaining}
         # 候補の線をすべて作る（切った区間ごと）。同じ金具の組は 1 本にまとめる。
+        # 同じ金具の組の対の数えを繰り返さない（組を鍵に覚える。WP-AUTO-25）。
         cand_by_key: Dict[frozenset, _LugLine] = {}
+        cand_seen = set()
         for i in range(len(remaining)):
+            ri = remaining[i]
+            rx, ry = ri.x, ri.y
             for j in range(i + 1, len(remaining)):
-                dx, dy = remaining[j].x - remaining[i].x, remaining[j].y - remaining[i].y
-                if math.hypot(dx, dy) < 1e-9:
+                rj = remaining[j]
+                dx, dy = rj.x - rx, rj.y - ry
+                if dx * dx + dy * dy < 1e-18:
                     continue
-                d = math.atan2(dy, dx)
-                nx, ny = -math.sin(d), math.cos(d)
-                members = [l for l in remaining
-                           if abs((l.x - remaining[i].x) * nx + (l.y - remaining[i].y) * ny)
-                           <= p.lug_line_tol_m]
-                if len(members) < 2:
+                d = atan2(dy, dx)
+                pair_key = (id(ri), id(rj)) if id(ri) < id(rj) else (id(rj), id(ri))
+                full = band_cache.get(pair_key)
+                if full is None:
+                    nx, ny = -sin(d), cos(d)
+                    full = [k for k, (x, y) in enumerate(zip(all_xs, all_ys))
+                            if abs((x - rx) * nx + (y - ry) * ny) <= tol]
+                    band_cache[pair_key] = full   # 前計算に無い対（念のため）
+                filt = tuple(full) if len(remaining) == len(all_lugs) else \
+                    tuple(k for k in full if all_ids[k] in remaining_ids)
+                if len(filt) < 2:
                     continue
-                for seg in _split_line_segments(members, d, p):
+                cached_segs = segs_cache.get(pair_key)
+                if cached_segs is not None and cached_segs[0] == filt:
+                    segs = cached_segs[1]
+                else:
+                    members = [all_lugs[k] for k in filt]
+                    if len(members) == 2:
+                        # 2 個だけのときの切り分け（_split_line_segments と同じ。対の距離が
+                        # lug_line_gap_max_m を超えたら 2 本の 1 個になるので候補にしない）
+                        ax, ay = math.cos(d), math.sin(d)
+                        ts = [l.x * ax + l.y * ay for l in members]
+                        if abs(ts[1] - ts[0]) > p.lug_line_gap_max_m + 1e-9:
+                            segs_cache[pair_key] = (filt, [])
+                            continue
+                        segs = [sorted(members, key=lambda l: l.x * ax + l.y * ay)]
+                    else:
+                        segs = _split_line_segments(members, d, p)
+                    segs_cache[pair_key] = (filt, segs)
+                for seg in segs:
                     if len(seg) < 2:
                         continue
-                    cand_dir = _line_dir(seg)
-                    if not _pairs_on_line(_LugLine(seg, cand_dir), p):
-                        continue
                     key = frozenset(id(l) for l in seg)
-                    if key not in cand_by_key:
-                        cand_by_key[key] = _LugLine(seg, cand_dir)
+                    if key in cand_seen:
+                        continue
+                    cand_seen.add(key)
+                    cand_dir = dir_cache.get(key)
+                    if cand_dir is None:
+                        cand_dir = _line_dir(seg)
+                        dir_cache[key] = cand_dir
+                    pairs = pairs_cache.get(key)
+                    if pairs is None:
+                        pairs = _pairs_on_line(_LugLine(seg, cand_dir), p)
+                        pairs_cache[key] = pairs
+                    if not pairs:
+                        continue
+                    cand_by_key[key] = _LugLine(seg, cand_dir)
         cand_list = list(cand_by_key.values())
         if not cand_list:
             break
-        # 外向き（段 2）と面の支えを決める。背中合わせの線は相手の線と逆の側が外向き。
-        b2b = _back_to_back(cand_list, grid, p)
+        # 候補の点（見た側に空き, 金具の数, 見えた回数, 対の数, 対にならない金具の少なさ）。
+        # 面の支え・背中合わせ（外向きを決める）は、点の高い順に調べ、最初に通った線を取る
+        # （点は外向き・面に依らないので、結果は全部を調べたときと同じ。WP-AUTO-25）。
+        scored = []
         for line in cand_list:
-            line.outward_rad = b2b[id(line)][0] if id(line) in b2b else _line_outward(grid, line, p)
-        face = {id(line): _face_support_ratio(line.members, line.outward_rad, grid, p)
-                >= p.lug_face_support_min - 1e-9 for line in cand_list}
-        best = None   # (score, members, direction)
-        for line in cand_list:
-            if not face[id(line)]:
-                entry = b2b.get(id(line))
-                if entry is None:
-                    continue
-                counterparts = {id(l) for l in entry[1]}   # 盤越しの奥の線は面の線と背中合わせなら残す
-                if not any(face.get(id(other), False) for other in cand_list
-                           if other is not line
-                           and any(id(l) in counterparts for l in other.members)):
-                    continue
-            pairs = _pairs_on_line(line, p)
+            pairs = pairs_cache.get(frozenset(id(l) for l in line.members))
+            if pairs is None:
+                pairs = _pairs_on_line(line, p)
             seen = _seen_side(line.members, line.dir_rad)
             seen_normal = wrap_angle(line.dir_rad + math.pi / 2.0) if seen == 0 else \
                 wrap_angle(line.dir_rad - math.pi / 2.0)
             good = _has_free_toward(grid, line.members, seen_normal, p)
             mean_count = sum(l.count for l in line.members) / len(line.members)
-            # （見た側に空き, 金具の数, 見えた回数, 対の数, 対にならない金具の少なさ）で選ぶ
             score = (1 if good else 0, len(line.members), mean_count, len(pairs),
                      -(len(line.members) - 2 * len(pairs)))
-            if best is None or score > best[0]:
+            scored.append((score, line))
+        scored.sort(key=lambda e: e[0], reverse=True)
+        b2b_ctx = _b2b_context(cand_list, _b2b_cache)
+        b2b_memo: Dict[int, object] = {}
+        face_memo: Dict[int, bool] = {}
+
+        def _b2b_entry(line):
+            if id(line) not in b2b_memo:
+                b2b_memo[id(line)] = _b2b_one(line, cand_list, b2b_ctx, grid, p,
+                                             _b2b_cache, _between_cache)
+            return b2b_memo[id(line)]
+
+        def _face_ok(line):
+            if id(line) not in face_memo:
+                entry = _b2b_entry(line)
+                line.outward_rad = entry[0] if entry is not None else _line_outward(grid, line, p)
+                face_memo[id(line)] = _face_support_ratio(
+                    line.members, line.outward_rad, grid, p) >= p.lug_face_support_min - 1e-9
+            return face_memo[id(line)]
+
+        def _eligible(line):
+            if _face_ok(line):
+                return True
+            entry = _b2b_entry(line)
+            if entry is None:
+                return False
+            counterparts = {id(l) for l in entry[1]}
+            return any(other is not line
+                       and any(id(l) in counterparts for l in other.members)
+                       and _face_ok(other)
+                       for other in cand_list)
+
+        best = None
+        for score, line in scored:
+            if _eligible(line):
                 best = (score, line.members, line.dir_rad)
+                break
         if best is None:
             break
         _, members, d = best
@@ -794,7 +938,8 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params) -> List[_LugLin
     return lines
 
 
-def _back_to_back(lines: Sequence[_LugLine], grid: Grid, p: Params):
+def _back_to_back(lines: Sequence[_LugLine], grid: Grid, p: Params,
+                  _cache=None, _between_cache=None):
     """背中合わせの線の組（段 2）を返す。
 
     {id(line): (outward, [counterpart lugs])}。平行な別の線が
@@ -804,48 +949,100 @@ def _back_to_back(lines: Sequence[_LugLine], grid: Grid, p: Params):
     範囲内にある全候補の金具を使う。2 つの線の間の地図に空きのマスがあれば
     背中合わせにしない（§2.9 の段 5 の先頭の文。線の中点どうしの線分で見る）。
     """
+    ctx = _b2b_context(lines, _cache)
     result = {}
+    for line in lines:
+        entry = _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache)
+        if entry is not None:
+            result[id(line)] = entry
+    return result
+
+
+def _b2b_context(lines, _cache):
+    """_b2b_one のための線の情報（中点・覚えの鍵・向きの順）。WP-AUTO-25。"""
     cents = {}
     for line in lines:
         cents[id(line)] = (sum(l.x for l in line.members) / len(line.members),
                            sum(l.y for l in line.members) / len(line.members))
+    line_keys = {}
+    # 線の覚えの鍵（金具の組と向き。金具が変われば鍵が変わる。WP-AUTO-25）。
+    # 鍵を小さい整数に直す対応表は、覚え（_cache）の中に持ち、呼び出しをまたいで同じ整数にする。
+    key_ids: Dict[tuple, int] = _cache.setdefault("__line_id_map__", {}) \
+        if _cache is not None else {}
     for line in lines:
-        d = line.dir_rad
-        nx, ny = math.cos(wrap_angle(d + math.pi / 2.0)), math.sin(wrap_angle(d + math.pi / 2.0))
-        cx, cy = cents[id(line)]
-        found = []
-        for other in lines:
-            if other is line:
-                continue
-            diff = abs(angle_diff(other.dir_rad, d))
-            if diff > p.row_yaw_tol_rad and abs(math.pi - diff) > p.row_yaw_tol_rad:
-                continue
-            ox, oy = cents[id(other)]
-            dist = abs((cx - ox) * nx + (cy - oy) * ny)
-            if not (p.panel_depth_min_m - 1e-9 <= dist <= p.panel_depth_max_m + 1e-9):
-                continue
-            # 列に沿った金具の範囲が重なる線だけを同じ盤の背中合わせとする
-            # （隣の盤の線は距離が範囲内でも、列に沿って離れている）
-            ax, ay = math.cos(d), math.sin(d)
-            ts = [l.x * ax + l.y * ay for l in line.members]
-            to = [l.x * ax + l.y * ay for l in other.members]
-            if max(min(ts), min(to)) > min(max(ts), max(to)) + 1e-9:
-                continue
-            if _between_free(grid, cx, cy, ox, oy, p):
-                continue    # 線の間に空き（通路）があれば背中合わせにしない
-            found.append((dist, other))
-        if not found:
+        raw = (frozenset(id(l) for l in line.members), line.dir_rad)
+        line_keys[id(line)] = key_ids.setdefault(raw, len(key_ids))
+    # 平行な線だけを比べる（向きを π で割った値で並べ、許容差の窓だけを見る。
+    # 窓の外の線は向きの条件で必ず外れるので、結果は変わらない。WP-AUTO-25）
+    order = sorted(range(len(lines)), key=lambda k: lines[k].dir_rad % math.pi)
+    sorted_a = [lines[k].dir_rad % math.pi for k in order]
+    ext_a = sorted_a + [a + math.pi for a in sorted_a]
+    return cents, line_keys, order, ext_a
+
+
+def _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache):
+    """1 本の線の背中合わせの入口（_back_to_back の 1 本分）。無ければ None。"""
+    cents, line_keys, order, ext_a = ctx
+    tol = p.row_yaw_tol_rad
+    d = line.dir_rad
+    nx, ny = math.cos(wrap_angle(d + math.pi / 2.0)), math.sin(wrap_angle(d + math.pi / 2.0))
+    cx, cy = cents[id(line)]
+    a = d % math.pi + math.pi
+    lo = bisect.bisect_left(ext_a, a - tol - 1e-12)
+    hi = bisect.bisect_right(ext_a, a + tol + 1e-12)
+    found = []
+    for k in range(lo, hi):
+        oidx = order[k % len(lines)]
+        other = lines[oidx]
+        if other is line:
             continue
-        found.sort(key=lambda e: e[0])
-        _, nearest = found[0]
-        ox, oy = cents[id(nearest)]
-        sign = 1.0 if (cx - ox) * nx + (cy - oy) * ny >= 0.0 else -1.0
-        outward = math.atan2(sign * ny, sign * nx)
-        counterparts = []
-        for _, other in found:
-            counterparts.extend(other.members)
-        result[id(line)] = (outward, counterparts)
-    return result
+        pair_key = None
+        if _cache is not None:
+            pair_key = (line_keys[id(line)], line_keys[id(other)])
+            if pair_key in _cache:
+                cached = _cache[pair_key]
+                if cached is not None:
+                    found.append((cached[0], oidx, other))
+                continue
+        diff = abs(angle_diff(other.dir_rad, d))
+        if diff > p.row_yaw_tol_rad and abs(math.pi - diff) > p.row_yaw_tol_rad:
+            if _cache is not None:
+                _cache[pair_key] = None
+            continue
+        ox, oy = cents[id(other)]
+        dist = abs((cx - ox) * nx + (cy - oy) * ny)
+        if not (p.panel_depth_min_m - 1e-9 <= dist <= p.panel_depth_max_m + 1e-9):
+            if _cache is not None:
+                _cache[pair_key] = None
+            continue
+        # 列に沿った金具の範囲が重なる線だけを同じ盤の背中合わせとする
+        # （隣の盤の線は距離が範囲内でも、列に沿って離れている）
+        ax, ay = math.cos(d), math.sin(d)
+        ts = [l.x * ax + l.y * ay for l in line.members]
+        to = [l.x * ax + l.y * ay for l in other.members]
+        if max(min(ts), min(to)) > min(max(ts), max(to)) + 1e-9:
+            if _cache is not None:
+                _cache[pair_key] = None
+            continue
+        if _between_free(grid, cx, cy, ox, oy, p, _cache=_between_cache):
+            if _cache is not None:
+                _cache[pair_key] = None
+            continue    # 線の間に空き（通路）があれば背中合わせにしない
+        if _cache is not None:
+            _cache[pair_key] = (dist,)
+        found.append((dist, oidx, other))
+    if not found:
+        return None
+    # 距離の順。同じ距離は元の線の順（窓の順で走査したので、順でそろえる）
+    found.sort(key=lambda e: (e[0], e[1]))
+    _, _, nearest = found[0]
+    ox, oy = cents[id(nearest)]
+    sign = 1.0 if (cx - ox) * nx + (cy - oy) * ny >= 0.0 else -1.0
+    outward = math.atan2(sign * ny, sign * nx)
+    counterparts = []
+    for _, _, other in found:
+        counterparts.extend(other.members)
+    return (outward, counterparts)
 
 
 def _line_outward(grid: Grid, line: _LugLine, p: Params) -> float:
@@ -1037,11 +1234,15 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
     """
     p = params
     lugs = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
-    lines = _lug_lines(lugs, grid, p)
+    # WP-AUTO-25: 1 回の推定の中で使い回す覚え（端点の組・線の金具の組で鍵にする）
+    between_cache: Dict[tuple, bool] = {}
+    b2b_cache: Dict[tuple, object] = {}
+    lines = _lug_lines(lugs, grid, p, _between_cache=between_cache, _b2b_cache=b2b_cache)
     pair_lines0 = [ln for ln in lines if len(ln.members) >= 2]
     for line in pair_lines0:
         line.dir_rad = _line_dir(line.members)
-    back_to_back = _back_to_back(pair_lines0, grid, p)
+    back_to_back = _back_to_back(pair_lines0, grid, p, _cache=b2b_cache,
+                                 _between_cache=between_cache)
     for line in pair_lines0:
         if id(line) in back_to_back:
             line.outward_rad = back_to_back[id(line)][0]
@@ -1052,9 +1253,15 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
     pair_lines = [ln for ln in lines if len(ln.members) >= 2]
     # 対ごとに盤の候補を作る（段 3・4・8）
     # cand = dict(line, pair, mid, spacing, front_cx, front_cy, outward, lugs_in_pair)
+    _pairs_for_cache: Dict[int, list] = {}
+
     def _pairs_for(line):
-        counterparts = back_to_back.get(id(line), (None, []))[1]
-        return _pairs_on_line_filtered(line, counterparts, p)
+        cached = _pairs_for_cache.get(id(line))
+        if cached is None:
+            counterparts = back_to_back.get(id(line), (None, []))[1]
+            cached = _pairs_on_line_filtered(line, counterparts, p)
+            _pairs_for_cache[id(line)] = cached
+        return cached
 
     cands = []
     for line in pair_lines:
@@ -1101,7 +1308,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
                     continue
                 if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
                     continue
-                if _between_free(grid, cand["mid"][0], cand["mid"][1], omx, omy, p):
+                if _between_free(grid, cand["mid"][0], cand["mid"][1], omx, omy, p, _cache=between_cache):
                     continue    # 線の間に空きがあれば奥の対と結ばない
                 found.append((other, opair, dist_line))
         single_found = []
@@ -1117,7 +1324,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
                       cand["pair"][1].x * ax + cand["pair"][1].y * ay)
             if min(abs(t_lug - t_ends[0]), abs(t_lug - t_ends[1])) > p.lug_match_along_m:
                 continue
-            if _between_free(grid, cand["mid"][0], cand["mid"][1], lug.x, lug.y, p):
+            if _between_free(grid, cand["mid"][0], cand["mid"][1], lug.x, lug.y, p, _cache=between_cache):
                 continue    # 対と 1 個の間に空きがあれば L 字の奥の 1 個と結ばない
             single_found.append((sline, lug, dist_line))
         cand["pair_candidates"] = found
