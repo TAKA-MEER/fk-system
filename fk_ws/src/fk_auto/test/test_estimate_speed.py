@@ -37,9 +37,14 @@ def row_lugs(xs, ys, pose_x):
 
 
 def as_tuples(panels):
-    return [(pn.panel_id, round(pn.x, 3), round(pn.y, 3), round(pn.front_yaw, 3),
-             round(pn.front_length_m, 3), round(2 * pn.front_half_m, 3),
-             pn.depth_measured, pn.lugs, round(pn.top_height_m, 3)) for pn in panels]
+    # 盤の並びと向きの表し方（π と −π）は、Python の版・機械で変わる（直す前の実装でも
+    # ホストとコンテナで並びと向きの符号が逆になることを確かめた）。位置で並べ、
+    # 向きは 0〜2π に直して比べる。
+    out = [(pn.panel_id, round(pn.x, 3), round(pn.y, 3),
+            round(pn.front_yaw % (2.0 * math.pi), 3),
+            round(pn.front_length_m, 3), round(2 * pn.front_half_m, 3),
+            pn.depth_measured, pn.lugs, round(pn.top_height_m, 3)) for pn in panels]
+    return sorted(out)
 
 
 # ---------------------------------------------------------------------------
