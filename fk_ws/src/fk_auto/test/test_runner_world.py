@@ -65,7 +65,7 @@ class World:
     def __init__(self, panels: List[WPanel], mechanism: Optional[bool] = False,
                  lift_height_mm: float = 0.0, arm=None, params: Optional[Params] = None,
                  th_kw=None, lift_kw=None, ss_kw=None, command_id_prefix=None,
-                 estimate_proxy=None):
+                 estimate_proxy=None, diag=None):
         self.panels = panels
         # mechanism=False（測定機構なし）はバイパスで入り、True はバイパスでない（§2.3）
         # panel_depth_min_m は浅い盤（既定 0.6 m）の金具の線の距離（0.4 m）を通すよう緩める
@@ -87,7 +87,7 @@ class World:
         self.arm = arm if arm is not None else NoMechanism(self.p)
         self.runner = Runner(self.th, self.lift, self.ss, self.arm, self.p,
                              command_id_prefix=command_id_prefix,
-                             estimate_proxy=estimate_proxy)
+                             estimate_proxy=estimate_proxy, diag=diag)
         self.sim = Sim(self.runner, self.th, self.lift, self.ss,
                        self.arm if hasattr(self.arm, "advance") else None)
         self.hide: set = set()           # 見えなくする盤の番号（見つからない筋書き用）

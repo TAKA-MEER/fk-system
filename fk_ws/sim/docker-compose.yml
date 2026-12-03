@@ -162,5 +162,7 @@ services:
         PARAMS="$$(python3 -c "from ament_index_python.packages import get_package_share_directory; print(get_package_share_directory('fk_bringup'))")/config/params.yaml"
         sed -i -e 's/^    lift_host:.*/    lift_host: "127.0.0.1"/' \
                -e 's/^    lift_port:.*/    lift_port: 18080/' \
-               -e 's/^    mechanism_bypass:.*/    mechanism_bypass: true/' "$$PARAMS"
+               -e 's/^    mechanism_bypass:.*/    mechanism_bypass: true/' \
+               -e 's|^    diag_dir:.*|    diag_dir: "/tmp/fk_diag"|' \
+               -e 's/^    diag_map:.*/    diag_map: true/' "$$PARAMS"
         exec ros2 launch fk_bringup fk.launch.py

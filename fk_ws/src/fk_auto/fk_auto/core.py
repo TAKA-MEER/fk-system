@@ -73,6 +73,9 @@ class Params:
     recheck_match_max_m: float = 0.3
     # 盤前の作り直しの計算を待つ上限（names.md §5。WP-AUTO-28）。過ぎたらその訪問を top_not_found
     estimate_timeout_s: float = 10.0
+    # 調べ物の記録（names.md §5。WP-AUTO-29。sim の調べ物用。空なら書かない）
+    diag_dir: str = ""
+    diag_map: bool = False
     # 背面側への回り込み（names.md §5。WP-AUTO-10 で足した）
     arm_reach_m: float = 1.76
     front_approach_min_m: float = 0.58
