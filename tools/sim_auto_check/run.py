@@ -36,9 +36,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from check import (ACTIVE_SCREEN_PERIOD_S, active_screen_fields,  # noqa: E402
                    classify_end, count_results, DEFAULT_GATE_REJECT_HOLD_S,
-                   expected_visible, format_failures, format_missing,
+                   DEFAULT_RESULTS_SETTLE_S, format_failures, format_missing,
                    format_table, GateRejectHold, match_layout_to_truth,
-                   missing_visible)
+                   missing_visible, ResultsSettle, table_truths)
 
 
 def main():
@@ -55,6 +55,10 @@ def main():
                     default=DEFAULT_GATE_REJECT_HOLD_S,
                     help="gate_reason が同じ理由のままこの秒数続いたときだけ "
                          "rejected で終える [s]（WP-SIM-15）")
+    ap.add_argument("--results-settle-s", type=float,
+                    default=DEFAULT_RESULTS_SETTLE_S,
+                    help="FINISH のあと結果がこの秒数変わらなくなったら合否を "
+                         "決める [s]（WP-SIM-16）")
     args = ap.parse_args()
 
     import rclpy
@@ -202,12 +206,16 @@ def main():
         # 6. 終わりまで記録し続ける
         # gate_reason の保持の係数はループを通して持ち越し、時刻は今の時刻を
         # 渡す（WP-SIM-15。渡さなければ一瞬の理由で rejected を返さない）。
+        # results_settle も同じく持ち越す（WP-SIM-16。FINISH のあと結果が
+        # 沈むまで running のまま待つ）。
         gate_hold = GateRejectHold(args.gate_reject_hold_s)
+        results_settle = ResultsSettle(args.results_settle_s)
         while time.time() < end:
             rclpy.spin_once(node, timeout_sec=0.1)
             results = latest["results"].get("results", [])
             cls = classify_end(latest["state"], results, selected,
-                               now=time.time(), gate_hold=gate_hold)
+                               now=time.time(), gate_hold=gate_hold,
+                               results_settle=results_settle)
             if cls in ("finished_waiting", "finished_with_failures",
                        "halted", "rejected"):
                 break
@@ -219,9 +227,10 @@ def main():
         with open(os.path.join(args.scene, "scene.json"), encoding="utf-8") as f:
             scene = json.load(f)
         layout_panels = latest["layout"].get("panels", [])
-        expected = expected_visible(scene)
-        truths = [p for p in scene["panels"] if p["id"] in expected]
-        rows = match_layout_to_truth(layout_panels, truths)
+        # 盤の対応の表はシーンのすべての盤と比べる（WP-SIM-16）。
+        # 見えていた盤だけと比べると、見えていなかった盤を離れた別の盤に
+        # 誤って対応させる（「欠け」は見えていた盤だけで見る）。
+        rows = match_layout_to_truth(layout_panels, table_truths(scene))
         lines = format_table(rows, results)
         if cls == "finished_with_failures":
             lines += format_failures(results, selected)

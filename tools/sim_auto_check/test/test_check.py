@@ -153,3 +153,150 @@ def test_missing_visible_empty_when_all_expected_present():
               {"panel_id": "L2", "x": 5.91, "y": 7.52},
               {"panel_id": "L3", "x": 6.79, "y": 7.52}]
     assert missing_visible(layout, SCENE) == []
+
+
+# --- WP-SIM-16: FINISH のあと結果が沈むまで待つ・盤と側の組で数える ---
+
+FINISH = {"phase": "FINISH", "halt_reason": "", "gate_reason": ""}
+
+
+def test_results_settle_default_is_10_seconds():
+    from check import DEFAULT_RESULTS_SETTLE_S, ResultsSettle
+    assert DEFAULT_RESULTS_SETTLE_S == 10.0
+    assert ResultsSettle().settle_s == 10.0
+
+
+def test_classify_end_finish_waits_for_results_to_settle():
+    # FINISH のあと、結果が沈むまで running のまま待つ。
+    # この待つを無くしてすぐ判定する壊し方で落ちる。
+    from check import ResultsSettle
+    settle = ResultsSettle(10.0)
+    front = [{"panel_id": "A", "result": "DONE", "reason": "", "side": "front"}]
+    assert classify_end(FINISH, front, ["A"], now=100.0,
+                        results_settle=settle) == "running"
+    assert classify_end(FINISH, front, ["A"], now=105.0,
+                        results_settle=settle) == "running"
+    # 結果が変わらないまま settle_s たてば判定する（ちょうど 10 s 含む）。
+    assert classify_end(FINISH, front, ["A"], now=109.9,
+                        results_settle=settle) == "running"
+    assert classify_end(FINISH, front, ["A"], now=110.0,
+                        results_settle=settle) == "finished_waiting"
+
+
+def test_classify_end_finish_includes_late_back_result():
+    # FINISH のあと settle の間に背面側の結果が届けば、それも含めて判定する。
+    # 背面側の結果を数えない（盤の名前だけ見る）壊し方で落ちる。
+    from check import ResultsSettle
+    settle = ResultsSettle(10.0)
+    front = [{"panel_id": "A", "result": "DONE", "reason": "", "side": "front"}]
+    assert classify_end(FINISH, front, ["A"], now=100.0,
+                        results_settle=settle) == "running"
+    back = front + [{"panel_id": "A", "result": "DONE", "reason": "",
+                     "side": "back"}]
+    # 背面側の結果が来た（105 s）。沈みはここから数え直す。
+    assert classify_end(FINISH, back, ["A"], now=105.0,
+                        results_settle=settle) == "running"
+    assert classify_end(FINISH, back, ["A"], now=114.9,
+                        results_settle=settle) == "running"
+    assert classify_end(FINISH, back, ["A"], now=115.0,
+                        results_settle=settle) == "finished_waiting"
+
+
+def test_classify_end_finish_settled_failure_is_not_passed():
+    # 背面側が飛ばした結果が settle の間に届けば、finished_with_failures。
+    from check import ResultsSettle
+    settle = ResultsSettle(10.0)
+    both = [{"panel_id": "A", "result": "DONE", "reason": "", "side": "front"},
+            {"panel_id": "A", "result": "SKIPPED", "reason": "no_path",
+             "side": "back"}]
+    assert classify_end(FINISH, both, ["A"], now=100.0,
+                        results_settle=settle) == "running"
+    assert classify_end(FINISH, both, ["A"], now=110.0,
+                        results_settle=settle) == "finished_with_failures"
+
+
+def test_is_pass_counts_panel_and_side_pairs():
+    # 同じ盤の正面と背面の結果が両方数えられる。
+    front_done = {"panel_id": "A", "result": "DONE", "reason": "",
+                  "side": "front"}
+    back_done = {"panel_id": "A", "result": "DONE", "reason": "",
+                 "side": "back"}
+    back_ok = {"panel_id": "A", "result": "SKIPPED",
+               "reason": "no_mechanism", "side": "back"}
+    back_bad = {"panel_id": "A", "result": "SKIPPED", "reason": "no_path",
+                "side": "back"}
+    assert is_pass([front_done, back_done], ["A"]) is True
+    assert is_pass([front_done, back_ok], ["A"]) is True
+    # 背面側が飛ばした盤は、正面側が済んでいても合格でない（順番を両方で）。
+    assert is_pass([front_done, back_bad], ["A"]) is False
+    assert is_pass([back_bad, front_done], ["A"]) is False
+
+
+def test_count_results_counts_both_sides():
+    results = [{"panel_id": "A", "result": "DONE", "reason": "",
+                "side": "front"},
+               {"panel_id": "A", "result": "DONE", "reason": "",
+                "side": "back"}]
+    assert count_results(results) == {"DONE": 2, "SKIPPED": 0, "other": 0}
+
+
+def test_format_table_lists_both_sides():
+    rows = [{"layout_id": "L1", "truth_id": "P004", "center_err_m": 0.01}]
+    results = [{"panel_id": "L1", "result": "DONE", "reason": "",
+                "side": "front"},
+               {"panel_id": "L1", "result": "SKIPPED", "reason": "no_path",
+                "side": "back"}]
+    lines = format_table(rows, results)
+    assert len(lines) == 1
+    assert "front=DONE/" in lines[0]
+    assert "back=SKIPPED/no_path" in lines[0]
+
+
+def test_format_failures_lists_failed_side():
+    from check import format_failures
+    results = [{"panel_id": "A", "result": "DONE", "reason": "",
+                "side": "front"},
+               {"panel_id": "A", "result": "SKIPPED", "reason": "no_path",
+                "side": "back"}]
+    assert format_failures(results, ["A"]) == ["A: back SKIPPED/no_path"]
+
+
+def test_table_matches_layout_against_all_scene_panels():
+    # WP-SIM-16: 対応の表は見えていた盤だけでなくシーンのすべての盤と比べる。
+    # 見えていなかった盤のすぐそばに推定された盤が、その盤に対応する
+    # （見えていた別の盤に対応しない）。
+    from check import expected_visible, match_layout_to_truth, table_truths
+    scene = {"robot": {"pose": [5.0, 4.0, 0.0],
+                       "visible_panels": ["P001", "P002"]},
+             "panels": TRUTHS}  # P004（3, 3）は見えていない
+    assert expected_visible(scene) == ["P001", "P002"]
+    assert [p["id"] for p in table_truths(scene)] == \
+        ["P001", "P002", "P003", "P004"]
+    layout = [{"panel_id": "L1", "x": 3.02, "y": 3.0}]  # P004 のすぐそば
+    rows = match_layout_to_truth(layout, table_truths(scene))
+    assert rows[0]["truth_id"] == "P004"
+    assert rows[0]["truth_id"] not in ("P001", "P002")
+    assert abs(rows[0]["center_err_m"] - 0.02) < 1e-9
+
+
+def test_run_py_passes_results_settle_and_all_panels_table():
+    # run.py が沈黙の係数と盤の対応の表の比べ先を渡していること。
+    # 渡さなくなった・比べ先を見えていた盤に戻す壊し方で落ちる。
+    import ast
+    run_path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "run.py")
+    with open(run_path, encoding="utf-8") as f:
+        src = f.read()
+    assert "--results-settle-s" in src
+    assert "ResultsSettle(args.results_settle_s)" in src
+    assert "table_truths(scene)" in src
+    tree = ast.parse(src)
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name)
+             and n.func.id == "classify_end"]
+    assert calls, "classify_end の呼び出しが無い"
+    for call in calls:
+        keywords = {k.arg for k in call.keywords if k.arg}
+        assert "results_settle" in keywords, \
+            "classify_end へ results_settle を渡していない"

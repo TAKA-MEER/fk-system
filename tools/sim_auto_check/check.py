@@ -80,6 +80,18 @@ def format_missing(rows):
     return [f"欠け {row['truth_id']}: 置き場から {row['distance_m']:.3f} m" for row in rows]
 
 
+def table_truths(scene):
+    """盤の対応の表に使う正解（`scene.json` の `panels` 全部）。
+
+    見えていた盤（`expected_visible`）だけでなく、シーンのすべての盤と
+    比べる（WP-SIM-16）。置き場を変えると、見えていなかった本物の盤を
+    離れた別の盤に誤って対応させうるため。
+    「見えるはずの盤が配置図に無い」（`missing_visible`）は見えていた盤
+    だけで見る（従来どおり）。
+    """
+    return list((scene or {}).get("panels", []))
+
+
 def count_results(results):
     """結果の数え方。`DONE` と `SKIPPED` は別に数える（混ぜない）。"""
     counts = {"DONE": 0, "SKIPPED": 0, "other": 0}
@@ -96,17 +108,24 @@ def is_pass(results, selected_ids):
 
     段 3 の合格（DetailedDesign-sim.md §7.1）。`DONE` 以外で合格になるのは
     `SKIPPED` かつ理由が `no_mechanism`（バイパス中）のときだけ。
+    盤と側（`front`・`back`）の組で見る（WP-SIM-16）: 同じ盤に正面側と
+    背面側の結果が両方来ていれば、両方とも合格でなければならない。
+    側の結果が無い盤は、その盤の結果が無いものとして扱う（背面側の
+    訪問が要らない盤を両方揃わないと不合格にしない）。
     """
-    by_id = {r["panel_id"]: r for r in results}
+    by_id = {}
+    for r in results:
+        by_id.setdefault(r["panel_id"], []).append(r)
     for pid in selected_ids:
-        r = by_id.get(pid)
-        if r is None:
+        rows = by_id.get(pid)
+        if not rows:
             return False
-        if r["result"] == "DONE":
-            continue
-        if r["result"] == "SKIPPED" and r.get("reason") == "no_mechanism":
-            continue
-        return False
+        for r in rows:
+            if r["result"] == "DONE":
+                continue
+            if r["result"] == "SKIPPED" and r.get("reason") == "no_mechanism":
+                continue
+            return False
     return True
 
 
@@ -147,7 +166,49 @@ class GateRejectHold:
         return float(now) - self.since >= self.hold_s
 
 
-def classify_end(state, results, selected_ids, *, now=None, gate_hold=None):
+# `FINISH` のあと、結果がこの秒数変わらなくなったら合否を決める
+# （WP-SIM-16）。背面側の訪問は正面側の結果のあとに足されるので、
+# 盤の名前だけで「全部届いた」とみなすと最後の背面側の結果の前に
+# 終えてしまう（fk の sim で起きた）。
+DEFAULT_RESULTS_SETTLE_S = 10.0
+
+
+class ResultsSettle:
+    """結果が変わらなくなって `settle_s` たったかを数える係数（純関数側）。
+
+    `GateRejectHold` と同じく、時刻は呼び出し側（`run.py`）が渡すため
+    純関数のまま試験で合成時刻を与えられる。`observe` は結果の集まりが
+    変わった時刻からの経過が `settle_s` 以上になれば `True`（合否を
+    決めてよい）。結果が変わるたびに数え直す。
+    """
+
+    def __init__(self, settle_s=DEFAULT_RESULTS_SETTLE_S):
+        self.settle_s = float(settle_s)
+        self.signature = None
+        self.since = None
+
+    @staticmethod
+    def _signature(results):
+        return tuple(sorted(
+            (r.get("panel_id", ""), r.get("side", "") or "",
+             r.get("result", ""), r.get("reason", "")) for r in results))
+
+    def observe(self, results, now):
+        """今の `results` と時刻 `now` を受けて、決めてよいかを返す。
+
+        初めて見た集まり・変わった手はその時刻から数え直して `False`。
+        同じ集まりが `settle_s` 以上続いていれば `True`。
+        """
+        signature = self._signature(results)
+        if signature != self.signature or self.since is None:
+            self.signature = signature
+            self.since = float(now)
+            return False
+        return float(now) - self.since >= self.settle_s
+
+
+def classify_end(state, results, selected_ids, *, now=None, gate_hold=None,
+                 results_settle=None):
     """終わり方の分類。`run.py` の記録と表に出す。
 
     戻り値: `finished_waiting`（最後の盤の前で指示待ち）・
@@ -173,12 +234,29 @@ def classify_end(state, results, selected_ids, *, now=None, gate_hold=None):
     （WP-SIM-15）。`now` は呼び出し側の時刻。時刻・係数のどちらか一方が
     無いときは、継続したことが確かめられていないので `rejected` にせず
     `running` が続く。
+
+    `results_settle`（`ResultsSettle`。既定の沈黙時間は
+    `DEFAULT_RESULTS_SETTLE_S`）が与えられたときは、`FINISH` のあと
+    結果が沈黙時間変わらなくなるまで `running` のまま待つ
+    （WP-SIM-16）。背面側の結果がその間に届けば、それも含めて判定する
+    （盤と側の組で見る。`is_pass`）。`now` が無いときは、この待ちを
+    しない（従来の判定）。
     """
     phase = (state or {}).get("phase", "")
     halt = (state or {}).get("halt_reason", "")
     if halt:
         return "halted"
     if phase == "FINISH":
+        if results_settle is not None and now is not None:
+            # `FINISH` のあと、結果が変わらなくなるまで running のまま
+            # 待つ（WP-SIM-16）。背面側の結果が settle の間に届けば、
+            # それも含めて判定する。時刻・係数のどちらかが無いときは
+            # 下の従来の判定（選んだ盤の結果が全部届いたら終える）。
+            if not results_settle.observe(results, now):
+                return "running"
+            if is_pass(results, selected_ids):
+                return "finished_waiting"
+            return "finished_with_failures"
         if is_pass(results, selected_ids):
             return "finished_waiting"
         seen = {r["panel_id"] for r in results}
@@ -223,15 +301,30 @@ def active_screen_fields(client_id, last_input_sec, last_input_nanosec=0):
 
 
 def format_table(match_rows, results):
-    """盤ごとの結果と正解との対応を表の行にする（文字列の列）。"""
-    result_by_id = {r["panel_id"]: r for r in results}
+    """盤ごとの結果と正解との対応を表の行にする（文字列の列）。
+
+    盤と側の組で数える（WP-SIM-16）: 同じ盤に正面側と背面側の
+    結果が両方あれば、両方を出す（`side=result/reason`）。
+    """
+    by_id = {}
+    for r in results:
+        by_id.setdefault(r["panel_id"], []).append(r)
     lines = []
     for row in match_rows:
-        r = result_by_id.get(row["layout_id"], {})
+        rows = by_id.get(row["layout_id"], [])
+        if not rows:
+            outcome = "-/-"
+        else:
+            parts = []
+            for r in rows:
+                base = f"{r.get('result', '-')}/{r.get('reason', '-')}"
+                side = r.get("side")
+                parts.append(f"{side}={base}" if side else base)
+            outcome = " ".join(parts)
         lines.append(
             f"{row['layout_id']} -> {row['truth_id']}: "
             f"中心のずれ {row['center_err_m']:.3f} m, "
-            f"結果 {r.get('result', '-')}/{r.get('reason', '-')}")
+            f"結果 {outcome}")
     return lines
 
 
@@ -241,15 +334,24 @@ def format_failures(results, selected_ids):
     `DONE` の盤は出さない。`SKIPPED` は理由をそのまま出す（バイパスの
     `no_mechanism` を含む。飛ばしであること自体を表で見えるようにするため）。
     それ以外の結果と、結果が無い盤も出す。
+    盤と側の組で数える（WP-SIM-16）: 同じ盤の正面側が `DONE` でも
+    背面側が飛ばしていれば、背面側を出す。側がある結果は側を添える。
     """
-    by_id = {r["panel_id"]: r for r in results}
+    by_id = {}
+    for r in results:
+        by_id.setdefault(r["panel_id"], []).append(r)
     lines = []
     for pid in selected_ids:
-        r = by_id.get(pid)
-        if r is None:
+        rows = by_id.get(pid)
+        if not rows:
             lines.append(f"{pid}: 結果なし")
-        elif r["result"] == "SKIPPED":
-            lines.append(f"{pid}: SKIPPED/{r.get('reason', '-')}")
-        elif r["result"] != "DONE":
-            lines.append(f"{pid}: {r['result']}/{r.get('reason', '-')}")
+            continue
+        for r in rows:
+            if r["result"] == "DONE":
+                continue
+            side = r.get("side")
+            if side:
+                lines.append(f"{pid}: {side} {r['result']}/{r.get('reason', '-')}")
+            else:
+                lines.append(f"{pid}: {r['result']}/{r.get('reason', '-')}")
     return lines
