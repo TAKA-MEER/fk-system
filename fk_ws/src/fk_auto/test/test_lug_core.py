@@ -763,11 +763,30 @@ def test_single_guess_same_count_still_blocks():
 
 def test_single_guess_outside_gap_still_blocks():
     # (c) 1 個が奥の線とほぼ同じ距離（手前の線から 1.71 m・差 0.09 m が
-    # lug_match_width_m 0.1 m 未満）のときは今と同じく結ばない。
+    # lug_match_width_m 0.1 m 未満）のときは、奥の側から見て 1 個が候補に
+    # ならない（奥の線から 0.09 m で panel_depth_min_m 未満）ため、main と
+    # 同じく奥の側から結んで測れている盤が出る。
     panels = estimate_panels(_wp32_lugs(2.31, 1), make_grid(WP32_OCC), [], P)
     assert len(panels) == 1
-    assert not panels[0].depth_measured
-    assert panels[0].lugs == 2
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(pn.front_yaw) < 0.1
+
+
+def test_single_guess_back_side_binds_when_front_single_remains():
+    # 手前の対から見て L 字の 1 個の候補が残っても、奥の対の側から見て
+    # 候補が奥の対 1 つだけなら、向こうの候補数は奥の対だけで数える
+    # （L 字の 1 個は数えない。段 5）。1 個の見えた回数は 4 個と同じ 10 だが、
+    # 向こうの候補に数えないため奥の側から結ばれる。
+    panels = estimate_panels(_wp32_lugs(2.31, 10), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(pn.front_yaw) < 0.1
 
 
 def test_single_guess_back_view_is_one_panel():
