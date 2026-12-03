@@ -838,9 +838,9 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params,
                     tuple(k for k in full if all_ids[k] in remaining_ids)
                 if len(filt) < 2:
                     continue
-                cached_segs = segs_cache.get(pair_key)
-                if cached_segs is not None and cached_segs[0] == filt:
-                    segs = cached_segs[1]
+                cached = segs_cache.get(pair_key)
+                if cached is not None and cached[0] == filt:
+                    contribs = cached[1]
                 else:
                     members = [all_lugs[k] for k in filt]
                     if len(members) == 2:
@@ -854,24 +854,26 @@ def _lug_lines(lugs: Sequence[LedgerLug], grid: Grid, p: Params,
                         segs = [sorted(members, key=lambda l: l.x * ax + l.y * ay)]
                     else:
                         segs = _split_line_segments(members, d, p)
-                    segs_cache[pair_key] = (filt, segs)
-                for seg in segs:
-                    if len(seg) < 2:
-                        continue
-                    key = frozenset(id(l) for l in seg)
+                    contribs = []
+                    for seg in segs:
+                        if len(seg) < 2:
+                            continue
+                        key = frozenset(id(l) for l in seg)
+                        cand_dir = dir_cache.get(key)
+                        if cand_dir is None:
+                            cand_dir = _line_dir(seg)
+                            dir_cache[key] = cand_dir
+                        pairs = pairs_cache.get(key)
+                        if pairs is None:
+                            pairs = _pairs_on_line(_LugLine(seg, cand_dir), p)
+                            pairs_cache[key] = pairs
+                        if pairs:
+                            contribs.append((key, seg, cand_dir))
+                    segs_cache[pair_key] = (filt, contribs)
+                for key, seg, cand_dir in contribs:
                     if key in cand_seen:
                         continue
                     cand_seen.add(key)
-                    cand_dir = dir_cache.get(key)
-                    if cand_dir is None:
-                        cand_dir = _line_dir(seg)
-                        dir_cache[key] = cand_dir
-                    pairs = pairs_cache.get(key)
-                    if pairs is None:
-                        pairs = _pairs_on_line(_LugLine(seg, cand_dir), p)
-                        pairs_cache[key] = pairs
-                    if not pairs:
-                        continue
                     cand_by_key[key] = _LugLine(seg, cand_dir)
         cand_list = list(cand_by_key.values())
         if not cand_list:
