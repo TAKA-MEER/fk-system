@@ -1460,11 +1460,8 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         if len(found) == 1 and not single_found:
             other, opair, dist_line = found[0]
             oi = cand_index.get((id(other), id(opair[0]), id(opair[1])))
-            if oi is not None:
-                if len(cands[oi]["pair_candidates"]) != 1:
-                    continue    # 向こうから見ると候補が 2 つ以上（取り違え側）
-                if _effective_singles(cands[oi]):
-                    continue    # 向こう側でも奥の 1 個が残る（WP-AUTO-32）
+            if oi is not None and len(cands[oi]["pair_candidates"]) != 1:
+                continue    # 向こうから見ると候補が 2 つ以上（取り違え側）
             bound[ci] = dict(back_pair=opair, back_line=other, dist=dist_line, single=None,
                              other_index=oi)
         elif len(found) == 0 and len(single_found) == 1:
