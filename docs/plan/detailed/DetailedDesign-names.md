@@ -134,6 +134,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `runner_stall_ms` | ms | 500 | 暫定（状態機械がこれより長く回らなければ生存確認を止める） |
 | `runner_period_ms` | ms | 100 | 暫定（状態機械を回すタイマーの周期。`runner_stall_ms` より十分短く。2026-11-11 に足した） |
 | `estimate_timeout_s` | s | 10.0 | 暫定（盤前の作り直しの計算を待つ上限。過ぎたらその訪問を `top_not_found`。2026-12-03 足した。WP-AUTO-28） |
+| `diag_dir` | — | "" | 暫定（調べ物の記録を書くフォルダ。空なら書かない。sim の調べ物用。2026-12-03。WP-AUTO-29） |
+| `diag_map` | — | false | 暫定（調べ物の記録に、作り直しごとの `/map` の写しも書くか。2026-12-03。WP-AUTO-29） |
 | `state_period_ms` | ms | 500 | 暫定 |
 | `th_status_stale_ms` | ms | 500 | 暫定（th の状態は 10 Hz。これより古ければ th の様子が読めないとみなし、動く指示を出さない） |
 | `lift_state_stale_ms` | ms | 500 | 暫定（昇降部の配信は 100 ms（hve の仮値）。その 5 回分。hve も足りると確かめた） |
