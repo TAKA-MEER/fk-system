@@ -635,3 +635,78 @@ def test_face_ratio_ignores_unknown_lugs_directly():
     ratio = core._face_support_ratio(lugs, 0.0, grid, P)
     assert abs(ratio - 0.5) < 1e-9
     assert core._face_support_ratio(lugs, 0.0, make_grid_custom(background=-1), P) == 1.0
+
+
+# WP-AUTO-31 の場面（架空の値。期待値は場面の値から手で書く）
+# 隙間なく並ぶ幅 0.7 m の盤 6 面。手前の線 x=0.8・奥の線 x=1.6（線の距離 0.8 m）。
+# 地図は盤の列（x=0.7〜1.7）が塞がり、両側の通路は空き（make_grid の既定）。
+# 奥の線の金具は大半を手前の通路（x=0 側）から見ており、端の何個かだけ奥の
+# 通路（x=3 側）から見ている。奥の線から 0.05 m 外れた偽の金具 1 個は、端の
+# 盤の 2 個の間（y=-0.1）に置き、奥の通路から見ている。偽の金具と端のほうの
+# 奥の金具で少し斜めの線（4 個）を作り、見た側（奥の通路）に空きがあるので
+# 20 個の奥の線より先に選ばれる。
+SUPER_Y = (-0.25, 0.25, 0.45, 0.95, 1.15, 1.65, 1.85, 2.35, 2.55, 3.05, 3.25, 3.75)
+SUPER_OCC = [(0.7, -0.4, 1.7, 3.9)]
+
+
+def _super_lugs(back_seen_first=2):
+    lugs = [lug(0.8, y, Pose(0, y, 0)) for y in SUPER_Y]
+    lugs += [lug(1.6, y, Pose(3 if i < back_seen_first else 0, y, 0))
+             for i, y in enumerate(SUPER_Y)]
+    return lugs
+
+
+def test_superset_replaces_diagonal_short_line():
+    # (a) 斜めの短い線: 偽の金具（奥の線から 0.05 m 外・端の盤の 2 個の間）を足す。
+    # 直す前の実装では斜めの線（偽の金具＋端のほうの奥の金具 3 個）が奥の線の
+    # 金具を取って端の盤の奥行きが測れなくなる（この試験は直す前は落ちる）。
+    # 直したあとは奥の線（12 個）が 1 本になり、列の盤がすべて奥行きが測れる。
+    # 偽の金具は許容差の境界に置き、奥の線の帯には入らない（斜めの線には入る）。
+    lugs = _super_lugs(3) + [lug(1.650001, -0.1, Pose(3, -0.1, 0))]
+    grid = make_grid(SUPER_OCC)
+    lines = core._lug_lines(lugs, grid, P)
+    assert sorted(len(l.members) for l in lines) == [1, 12, 12]
+    panels = estimate_panels(lugs, grid, [], P)
+    assert len(panels) == 6
+    assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+    for pn in panels:
+        assert pn.depth_measured
+
+
+def test_superset_does_not_replace_when_two_lugs_differ():
+    # (b) 2 個以上違う線は取り替えない: 奥の線から 0.045 m 外れた偽の金具 1 個では
+    # なく、奥の通路から見た偽の金具 2 個（(1.54, 0.65)・(1.50, 1.15)）を、
+    # 端の奥の金具（(1.6, 0.25)・(1.6, 0.45)）と一直線に置く。斜めの線（4 個）が
+    # 先に選ばれる。1 個しか違わない 5 個の線（端の盤のもう 1 個の金具を含むもの）に
+    # 取り替わるが、より多い奥の線（12 個）はこの線の金具のうち偽の金具 2 個を
+    # 含まないので、取り替えない。2 面目の奥行きは測れないまま。
+    lugs = _super_lugs(3) + [lug(1.54, 0.65, Pose(3, 0.65, 0)),
+                             lug(1.50, 1.15, Pose(3, 1.15, 0))]
+    grid = make_grid(SUPER_OCC)
+    lines = core._lug_lines(lugs, grid, P)
+    assert sorted(len(l.members) for l in lines) == [5, 9, 12]
+    panels = estimate_panels(lugs, grid, [], P)
+    assert len(panels) == 6
+    by_y = {round(p.y, 6): p for p in panels}
+    assert by_y[0.0].depth_measured and not by_y[0.7].depth_measured
+    assert all(by_y[y].depth_measured for y in (1.4, 2.1, 2.8, 3.5))
+
+
+def test_superset_does_not_replace_with_ineligible_line():
+    # (c) 使えない多い線は取らない: (a) と同じ金具の並びだが、地図は盤の列のうち
+    # 手前の面の帯（x=0.65〜1.15）と奥の面の帯（x=1.65〜1.75）だけが塞がり、奥の
+    # 線の西（盤の中の通路に当たる所）は空き。そのため奥の線（11 個）は面の線でも
+    # 盤越しの奥の線でもなく使えない（_eligible が偽）。使える 5 個の線（奥の線の
+    # 帯のうち東へずれた金具を含むもの）が先に選ばれ、より多い奥の線は使えな
+    # いので取り替えない。
+    lugs = _super_lugs(3) + [lug(1.650001, -0.1, Pose(3, -0.1, 0))]
+    # 奥の線の 1 個（y=1.15）を東へ 0.06 m ずらす: 斜めの線の帯にその金具を入れない
+    # （斜めの線が 4 個のままになる）。奥の線（11 個）はこの金具を含まない。
+    lugs = [lug(1.66, l.y, l.first_pose) if (round(l.x, 6) == 1.6 and round(l.y, 6) == 1.15) else l
+            for l in lugs]
+    grid = make_grid([(0.65, -0.4, 1.15, 3.9), (1.65, -0.4, 1.75, 3.9)])
+    lines = core._lug_lines(lugs, grid, P)
+    assert sorted(len(l.members) for l in lines) == [1] * 7 + [6, 12]
+    panels = estimate_panels(lugs, grid, [], P)
+    assert len(panels) == 6
+    assert all(not pn.depth_measured for pn in panels)
