@@ -899,6 +899,7 @@ class Runner:
     def _set_layout(self, snap, result: Optional[SsResult],
                         th_req: Optional[core.ThStatus]) -> None:
         prev_panels = list(self._core_panels.values())
+        prev_by_id = {pn.panel_id: pn for pn in prev_panels}
         self._layout_panels, self._core_panels, self._rows, self._unseen = [], {}, [], []
         self._layout_map_id = th_req.map_instance_id if th_req is not None else (
             snap.th.map_instance_id if snap.th is not None else "")
@@ -926,6 +927,7 @@ class Runner:
             cps.append(core.Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m,
                                   pn.front_length_m, pn.depth_measured, pn.lugs,
                                   pn.top_height_m))
+        cps = self._keep_measured(prev_by_id, cps)
         self._rows = core.group_rows(cps, self.p.row_yaw_tol_rad, self.p.row_gap_max_m)
         row_of = {pid: f"R{i + 1}" for i, r in enumerate(self._rows) for pid in r}
         for cp in cps:
@@ -1134,18 +1136,13 @@ class Runner:
                     if l.conf >= self.p.lug_conf_min]
         self._lug_ledger = core.merge_lugs(self._lug_ledger, new_lugs, self.p, first_pose=req)
         prev = list(self._core_panels.values())
+        prev_by_id = {pn.panel_id: pn for pn in prev}
         panels = core.estimate_panels(self._lug_ledger, self._lug_grid(), prev, self.p)
-        cur = next((pn for pn in panels if pn.panel_id == self._cur), None)
-        if cur is None:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
-        if self._cur_side == "back" and not cur.depth_measured:
-            self._skip(SkipEvent.TOP_NOT_FOUND)
-            return
         # 作り直した盤のうち、ID を引き継いだ盤は新しい値で置き換え、新しく出た盤は
         # 新しい ID を付けて足す（SURVEY と同じ）。作り直しで出なくなった盤は、
         # 選択と回る順・結果がその ID を持っているので前の値のまま残す。
         # 列（group_rows）も作り直して配信し直す。回る順（待ちの並び）は変えない。
+        # 奥行きが測れた盤を、奥行きの測れていない推定で置き換えない（WP-AUTO-27）。
         fresh = []
         for pn in panels:
             if pn.panel_id:
@@ -1157,6 +1154,15 @@ class Runner:
                 fresh.append(core.Panel(f"P{self._panel_seq:03d}", pn.x, pn.y, pn.front_yaw,
                                         pn.front_half_m, pn.front_length_m, pn.depth_measured,
                                         pn.lugs, pn.top_height_m))
+        fresh = self._keep_measured(prev_by_id, fresh)
+        # 今の盤の判定は残した前の値で見る（WP-AUTO-27）
+        cur = next((pn for pn in fresh if pn.panel_id == self._cur), None)
+        if cur is None:
+            self._skip(SkipEvent.TOP_NOT_FOUND)
+            return
+        if self._cur_side == "back" and not cur.depth_measured:
+            self._skip(SkipEvent.TOP_NOT_FOUND)
+            return
         fresh_ids = {pn.panel_id for pn in fresh}
         for pn in fresh:
             self._core_panels[pn.panel_id] = pn
@@ -1169,6 +1175,21 @@ class Runner:
             views.append(self._lug_view(pn, row_of.get(pn.panel_id, "")))
         self._layout_panels = views
         self._enter("AT_PANEL")
+
+    @staticmethod
+    def _keep_measured(prev_by_id: Dict[str, core.Panel],
+                         fresh: List[core.Panel]) -> List[core.Panel]:
+        """奥行きが測れた前の盤を、測れていない推定で置き換えない（WP-AUTO-27）。
+
+        前の盤（ID を引き継いだ盤）が depth_measured 真で新しい盤が偽なら、前の値
+        （中心・向き・幅・奥行き・lugs・高さすべて）のまま残す。前が偽で新しいのが真、
+        どちらも真、どちらも偽は今までどおり新しい値で置き換える。"""
+        out = []
+        for pn in fresh:
+            old = prev_by_id.get(pn.panel_id)
+            out.append(old if (old is not None and old.depth_measured
+                               and not pn.depth_measured) else pn)
+        return out
 
     def _ordered_pids(self, fresh: List[core.Panel]) -> List[str]:
         """配置図の盤の並び（今あった順に、新しい盤を末尾に足す）。"""
