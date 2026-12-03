@@ -220,6 +220,88 @@ def test_estimate_id_carried_over():
     assert panels[0].panel_id == "P007"
 
 
+# WP-AUTO-26 の場面（架空の値。期待値は場面の値から手で書く）
+# 背中合わせの盤: 中心 (1,0)・幅 1.0・奥行き 1.0。手前の線 x=0.6・奥の線 x=1.4。
+# 見えた回数（LedgerLug.count）が多い線を正面にする。手前の回数が多い台帳では
+# 正面の向きは π（-x 側）、奥の回数が多い台帳では 0（+x 側）になる。
+def _flip_lugs(front_count, back_count):
+    front = [LedgerLug(0.6, -0.4, None, 1.0, front_count, Pose(0, 0, 0)),
+             LedgerLug(0.6, 0.4, None, 1.0, front_count, Pose(0, 0, 0))]
+    back = [LedgerLug(1.4, -0.4, None, 1.0, back_count, Pose(3, 0, math.pi)),
+            LedgerLug(1.4, 0.4, None, 1.0, back_count, Pose(3, 0, math.pi))]
+    return front + back
+
+
+def test_estimate_flip_inherits_id_and_front_yaw():
+    # 手前の回数が多い台帳で推定して ID を付け、次に奥の回数を手前より多くした
+    # 台帳で前の盤を渡して推定し直す。同じ ID・同じ正面の向き・同じ中心になる。
+    # 前の盤: 中心 (1,0)・正面の向き π・front_half_m 0.5（奥行き 1.0）・幅 1.0。
+    prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 1.0, True, 4, 2.35)]
+    panels = estimate_panels(_flip_lugs(1, 5), make_grid(PANEL_OCC), prev, P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.panel_id == "P007"
+    assert abs(pn.x - 1.0) < 0.01 and abs(pn.y - 0.0) < 0.01
+    assert abs(pn.front_yaw - math.pi) < 1e-6     # π 回して前の正面の向きで出す
+    assert abs(2 * pn.front_half_m - 1.0) < 0.01
+    assert abs(pn.front_length_m - 1.0) < 0.01
+    assert pn.depth_measured and pn.lugs == 4
+
+
+def test_estimate_flip_without_prev_uses_majority_line():
+    # 前の盤が無いときは今までどおり見えた回数の多い線を正面にする。
+    front = estimate_panels(_flip_lugs(5, 1), make_grid(PANEL_OCC), [], P)
+    assert len(front) == 1
+    assert abs(front[0].front_yaw - math.pi) < 1e-6
+    assert abs(front[0].x - 1.0) < 0.01 and abs(front[0].y - 0.0) < 0.01
+    back = estimate_panels(_flip_lugs(1, 5), make_grid(PANEL_OCC), [], P)
+    assert len(back) == 1
+    assert abs(back[0].front_yaw) < 1e-6           # 回数を入れ替えると向きが π 違う
+    assert abs(back[0].x - 1.0) < 0.01 and abs(back[0].y - 0.0) < 0.01
+
+
+def test_estimate_one_prev_id_only_to_nearest_panel():
+    # 差し戻し（WP-AUTO-26）（架空の値。期待値は場面の値から手で書く）
+    # 前の盤の正面の辺の中点 (0.5, 0) に対して、正面の辺で合う盤と背面の辺で
+    # 合う盤の 2 面が出る。2 面とも重なりで落ちない（列に沿った中心の差 0.28 m
+    # は幅 0.5 m の半分 0.25 m を超える）。前の盤の ID は距離が最も近い 1 面
+    # （背面の辺で一致する盤。距離 0）にだけ付き、ほかの盤は空になる。
+    # 盤 A: 西の線だけ（金具 x=0.6・y=0.28±0.15）。正面の辺の中点 (0.5, 0.28)。
+    # 盤 B: 東の線だけ（金具 x=1.4・y=0±0.15）。背面の辺の中点 (0.5, 0)。
+    # いずれも奥行きは地図の見当（1.0 m ほど。front_half_m は 0.475〜0.5 になる）。
+    lugs = [LedgerLug(0.6, 0.13, None, 1.0, 5, Pose(-3, 0.28, 0)),
+            LedgerLug(0.6, 0.43, None, 1.0, 5, Pose(-3, 0.28, 0)),
+            LedgerLug(1.4, -0.15, None, 1.0, 5, Pose(3, 0, math.pi)),
+            LedgerLug(1.4, 0.15, None, 1.0, 5, Pose(3, 0, math.pi))]
+    grid = make_grid([(0.5, -0.25, 1.5, 0.55)])
+    without_prev = estimate_panels(lugs, grid, [], P)
+    assert len(without_prev) == 2
+    # 前の盤: 中心 (1,0)・正面の向き π・front_half_m 0.5 なので正面の辺の中点は (0.5, 0)
+    prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 0.5, True, 2, 2.35)]
+    panels = estimate_panels(lugs, grid, prev, P)
+    assert len(panels) == 2
+    assert sum(1 for pn in panels if pn.panel_id == "P007") == 1
+    nearest = [pn for pn in panels if pn.panel_id == "P007"][0]
+    assert abs(nearest.x - 1.0) < 0.05 and abs(nearest.y - 0.0) < 0.01
+    # 背面の辺で合ったので前の盤の正面の向き（π）で出す
+    assert abs(nearest.front_yaw - math.pi) < 1e-6
+    other = [pn for pn in panels if pn.panel_id != "P007"][0]
+    assert other.panel_id == ""
+    assert abs(other.y - 0.28) < 0.01
+    assert abs(other.front_yaw - math.pi) < 1e-6
+
+
+def test_estimate_front_match_does_not_rotate():
+    # 正面の辺の中点で合う場合は今までどおり（向きを回さない）。
+    prev = [Panel("P007", 1.0, 0.0, math.pi, 0.5, 1.0, True, 4, 2.35)]
+    panels = estimate_panels(_flip_lugs(5, 1), make_grid(PANEL_OCC), prev, P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.panel_id == "P007"
+    assert abs(pn.front_yaw - math.pi) < 1e-6
+    assert abs(pn.x - 1.0) < 0.01 and abs(pn.y - 0.0) < 0.01
+
+
 def test_estimate_height_from_lug_ring():
     lugs = [lug(0.8, -0.4, Pose(0, 0, 0), height=2.39), lug(0.8, 0.4, Pose(0, 0, 0), height=2.39)]
     panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], P)
