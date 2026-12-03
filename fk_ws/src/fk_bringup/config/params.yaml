@@ -33,6 +33,7 @@ auto_runner:
     ss_max_distance_m: 0.0
     recheck_span_rad: 3.1416
     recheck_match_max_m: 0.3
+    estimate_timeout_s: 10.0
     arm_reach_m: 1.76
     front_approach_min_m: 0.58
     corner_inset_m: 0.1

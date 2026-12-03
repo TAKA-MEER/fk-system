@@ -71,6 +71,8 @@ class Params:
     recheck_span_rad: float = 3.1416
     ss_retry_max: int = 2
     recheck_match_max_m: float = 0.3
+    # 盤前の作り直しの計算を待つ上限（names.md §5。WP-AUTO-28）。過ぎたらその訪問を top_not_found
+    estimate_timeout_s: float = 10.0
     # 背面側への回り込み（names.md §5。WP-AUTO-10 で足した）
     arm_reach_m: float = 1.76
     front_approach_min_m: float = 0.58

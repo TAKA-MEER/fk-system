@@ -14,6 +14,7 @@ ss の口は、ros_ss=True のとき本物 (RosSsPort) を作る。渡されな�
 import dataclasses
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
 import rclpy
@@ -57,6 +58,28 @@ _NODE_PARAMS = {
 
 def now_ms() -> float:
     return time.monotonic() * 1000.0
+
+
+class ThreadEstimateProxy:
+    """盤前の推定を作業用のスレッドで回す口（WP-AUTO-28）。
+    submit(fn) -> Future・poll(handle) -> (done, result)。例外は結果として返す。"""
+
+    def __init__(self, max_workers=1):
+        self._executor = ThreadPoolExecutor(max_workers=max_workers)
+
+    def submit(self, fn):
+        return self._executor.submit(fn)
+
+    def poll(self, handle):
+        if not handle.done():
+            return (False, None)
+        try:
+            return (True, handle.result())
+        except Exception as e:      # noqa: BLE001 失敗も結果として返し、状態機械で捨てる
+            return (True, e)
+
+    def shutdown(self):
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
 
 def yaw_of(q) -> float:
@@ -140,7 +163,8 @@ class RosThPort(ThPort):
 
 
 class AutoRunner(Node):
-    def __init__(self, lift=None, ss=None, arm=None, pre_step=(), ros_ss=False, ros_lift=False, **kwargs):
+    def __init__(self, lift=None, ss=None, arm=None, pre_step=(), ros_ss=False, ros_lift=False,
+                 estimate_proxy=None, **kwargs):
         """lift・ss: 昇降機・ss の口（渡されなければ None）。pre_step: step の前に now_ms を渡して
         呼ぶ関数（試験で偽の口の時刻を進める）。ros_ss=True なら本物の ss の口 (RosSsPort) を
         作る（ss= が渡されたときはそちらが勝つ。既存の試験は ss=FakeSs(...) のまま使える）。
@@ -177,8 +201,12 @@ class AutoRunner(Node):
         self._cp = self._params()
         # WAIVER(demo): W-1 起動時にバイパスの値をログに出す（DetailedDesign-auto.md §2.3）。
         self.get_logger().info(f"mechanism_bypass={self._cp.mechanism_bypass}")
+        # WP-AUTO-28: 推定は作業用のスレッドで回し、状態機械は回り続ける（生存確認を止めない）
+        self._estimate_proxy = estimate_proxy if estimate_proxy is not None \
+            else ThreadEstimateProxy(max_workers=1)
         self.runner = Runner(self._th, lift, ss, arm if arm is not None else NoMechanism(self._cp),
-                             self._cp, command_id_prefix=_startup_prefix())
+                             self._cp, command_id_prefix=_startup_prefix(),
+                             estimate_proxy=self._estimate_proxy)
 
         self._hb_pub = self.create_publisher(MeasureHeartbeat, '/measure/heartbeat', QOS_HEARTBEAT)
         self._state_pub = self.create_publisher(AutoState, '/fk/auto/state', QOS_LATCHED)
@@ -325,6 +353,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        node._estimate_proxy.shutdown()
         if node._lift_port is not None:
             node._lift_port.close()   # 受信スレッドを止める（auto_runner を止めたら止まる）
         node.destroy_node()
