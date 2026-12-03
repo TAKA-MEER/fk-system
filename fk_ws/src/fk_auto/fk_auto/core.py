@@ -1437,14 +1437,34 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             single_found.append((sline, lug, dist_line))
         cand["pair_candidates"] = found
         cand["single_candidates"] = single_found
+    # WP-AUTO-32: 奥の対の候補がちょうど 1 つのとき、その 1 個の奥の対の線と
+    # 手前の線の間の 1 個（2 つの線の間・見えた回数が明らかに少ない）を
+    # L 字の奥の 1 個の候補として数えない。盤の天面に 1 回だけ見えた偽の金具が
+    # 10 回見えた 4 個と並んで候補を 2 つにし、結びを止めるのを防ぐ。
+    def _effective_singles(cand):
+        found = cand["pair_candidates"]
+        singles = cand["single_candidates"]
+        if len(found) != 1:
+            return singles
+        other, opair, pair_dist = found[0]
+        counts = (cand["pair"][0].count, cand["pair"][1].count,
+                  opair[0].count, opair[1].count)
+        lo = min(counts)
+        return [ent for ent in singles
+                if not (pair_dist - ent[2] >= p.lug_match_width_m
+                        and 2 * ent[1].count < lo)]
     bound = {}      # index -> dict(back_pair, back_line, dist, single)
     for ci, cand in enumerate(cands):
-        found, single_found = cand["pair_candidates"], cand["single_candidates"]
+        found = cand["pair_candidates"]
+        single_found = _effective_singles(cand)
         if len(found) == 1 and not single_found:
             other, opair, dist_line = found[0]
             oi = cand_index.get((id(other), id(opair[0]), id(opair[1])))
-            if oi is not None and len(cands[oi]["pair_candidates"]) != 1:
-                continue    # 向こうから見ると候補が 2 つ以上（取り違え側）
+            if oi is not None:
+                if len(cands[oi]["pair_candidates"]) != 1:
+                    continue    # 向こうから見ると候補が 2 つ以上（取り違え側）
+                if _effective_singles(cands[oi]):
+                    continue    # 向こう側でも奥の 1 個が残る（WP-AUTO-32）
             bound[ci] = dict(back_pair=opair, back_line=other, dist=dist_line, single=None,
                              other_index=oi)
         elif len(found) == 0 and len(single_found) == 1:
