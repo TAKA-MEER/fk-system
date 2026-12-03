@@ -164,5 +164,6 @@ services:
                -e 's/^    lift_port:.*/    lift_port: 18080/' \
                -e 's/^    mechanism_bypass:.*/    mechanism_bypass: true/' \
                -e 's|^    diag_dir:.*|    diag_dir: "/tmp/fk_diag"|' \
-               -e 's/^    diag_map:.*/    diag_map: true/' "$$PARAMS"
+               -e 's/^    diag_map:.*/    diag_map: true/' \
+               -e 's/^    ss_status_stale_ms:.*/    ss_status_stale_ms: 3000.0/' "$$PARAMS"
         exec ros2 launch fk_bringup fk.launch.py
