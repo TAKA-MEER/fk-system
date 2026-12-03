@@ -57,7 +57,7 @@ def test_slow_estimate_does_not_break_heartbeat(harness):
     h = harness
     beats = []
     qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE,
-                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+                     durability=DurabilityPolicy.VOLATILE)
     h.probe.create_subscription(MeasureHeartbeat, '/measure/heartbeat',
                                lambda m: beats.append(time.monotonic()), qos)
     h.enter_auto()
