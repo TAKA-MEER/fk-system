@@ -1231,36 +1231,51 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
     # 前の盤の正面の辺の中点から recheck_match_max_m 以内。背面の辺で合ったときは
     # 前の盤の正面の向きで出すため front_yaw を π 回す。中心・front_half・
     # front_length・depth_measured・lugs・高さは変えない）
+    # 前の盤の 1 つの ID は新しい盤のうち距離が最も近い 1 面にだけ付ける
+    # （同じ ID が 2 面に付くと、選択と結果が 1 つの ID で 2 面を指す）。
     prev_fronts = []
     for prev in prev_panels:
         fx, fy = math.cos(prev.front_yaw), math.sin(prev.front_yaw)
         prev_fronts.append((prev.panel_id, prev.x + prev.front_half_m * fx,
                             prev.y + prev.front_half_m * fy))
-    for idx, pn in enumerate(panels):
-        if not keep[idx]:
-            continue
+    kept = [(idx, pn) for idx, pn in enumerate(panels) if keep[idx]]
+    # (新しい盤, 前の盤, 距離) の組を距離の小さい順に並べ、どちらもまだ使っていない
+    # 組から確定する（貪欲に割り当てる。距離が同じ組は前の盤の ID と新しい盤の
+    # 中心・向きで順序を決めるので、新しい盤の入力順に依らない）
+    candidates = []
+    for idx, pn in kept:
         fx, fy = math.cos(pn.front_yaw), math.sin(pn.front_yaw)
         front_cx, front_cy = pn.x + pn.front_half_m * fx, pn.y + pn.front_half_m * fy
         back_cx, back_cy = pn.x - pn.front_half_m * fx, pn.y - pn.front_half_m * fy
-        pid = ""
-        best = None
-        best_back = False
         for prev_id, px, py in prev_fronts:
             dd_front = math.hypot(front_cx - px, front_cy - py)
-            if dd_front <= p.recheck_match_max_m and (best is None or dd_front < best):
-                best, pid, best_back = dd_front, prev_id, False
+            if dd_front <= p.recheck_match_max_m:
+                candidates.append((dd_front, prev_id, pn.x, pn.y, pn.front_yaw,
+                                   False, idx))
             dd_back = math.hypot(back_cx - px, back_cy - py)
-            if dd_back <= p.recheck_match_max_m and (best is None or dd_back < best):
-                best, pid, best_back = dd_back, prev_id, True
-        if pid and best_back:
+            if dd_back <= p.recheck_match_max_m:
+                candidates.append((dd_back, prev_id, pn.x, pn.y, pn.front_yaw,
+                                   True, idx))
+    candidates.sort(key=lambda c: (c[0], c[1], c[2], c[3], c[4], c[5]))
+    assigned = {}   # idx -> (pid, best_back)
+    used_prev = set()
+    for dd, prev_id, _x, _y, _yaw, is_back, idx in candidates:
+        if idx in assigned or prev_id in used_prev:
+            continue
+        assigned[idx] = (prev_id, is_back)
+        used_prev.add(prev_id)
+    for idx, pn in kept:
+        if idx not in assigned:
+            out.append(pn)
+            continue
+        pid, best_back = assigned[idx]
+        if best_back:
             out.append(Panel(pid, pn.x, pn.y, wrap_angle(pn.front_yaw + math.pi),
                              pn.front_half_m, pn.front_length_m, pn.depth_measured,
                              pn.lugs, pn.top_height_m))
-        elif pid:
+        else:
             out.append(Panel(pid, pn.x, pn.y, pn.front_yaw, pn.front_half_m, pn.front_length_m,
                              pn.depth_measured, pn.lugs, pn.top_height_m))
-        else:
-            out.append(pn)
     return out
 
 
