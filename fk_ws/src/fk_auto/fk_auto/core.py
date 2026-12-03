@@ -952,8 +952,9 @@ def _back_to_back(lines: Sequence[_LugLine], grid: Grid, p: Params,
     {id(line): (outward, [counterpart lugs])}。平行な別の線が
     panel_depth_min_m〜panel_depth_max_m の距離にあれば背中合わせとし、外向きは
     相手の線と逆の側（相手の線からこの線への法線）にする。候補が複数あれば
-    距離の最も近い線で外向きを決める。対の内側の確かめ（段 3）には、距離の
-    範囲内にある全候補の金具を使う。2 つの線の間の地図に空きのマスがあれば
+    対の揃う数が最も多い線（同点は距離の最も近い線）で外向きを決める。
+    対の内側の確かめ（段 3）には、対の揃う数が 1 以上の候補と選んだ相手の
+    金具だけを使う（WP-AUTO-30）。2 つの線の間の地図に空きのマスがあれば
     背中合わせにしない（§2.9 の段 5 の先頭の文。線の中点どうしの線分で見る）。
     """
     ctx = _b2b_context(lines, _cache)
@@ -1089,10 +1090,13 @@ def _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache):
         return None
     # 距離の順。同じ距離は元の線の順（窓の順で走査したので、順でそろえる）
     found.sort(key=lambda e: (e[0], e[1]))
+    match_counts = {}
     if len(found) >= 2:
         # 候補が 2 本以上なら、対の揃う数が最も多い線を相手にする（WP-AUTO-30）。
         # 揃う数が同じなら近い線（さらに同じなら元の線の順）。
-        scored = [(-_match_pair_count(line, other, p, _cache, line_keys), dist, oidx, other)
+        for dist, oidx, other in found:
+            match_counts[id(other)] = _match_pair_count(line, other, p, _cache, line_keys)
+        scored = [(-match_counts[id(other)], dist, oidx, other)
                   for dist, oidx, other in found]
         scored.sort(key=lambda e: (e[0], e[1], e[2]))
         nearest = scored[0][3]
@@ -1101,8 +1105,17 @@ def _b2b_one(line, lines, ctx, grid, p, _cache, _between_cache):
     ox, oy = cents[id(nearest)]
     sign = 1.0 if (cx - ox) * nx + (cy - oy) * ny >= 0.0 else -1.0
     outward = math.atan2(sign * ny, sign * nx)
+    # 段 3 の「2 面を混ぜた対を捨てる」で数える相手の金具は、対の揃う数が 1 以上の
+    # 候補の線と、選んだ相手の線の金具だけにする（WP-AUTO-30 差し戻し）。揃わない
+    # 偽の並びの金具が本物の対の内側に入って、本物の対が捨てられるのを防ぐ。
     counterparts = []
+    seen_other = set()
     for _, _, other in found:
+        if id(other) in seen_other:
+            continue
+        if len(found) >= 2 and match_counts.get(id(other), 0) < 1 and other is not nearest:
+            continue
+        seen_other.add(id(other))
         counterparts.extend(other.members)
     return (outward, counterparts)
 
