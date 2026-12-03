@@ -24,6 +24,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from fk_auto import core
+from fk_auto.diag import make_diag
 from fk_auto.ports import NoMechanism, ThPort, ThReply, ThResult
 from fk_auto.ros_ss import RosSsPort
 from fk_auto.runner import Runner, _startup_prefix
@@ -204,9 +205,13 @@ class AutoRunner(Node):
         # WP-AUTO-28: 推定は作業用のスレッドで回し、状態機械は回り続ける（生存確認を止めない）
         self._estimate_proxy = estimate_proxy if estimate_proxy is not None \
             else ThreadEstimateProxy(max_workers=1)
+        # WP-AUTO-29: diag_dir があるときだけ調べ物の記録を書く（実機の既定は空＝書かない）
+        self._diag = make_diag(self._cp.diag_dir)
+        if self._diag is not None:
+            self.get_logger().info(f"diag: {self._diag.path}")
         self.runner = Runner(self._th, lift, ss, arm if arm is not None else NoMechanism(self._cp),
                              self._cp, command_id_prefix=_startup_prefix(),
-                             estimate_proxy=self._estimate_proxy)
+                             estimate_proxy=self._estimate_proxy, diag=self._diag)
 
         self._hb_pub = self.create_publisher(MeasureHeartbeat, '/measure/heartbeat', QOS_HEARTBEAT)
         self._state_pub = self.create_publisher(AutoState, '/fk/auto/state', QOS_LATCHED)
@@ -232,6 +237,8 @@ class AutoRunner(Node):
             # bool は int の subclass なので先に見る（int/float の変換に通すと bool が消える）
             if isinstance(default, bool):
                 kw[f.name] = bool(v)
+            elif isinstance(default, str):
+                kw[f.name] = str(v)
             elif isinstance(default, int):
                 kw[f.name] = int(v)
             else:
@@ -354,6 +361,8 @@ def main(args=None):
         pass
     finally:
         node._estimate_proxy.shutdown()
+        if node._diag is not None:
+            node._diag.close()
         if node._lift_port is not None:
             node._lift_port.close()   # 受信スレッドを止める（auto_runner を止めたら止まる）
         node.destroy_node()
