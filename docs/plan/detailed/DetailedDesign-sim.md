@@ -164,6 +164,7 @@ th の 8-g の受け手が th の作業ブランチに揃った（`fk_ws/sim/th_
 | 下端 | hve の偽物が下端を自分で立てる（hve `WP-LIFTUI-08`。2026-11-24 マージ `c798949`）。`hve_up.sh` は hve のリポジトリをそのまま使うので、道具の側で `bottom` を立てない |
 | 道具 `tools/sim_auto_check/` | 一式が起きたあと: th が `IDLE`・本システムの生存確認が届く → `ui.goto` → 本システムに「開始」（`auto.begin`）→ 配置図（`/fk/auto/layout`）を待つ → 盤を選んで `auto.start` → 結果（`/fk/auto/results`）と `AutoState` を記録 → シーンの正解（`scene.json`）と盤の対応を比べる。止まった・断られたときは th と本システムの理由を残して終える。**本システムの `gate_reason` は、同じ理由が `gate_reject_hold_s`（10 s）続いたときだけ「断られた」として終える**（2026-12-02。盤に着いた直後に th がまだ `ALIGN` の間、一瞬 `th_not_waiting` が出て、そこで打ち切っていた。`WP-SIM-15`）。**本システムの画面（`WP-AUTO-04`）が無いあいだは、画面の代わりに在席 `/ui/active_screen`（`S-60`・2 Hz。形は [DetailedDesign-web.md](DetailedDesign-web.md) §5.4）を出す**（出さないと th が `speed_limit stop` で機体を動かさない。th の知らせ 2026-11-24）。**`meas.goal` の前に th の `pose_valid` が真になるのを待つのは本システムの役目**（道具では補わない。補わないと動かないなら食い違いとして残す） |
 | 合格 | `public_room` で選んだ盤を回り切り、結果が「済み」か「飛ばした・`no_mechanism`」（バイパス中）。止まらずに最後の盤の前で指示待ちになる。th の `/measure/status` と本システムの `AutoState` の食い違いを記録する |
+| 終わりの判定（2026-12-03 足した。`WP-SIM-16`） | 本システムが `FINISH` になったら、**結果（`/fk/auto/results`）が 10 s 変わらなくなるまで待ってから**合否を決める（背面側の訪問は正面側の結果のあとに足されるので、盤の名前だけで「全部届いた」とみなすと最後の背面側の結果の前に終える。fk の sim で起きた）。合否は盤と側（`front`・`back`）の組で見る。盤の対応の表は、**見えていた盤だけでなくシーンのすべての盤**と比べ、いちばん近い盤の名前（`label`）とずれを出す（最初の置き場で見えていなかった盤を誤って対応させない） |
 | `sim_up.sh` の直し | ss を起こすところの代役の `docker`（Git Bash・Docker Desktop 向け。`ce3dba1`）は、その環境のときだけ入れる（この PC の Ubuntu では入れない）。`BLENDER` の既定も同じ |
 | 本物の th で分かったこと | th に知らせる（食い違いは th の作業ブランチにいるうちに直してもらう）。本システム側の直しは別のパケット |
 
