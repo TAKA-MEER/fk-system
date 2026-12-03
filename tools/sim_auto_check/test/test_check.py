@@ -259,3 +259,44 @@ def test_format_failures_lists_failed_side():
                {"panel_id": "A", "result": "SKIPPED", "reason": "no_path",
                 "side": "back"}]
     assert format_failures(results, ["A"]) == ["A: back SKIPPED/no_path"]
+
+
+def test_table_matches_layout_against_all_scene_panels():
+    # WP-SIM-16: 対応の表は見えていた盤だけでなくシーンのすべての盤と比べる。
+    # 見えていなかった盤のすぐそばに推定された盤が、その盤に対応する
+    # （見えていた別の盤に対応しない）。
+    from check import expected_visible, match_layout_to_truth, table_truths
+    scene = {"robot": {"pose": [5.0, 4.0, 0.0],
+                       "visible_panels": ["P001", "P002"]},
+             "panels": TRUTHS}  # P004（3, 3）は見えていない
+    assert expected_visible(scene) == ["P001", "P002"]
+    assert [p["id"] for p in table_truths(scene)] == \
+        ["P001", "P002", "P003", "P004"]
+    layout = [{"panel_id": "L1", "x": 3.02, "y": 3.0}]  # P004 のすぐそば
+    rows = match_layout_to_truth(layout, table_truths(scene))
+    assert rows[0]["truth_id"] == "P004"
+    assert rows[0]["truth_id"] not in ("P001", "P002")
+    assert abs(rows[0]["center_err_m"] - 0.02) < 1e-9
+
+
+def test_run_py_passes_results_settle_and_all_panels_table():
+    # run.py が沈黙の係数と盤の対応の表の比べ先を渡していること。
+    # 渡さなくなった・比べ先を見えていた盤に戻す壊し方で落ちる。
+    import ast
+    run_path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "run.py")
+    with open(run_path, encoding="utf-8") as f:
+        src = f.read()
+    assert "--results-settle-s" in src
+    assert "ResultsSettle(args.results_settle_s)" in src
+    assert "table_truths(scene)" in src
+    tree = ast.parse(src)
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name)
+             and n.func.id == "classify_end"]
+    assert calls, "classify_end の呼び出しが無い"
+    for call in calls:
+        keywords = {k.arg for k in call.keywords if k.arg}
+        assert "results_settle" in keywords, \
+            "classify_end へ results_settle を渡していない"

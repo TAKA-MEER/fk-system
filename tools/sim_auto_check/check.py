@@ -80,6 +80,18 @@ def format_missing(rows):
     return [f"欠け {row['truth_id']}: 置き場から {row['distance_m']:.3f} m" for row in rows]
 
 
+def table_truths(scene):
+    """盤の対応の表に使う正解（`scene.json` の `panels` 全部）。
+
+    見えていた盤（`expected_visible`）だけでなく、シーンのすべての盤と
+    比べる（WP-SIM-16）。置き場を変えると、見えていなかった本物の盤を
+    離れた別の盤に誤って対応させうるため。
+    「見えるはずの盤が配置図に無い」（`missing_visible`）は見えていた盤
+    だけで見る（従来どおり）。
+    """
+    return list((scene or {}).get("panels", []))
+
+
 def count_results(results):
     """結果の数え方。`DONE` と `SKIPPED` は別に数える（混ぜない）。"""
     counts = {"DONE": 0, "SKIPPED": 0, "other": 0}
