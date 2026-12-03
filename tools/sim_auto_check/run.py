@@ -38,7 +38,9 @@ from check import (ACTIVE_SCREEN_PERIOD_S, active_screen_fields,  # noqa: E402
                    classify_end, count_results, DEFAULT_GATE_REJECT_HOLD_S,
                    DEFAULT_RESULTS_SETTLE_S, format_failures, format_missing,
                    format_table, GateRejectHold, match_layout_to_truth,
-                   missing_visible, ResultsSettle, table_truths)
+                   merged_results, merge_results, missing_visible,
+                   next_round_panels, ResultsSettle, should_start_next_round,
+                   table_truths)
 
 
 def main():
@@ -59,6 +61,9 @@ def main():
                     default=DEFAULT_RESULTS_SETTLE_S,
                     help="FINISH のあと結果がこの秒数変わらなくなったら合否を "
                          "決める [s]（WP-SIM-16）")
+    ap.add_argument("--rounds", type=int, default=1,
+                    help="FINISH のあとに増えた盤を選んで再開する回数（WP-SIM-17）。"
+                         "既定 1 は今までどおり 1 回だけ")
     args = ap.parse_args()
 
     import rclpy
@@ -203,25 +208,58 @@ def main():
         if not (res and res.accepted):
             record("end", {"reason": "auto_start_rejected", **latest})
             return 2
-        # 6. 終わりまで記録し続ける
-        # gate_reason の保持の係数はループを通して持ち越し、時刻は今の時刻を
-        # 渡す（WP-SIM-15。渡さなければ一瞬の理由で rejected を返さない）。
-        # results_settle も同じく持ち越す（WP-SIM-16。FINISH のあと結果が
-        # 沈むまで running のまま待つ）。
-        gate_hold = GateRejectHold(args.gate_reject_hold_s)
-        results_settle = ResultsSettle(args.results_settle_s)
+        # 6-7. 終わりまで記録し続ける。FINISH で止まれば増えた盤で次の回を出す。
+        # gate_reason の保持の係数・results_settle は回ごとに作り直す
+        # （WP-SIM-15・WP-SIM-16）。時刻は今の時刻を渡す。
+        # `--panels` は 1 回目だけ（`selected`）。2 回目からは配置図の盤を
+        # 回ごとの選んだ盤で引いた新しい盤だけを選ぶ。
+        max_rounds = args.rounds if args.rounds and args.rounds >= 1 else 1
+        rounds = [list(selected)]
+        accumulated = {}
+
+        def collect_results():
+            return merged_results(merge_results(
+                accumulated, latest["results"].get("results", [])))
+
+        cls = "running"
         while time.time() < end:
-            rclpy.spin_once(node, timeout_sec=0.1)
-            results = latest["results"].get("results", [])
-            cls = classify_end(latest["state"], results, selected,
-                               now=time.time(), gate_hold=gate_hold,
-                               results_settle=results_settle)
-            if cls in ("finished_waiting", "finished_with_failures",
-                       "halted", "rejected"):
+            gate_hold = GateRejectHold(args.gate_reject_hold_s)
+            results_settle = ResultsSettle(args.results_settle_s)
+            while time.time() < end:
+                rclpy.spin_once(node, timeout_sec=0.1)
+                results = collect_results()
+                all_selected = [pid for rd in rounds for pid in rd]
+                cls = classify_end(latest["state"], results, all_selected,
+                                   now=time.time(), gate_hold=gate_hold,
+                                   results_settle=results_settle)
+                if cls in ("finished_waiting", "finished_with_failures",
+                           "halted", "rejected"):
+                    break
+            else:
+                cls = "timeout"
+            if cls == "timeout" or time.time() >= end:
                 break
-        else:
-            cls = "timeout"
-        results = latest["results"].get("results", [])
+            nxt = next_round_panels(
+                [p["panel_id"] for p in latest["layout"].get("panels", [])],
+                rounds)
+            if not should_start_next_round(cls, len(rounds), max_rounds, nxt):
+                break
+            record("next_round", {"round": len(rounds) + 1, "panels": nxt})
+            res = None
+            for _ in range(5):
+                req = AutoCommand.Request()
+                req.command, req.panel_ids = "auto.start", nxt
+                res = call(auto_cmd, req, min(end, time.time() + 10))
+                record("auto_start", {"accepted": bool(res and res.accepted),
+                                      "reject_reason": getattr(res, "reject_reason", "")})
+                if res and res.accepted:
+                    break
+                time.sleep(1.0)
+            if not (res and res.accepted):
+                break
+            rounds.append(list(nxt))
+        selected = [pid for rd in rounds for pid in rd]
+        results = collect_results()
         record("end", {"reason": cls, "counts": count_results(results), **latest})
         # 7. 正解との対応を表で出す
         with open(os.path.join(args.scene, "scene.json"), encoding="utf-8") as f:
@@ -239,7 +277,7 @@ def main():
         for line in lines:
             print(line)
         record("missing_visible", {"missing": missing})
-        summary = {"outcome": cls, "selected": selected,
+        summary = {"outcome": cls, "selected": selected, "rounds": rounds,
                    "counts": count_results(results), "table": lines,
                    "missing_visible": missing,
                    "th": latest["th"], "state": latest["state"]}

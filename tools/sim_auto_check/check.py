@@ -207,6 +207,63 @@ class ResultsSettle:
         return float(now) - self.since >= self.settle_s
 
 
+# --- WP-SIM-17: FINISH のあと、増えた盤を選んで続ける ---
+
+FINISH_ENDS = ("finished_waiting", "finished_with_failures")
+
+
+def next_round_panels(layout_panel_ids, selected_history):
+    """次の回で選ぶ盤。今の配置図の盤から、どの回でも選んでいないもの。
+
+    `layout_panel_ids` は今の配置図の盤 id 列。`selected_history` は
+    回ごとの選んだ盤の列（`[[...], [...]]`）。順は配置図の順。
+    選んだ盤を引かない（同じ盤を選び直さない）壊し方で落ちる試験を持つ。
+    """
+    chosen = set()
+    for round_ids in selected_history or []:
+        chosen.update(round_ids)
+    return [pid for pid in (layout_panel_ids or []) if pid not in chosen]
+
+
+def should_start_next_round(cls, round_count, max_rounds, next_panels):
+    """終わった回を次へ続けるか。純関数。
+
+    続けるのは、回が `FINISH` による終わり（`FINISH_ENDS`）で、回数が上限に
+    満たず、新しい盤があるときだけ。`halted`・`rejected`・`timeout`・
+    `running` のあとは続けない。
+    """
+    if cls not in FINISH_ENDS:
+        return False
+    if max_rounds is None or int(max_rounds) < 1:
+        return False
+    if int(round_count) >= int(max_rounds):
+        return False
+    return bool(next_panels)
+
+
+def merge_results(accumulated, latest_results):
+    """`/fk/auto/results` の集まりを、前の回分の残っている結果と合わせる。
+
+    本システムの結果は `auto.start` で消えない（`runner.py` が一覧を
+    持ち越す。`auto_runner` が全部を出し直す）ので、通常は最新だけで足りる。
+    けれど結果が消える側に変わっても、前の回の結果が合否・`counts`・
+    表から落ちないよう、盤と側の組で貯め合わせる。戻り値は盤・側の組を
+    キーにした辞書（初出の順を保つ）。
+    """
+    if accumulated is None:
+        accumulated = {}
+    for r in latest_results or []:
+        accumulated[(r.get("panel_id", ""), r.get("side", "") or "")] = dict(r)
+    return accumulated
+
+
+def merged_results(accumulated):
+    """貯め合わせた辞書を、従来の結果の列の形にする。"""
+    if not accumulated:
+        return []
+    return list(accumulated.values())
+
+
 def classify_end(state, results, selected_ids, *, now=None, gate_hold=None,
                  results_settle=None):
     """終わり方の分類。`run.py` の記録と表に出す。
