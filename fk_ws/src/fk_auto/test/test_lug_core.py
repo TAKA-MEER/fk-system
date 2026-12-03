@@ -710,3 +710,90 @@ def test_superset_does_not_replace_with_ineligible_line():
     panels = estimate_panels(lugs, grid, [], P)
     assert len(panels) == 6
     assert all(not pn.depth_measured for pn in panels)
+
+
+# WP-AUTO-32 の場面（架空の値。期待値は場面の値から手で書く）
+# 盤の天面の中ほどに 1 回だけ見えた偽の金具 1 個が、10 回ほど見えた手前と奥の
+# 4 個と並んで L 字の奥の 1 個の候補になり、奥の対との結びを止める。
+# 盤: 中心 (1.5,0)・幅 1.0・奥行き 2.0。手前の線 x=0.6・奥の線 x=2.4（線の距離 1.8 m）。
+# 手前の金具は (0.6,±0.4) を西の通路から、奥の金具は (2.4,±0.4) を東の通路から見ている。
+# 偽の金具は手前の対の片方（y=0.4）と列に沿って並ぶ（y=0.4）。
+WP32_OCC = [(0.5, -0.55, 2.55, 0.55)]
+
+
+def _wp32_lugs(spur_x, spur_count, count=10):
+    return [LedgerLug(0.6, -0.4, None, 1.0, count, Pose(0, -0.4, 0)),
+            LedgerLug(0.6, 0.4, None, 1.0, count, Pose(0, 0.4, 0)),
+            LedgerLug(2.4, -0.4, None, 1.0, count, Pose(3, -0.4, math.pi)),
+            LedgerLug(2.4, 0.4, None, 1.0, count, Pose(3, 0.4, math.pi)),
+            LedgerLug(spur_x, 0.4, None, 1.0, spur_count, Pose(0, 0.4, 0))]
+
+
+def test_single_guess_does_not_block_pair_binding():
+    # (a) 2 つの線の間（手前の線から 1.2 m・奥の線まで 0.6 m）に count=1 の金具 1 個。
+    # 奥の対と結ばれて 1 面で depth_measured が真になる（直す前は偽になる）。
+    # 奥行きは線の距離 1.8 + 2 × inset 0.1 = 2.0 m。
+    panels = estimate_panels(_wp32_lugs(1.8, 1), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+
+
+def test_single_guess_same_count_still_blocks():
+    # (b) 1 個の見えた回数が 4 個の最小（10）の半分以上（5）のときは今と同じく結ばない。
+    panels = estimate_panels(_wp32_lugs(1.8, 5), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    assert not panels[0].depth_measured
+    assert panels[0].lugs == 2
+    # 4 個の回数が揃っていない場面でも、どれよりも少なければ除く、で縛る。
+    # 手前が 10・奥が 20・1 個が 8 のとき、2 × 8 = 16 は奥の 20 より小さいが
+    # 手前の 10 ではない。1 個の回数をそのまま比べる（2 倍を外す）変異も縛る。
+    lugs = [LedgerLug(0.6, -0.4, None, 1.0, 10, Pose(0, -0.4, 0)),
+            LedgerLug(0.6, 0.4, None, 1.0, 10, Pose(0, 0.4, 0)),
+            LedgerLug(2.4, -0.4, None, 1.0, 20, Pose(3, -0.4, math.pi)),
+            LedgerLug(2.4, 0.4, None, 1.0, 20, Pose(3, 0.4, math.pi)),
+            LedgerLug(1.8, 0.4, None, 1.0, 8, Pose(0, 0.4, 0))]
+    panels = estimate_panels(lugs, make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    assert not panels[0].depth_measured
+    assert panels[0].lugs == 2
+
+
+def test_single_guess_outside_gap_still_blocks():
+    # (c) 1 個が奥の線とほぼ同じ距離（手前の線から 1.71 m・差 0.09 m が
+    # lug_match_width_m 0.1 m 未満）のときは、奥の側から見て 1 個が候補に
+    # ならない（奥の線から 0.09 m で panel_depth_min_m 未満）ため、main と
+    # 同じく奥の側から結んで測れている盤が出る。
+    panels = estimate_panels(_wp32_lugs(2.31, 1), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(pn.front_yaw) < 0.1
+
+
+def test_single_guess_back_side_binds_when_front_single_remains():
+    # 手前の対から見て L 字の 1 個の候補が残っても、奥の対の側から見て
+    # 候補が奥の対 1 つだけなら、向こうの候補数は奥の対だけで数える
+    # （L 字の 1 個は数えない。段 5）。1 個の見えた回数は 4 個と同じ 10 だが、
+    # 向こうの候補に数えないため奥の側から結ばれる。
+    panels = estimate_panels(_wp32_lugs(2.31, 10), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    pn = panels[0]
+    assert pn.depth_measured
+    assert pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(pn.front_yaw) < 0.1
+
+
+def test_single_guess_back_view_is_one_panel():
+    # (d) 奥の対の側から見ても同じ場面で盤が 2 面に分かれず 1 面だけ出る。
+    panels = estimate_panels(_wp32_lugs(1.8, 1), make_grid(WP32_OCC), [], P)
+    assert len(panels) == 1
+    assert panels[0].depth_measured
+    assert panels[0].lugs == 4
+    assert abs(panels[0].x - 1.5) < 0.05
+    assert abs(panels[0].y - 0.0) < 0.05
