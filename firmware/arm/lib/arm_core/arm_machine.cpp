@@ -136,7 +136,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         if (jog) {
           // 基準合わせが無くても寸動だけは受ける（§2）。最小のデューティで動く
           if (to_deploy) {
-            if (in.stow_sw_pressed) {
+            // 起こす向きはどこから始めても PRECHECK を通す（§6。格納位置からに限らない）
+            if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
               state_ = ArmState::PRECHECK;
               precheck_started_ms_ = now;
               precheck_entered_tick_ms_ = now;
@@ -144,8 +145,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
               move_kind_ = MoveKind::NORMAL;
               held_ = false;
               jog_ = true;
-            } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
-              start_move(true, false, true, now);
+              if (!have_ping_) {
+                last_ping_ms_ = now;
+              }
             }
           } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
             start_move(false, false, true, now);
@@ -154,7 +156,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
           // 基準合わせが済んでいない間は角度で動かない（§2）
           break;
         } else if (to_deploy) {
-          if (in.stow_sw_pressed) {
+          // 起こす向きはどこから始めても PRECHECK を通す（§6。格納位置からに限らない）
+          if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
             state_ = ArmState::PRECHECK;
             precheck_started_ms_ = now;
             precheck_entered_tick_ms_ = now;
@@ -165,8 +168,6 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
             if (!have_ping_) {
               last_ping_ms_ = now;
             }
-          } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
-            start_move(true, held, false, now);
           }
         } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
           start_move(false, held, false, now);
@@ -222,7 +223,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       const bool stale = !in.have_lift_state ||
                          elapsed(now, in.lift_state_at_ms, cfg_.lift_state_timeout_ms);
       const bool link_down = !(in.have_lift_state && in.lift.link == ArmTri::YES);
-      fi.lift_link_bad = stale || link_down;
+      // 起こしている間は out == YES も見る（§6。false / null なら LIFT_LINK）
+      const bool out_down = !(in.have_lift_state && in.lift.out == ArmTri::YES);
+      fi.lift_link_bad = stale || link_down || out_down;
     }
     const FaultReason f = check_faults(cfg_, fi);
     if (f != FaultReason::NONE) {
