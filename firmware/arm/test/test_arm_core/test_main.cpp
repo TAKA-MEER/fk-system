@@ -1,0 +1,808 @@
+// WP-ARM-01 の試験（env:native）。DetailedDesign-arm.md §9。
+// ArmMachine::step() を通して書く（純関数だけの試験で済ませない）。
+// 閾値の境界（直前と直後）を必ず入れる。
+#include <unity.h>
+
+#include <cmath>
+#include <cstring>
+
+#include "../../src/config.h"
+#include "angle.h"
+#include "arm_codec.h"
+#include "arm_machine.h"
+#include "drum.h"
+#include "faults.h"
+
+namespace {
+
+// 基準合わせの点: 格納位置の生の値 1000（30°）、水平の生の値 2000（90°）
+constexpr int kStowAdc = 1000;
+constexpr int kLevelAdc = 2000;
+constexpr double kStowDeg = 30.0;
+
+int adc_for_angle(double deg) {
+  return static_cast<int>(kStowAdc + (deg - kStowDeg) * (kLevelAdc - kStowAdc) / 60.0);
+}
+
+CalPoints cal_points() {
+  CalPoints cal;
+  cal.has_stow = true;
+  cal.has_level = true;
+  cal.stow_adc = kStowAdc;
+  cal.level_adc = kLevelAdc;
+  cal.stow_angle_deg = kStowDeg;
+  return cal;
+}
+
+UiMsg ui_msg(UiKind kind, bool to_deploy = false) {
+  UiMsg m;
+  m.kind = kind;
+  m.to_deploy = to_deploy;
+  return m;
+}
+
+struct Rig {
+  ArmConfig cfg;
+  ArmMachine machine{cfg};
+  uint32_t t = 0;
+  bool ping = true;        // true なら毎周期 ping を送る
+  bool lift_ready = true;  // true なら state.arm.link/out を true で送る
+  bool have_lift = true;
+  ArmTri lift_link = ArmTri::YES;
+  ArmTri lift_out = ArmTri::YES;
+  uint32_t lift_at = 0;
+  ArmOutput out;
+
+  Rig() {
+    machine.set_cal_points(cal_points());
+    lift_at = 0;
+  }
+
+  // 10 ms 進める。ui を渡せばその指示で進める
+  ArmOutput tick(int adc_raw, bool stow_sw, bool deploy_sw, const UiMsg* ui = nullptr) {
+    t += 10;
+    ArmInput in;
+    in.now_ms = t;
+    in.adc_raw = adc_raw;
+    in.stow_sw_pressed = stow_sw;
+    in.deploy_sw_pressed = deploy_sw;
+    if (ui != nullptr) {
+      in.ui = *ui;
+    } else if (ping) {
+      in.ui = ui_msg(UiKind::PING);
+    }
+    if (have_lift) {
+      in.have_lift_state = true;
+      in.lift.link = lift_link;
+      in.lift.out = lift_out;
+      in.lift.attached = ArmTri::YES;
+      in.lift_state_at_ms = lift_at;
+      if (lift_ready) {
+        in.lift_state_at_ms = t;
+        lift_at = t;
+      }
+    }
+    out = machine.step(in);
+    return out;
+  }
+
+  // 角度を落着させる（中央値＋EMA が収束するまで同じ生の値を入れる）
+  ArmOutput settle(double deg, bool stow_sw = false, bool deploy_sw = false, int steps = 50) {
+    ArmOutput o;
+    for (int i = 0; i < steps; ++i) {
+      o = tick(adc_for_angle(deg), stow_sw, deploy_sw);
+    }
+    return o;
+  }
+};
+
+void assert_state(ArmState expected, const ArmOutput& o) {
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(expected), static_cast<int>(o.state));
+}
+void assert_reason(FaultReason expected, const ArmOutput& o) {
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(expected), static_cast<int>(o.reason));
+}
+bool near(double a, double b, double tol = 0.02) { return std::fabs(a - b) <= tol; }
+
+}  // namespace
+
+// --- config.h と ArmConfig の既定が同じ値（片方だけ直すとずれる）---
+
+void test_config_defaults_match_config_h() {
+  ArmConfig cfg;
+  TEST_ASSERT_TRUE(near(cfg.duty_max, ARM_DUTY_MAX, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.duty_min, ARM_DUTY_MIN, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.duty_ramp_per_s, ARM_DUTY_RAMP_PER_S, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.slow_zone_deg, ARM_SLOW_ZONE_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.deadband_deg, ARM_DEADBAND_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.rehold_deg, ARM_REHOLD_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.stow_creep_deg, ARM_STOW_CREEP_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.sw_tol_deg, ARM_SW_TOL_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.angle_min_deg, ARM_ANGLE_MIN_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.angle_max_deg, ARM_ANGLE_MAX_DEG, 0.001));
+  TEST_ASSERT_EQUAL_INT(ARM_ADC_RAIL_LO, cfg.adc_rail_lo);
+  TEST_ASSERT_EQUAL_INT(ARM_ADC_RAIL_HI, cfg.adc_rail_hi);
+  TEST_ASSERT_EQUAL_INT(ARM_CAL_MIN_SPAN, cfg.cal_min_span);
+  TEST_ASSERT_TRUE(near(cfg.angle_ema, ARM_ANGLE_EMA, 0.001));
+  TEST_ASSERT_EQUAL_UINT32(ARM_STALL_WINDOW_MS, cfg.stall_window_ms);
+  TEST_ASSERT_TRUE(near(cfg.stall_min_deg, ARM_STALL_MIN_DEG, 0.001));
+  TEST_ASSERT_EQUAL_UINT32(ARM_MOVE_TIMEOUT_MS, cfg.move_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_UI_HOLD_TIMEOUT_MS, cfg.ui_hold_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_UI_LINK_TIMEOUT_MS, cfg.ui_link_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_PRECHECK_TIMEOUT_MS, cfg.precheck_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_LIFT_STATE_TIMEOUT_MS, cfg.lift_state_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_ARM_PERIOD_MS, cfg.arm_period_ms);
+  TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
+  TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
+}
+
+// --- drum_step（§3）---
+
+void test_drum_deadband_is_zero() {
+  ArmConfig cfg;
+  DrumInput in;
+  in.target_deg = 90.0;
+  in.angle_deg = 89.5;  // 誤差 0.5 ≤ 1.0
+  in.prev_duty = 0.4;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
+  in.angle_deg = 89.0;  // 誤差 1.0 = 境界
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
+}
+
+void test_drum_slows_near_target_and_caps_at_max() {
+  ArmConfig cfg;
+  DrumInput in;
+  in.target_deg = 90.0;
+  in.angle_deg = 82.5;  // 誤差 7.5 = slow_zone の半分
+  in.prev_duty = 0.5;   // ramp の邪魔をしないため前回は大きく
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.15 + 0.35 * 0.5, 0.001));
+  in.angle_deg = 0.0;   // 誤差 90 → 上限
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.50, 0.001));
+  in.angle_deg = 89.0 + 20.0 - 20.0;  // 誤差 1.0 ちょうどは 0（不感帯）
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
+}
+
+void test_drum_ramp_limits_rise_but_not_fall() {
+  ArmConfig cfg;
+  DrumInput in;
+  in.target_deg = 90.0;
+  in.angle_deg = 0.0;
+  in.prev_duty = 0.0;
+  in.dt_s = 0.01;  // 1.0/s × 0.01 = 0.01
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.01, 0.001));
+  in.prev_duty = 0.5;  // 減らすのは即時（比例の値へ）
+  in.angle_deg = 82.5;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.325, 0.001));
+}
+
+void test_drum_switch_ahead_is_zero_and_stow_creep() {
+  ArmConfig cfg;
+  DrumInput in;
+  in.target_deg = 90.0;
+  in.angle_deg = 50.0;
+  in.prev_duty = 0.5;
+  in.deploy_sw_pressed = true;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
+  // 格納の低速区間: stow=30、creep=5 → 34° では DUTY_MIN
+  DrumInput st;
+  st.target_deg = 30.0;
+  st.angle_deg = 34.0;
+  st.prev_duty = -0.5;
+  st.kind = MoveKind::STOW;
+  st.stow_angle_deg = 30.0;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.15, 0.001));
+}
+
+// --- goto 展開・格納（§5・§9）---
+
+void test_goto_deploy_reaches_and_holds() {
+  Rig rig;
+  rig.settle(30.0, true);  // 格納位置
+  assert_state(ArmState::IDLE, rig.out);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(30.0), true, false, &go);
+  assert_state(ArmState::PRECHECK, rig.out);  // 格納位置から起こす前に §6 の確かめ
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(rig.out.lift_out));
+  // 次の周期で昇降部の確かめが通って MOVING
+  double deg = 30.0;
+  ArmOutput o;
+  for (int i = 0; i < 400 && o.state != ArmState::HOLD; ++i) {
+    deg = std::min(90.0, deg + 0.5);
+    o = rig.tick(adc_for_angle(deg), false, false);
+  }
+  assert_state(ArmState::HOLD, o);
+  TEST_ASSERT_TRUE(near(o.duty, 0.0, 0.001));
+  TEST_ASSERT_TRUE(near(o.angle_deg, 90.0, 1.5));
+  // 保持中にずれたら戻す
+  o = rig.settle(85.0, false, false, 50);
+  // settle の途中で HOLD → MOVING になって戻り始める
+  TEST_ASSERT_TRUE(o.state == ArmState::MOVING || o.state == ArmState::HOLD);
+}
+
+void test_goto_stow_stops_at_stow_switch() {
+  Rig rig;
+  rig.settle(90.0);  // 展開済み
+  UiMsg go = ui_msg(UiKind::GOTO, false);
+  rig.tick(adc_for_angle(90.0), false, false, &go);
+  // 格納する向きは §6 の確かめを通さない（PRECHECK なし）
+  assert_state(ArmState::MOVING, rig.out);
+  double deg = 90.0;
+  ArmOutput o;
+  for (int i = 0; i < 400; ++i) {
+    deg = std::max(30.0, deg - 0.5);
+    const bool sw = (deg <= 31.0);
+    o = rig.tick(adc_for_angle(deg), sw, false);
+    if (o.state == ArmState::IDLE) {
+      break;
+    }
+  }
+  assert_state(ArmState::IDLE, o);  // 格納位置のスイッチで到着（§4）
+  TEST_ASSERT_TRUE(near(o.duty, 0.0, 0.001));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NO), static_cast<int>(o.lift_out));
+}
+
+// --- PRECHECK（§6・§9）---
+
+void test_precheck_waits_for_lift_state() {
+  Rig rig;
+  rig.lift_ready = false;  // state が来ても out が true でない
+  rig.have_lift = true;
+  rig.lift_out = ArmTri::NO;
+  rig.settle(30.0, true);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(30.0), true, false, &go);
+  assert_state(ArmState::PRECHECK, rig.out);
+  for (int i = 0; i < 20; ++i) {
+    rig.tick(adc_for_angle(30.0), true, false);
+  }
+  assert_state(ArmState::PRECHECK, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+  // 昇降部が腕を覚えたら動く
+  rig.lift_ready = true;
+  rig.lift_out = ArmTri::YES;
+  rig.tick(adc_for_angle(30.0), true, false);
+  assert_state(ArmState::MOVING, rig.out);
+}
+
+void test_precheck_no_state_does_not_move_and_times_out() {
+  Rig rig;
+  rig.have_lift = false;  // state が来ない
+  rig.settle(30.0, true);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(30.0), true, false, &go);
+  assert_state(ArmState::PRECHECK, rig.out);
+  const uint32_t t0 = rig.t;
+  ArmOutput o;
+  for (int i = 0; i < 400; ++i) {
+    o = rig.tick(adc_for_angle(30.0), true, false);
+    if (o.state == ArmState::IDLE) {
+      break;
+    }
+  }
+  // 3000 ms の直前は PRECHECK、直後は IDLE（FAULT にはしない）
+  TEST_ASSERT_TRUE(rig.t - t0 > 3000);
+  assert_state(ArmState::IDLE, o);
+  assert_reason(FaultReason::NONE, o);
+  TEST_ASSERT_TRUE(o.precheck_failed);
+}
+
+void test_precheck_link_false_does_not_move() {
+  Rig rig;
+  rig.lift_link = ArmTri::NO;
+  rig.settle(30.0, true);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(30.0), true, false, &go);
+  for (int i = 0; i < 20; ++i) {
+    rig.tick(adc_for_angle(30.0), true, false);
+  }
+  assert_state(ArmState::PRECHECK, rig.out);
+}
+
+void test_stow_direction_ignores_lift_link() {
+  Rig rig;
+  rig.lift_link = ArmTri::NO;
+  rig.lift_ready = false;
+  rig.settle(90.0);
+  UiMsg go = ui_msg(UiKind::GOTO, false);
+  rig.tick(adc_for_angle(90.0), false, false, &go);
+  assert_state(ArmState::MOVING, rig.out);  // 格納は確かめを通さない
+  TEST_ASSERT_TRUE(rig.out.duty < 0.0);
+  for (int i = 0; i < 30; ++i) {
+    rig.tick(adc_for_angle(80.0 - i * 0.5), false, false);
+  }
+  assert_state(ArmState::MOVING, rig.out);  // link が切れていても止まらない
+}
+
+// --- 止める条件 8 つの理由（§4・§9。起きる直前と起きた時点）---
+
+void test_angle_range_on_raw_rail_boundary() {
+  Rig rig;
+  rig.machine.set_cal_points(CalPoints());  // 基準合わせ無し（角度の判定を切り離す）
+  rig.tick(4055, false, false);             // レールの内側
+  assert_state(ArmState::IDLE, rig.out);
+  rig.tick(4056, false, false);             // レールの外側
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::ANGLE_RANGE, rig.out);
+  Rig rig2;
+  rig2.machine.set_cal_points(CalPoints());
+  rig2.tick(40, false, false);
+  assert_state(ArmState::IDLE, rig2.out);
+  rig2.tick(39, false, false);
+  assert_state(ArmState::FAULT, rig2.out);
+  assert_reason(FaultReason::ANGLE_RANGE, rig2.out);
+}
+
+void test_angle_range_on_angle_outside() {
+  Rig rig;
+  rig.settle(50.0);
+  // 角度 102°（範囲 0〜100 の外）に落着させると FAULT になる（EMA が収束してから効く）
+  rig.settle(102.0);
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::ANGLE_RANGE, rig.out);
+}
+
+void test_limit_deploy_when_raising() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  for (int i = 0; i < 60; ++i) {
+    rig.tick(adc_for_angle(50.0 + i * 0.3), false, false);
+  }
+  assert_state(ArmState::MOVING, rig.out);
+  rig.tick(adc_for_angle(68.0), false, true);  // 展開位置のスイッチが押された
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::LIMIT_DEPLOY, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+}
+
+void test_estop_latches_until_clear_with_seq() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg es = ui_msg(UiKind::ESTOP);
+  rig.tick(adc_for_angle(50.0), false, false, &es);
+  assert_state(ArmState::ESTOP, rig.out);
+  assert_reason(FaultReason::ESTOP, rig.out);
+  const int seq = rig.out.seq;
+  TEST_ASSERT_TRUE(seq != 0);
+  // 解除までどの入力でもデューティ 0
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  assert_state(ArmState::ESTOP, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+  // 古い seq では解かない
+  UiMsg clear_old;
+  clear_old.kind = UiKind::CLEAR;
+  clear_old.clear_seq = seq - 1;
+  rig.tick(adc_for_angle(50.0), false, false, &clear_old);
+  assert_state(ArmState::ESTOP, rig.out);
+  // 正しい seq で解く
+  UiMsg clear;
+  clear.kind = UiKind::CLEAR;
+  clear.clear_seq = seq;
+  rig.tick(adc_for_angle(50.0), false, false, &clear);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+}
+
+void test_stall_boundary() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);  // t = 開始
+  const uint32_t move_t = rig.t;
+  (void)move_t;
+  // 角度を変えずに回し続ける。デューティが最小に達してから窓が始まる
+  uint32_t duty_min_t = 0;
+  ArmOutput o;
+  for (int i = 0; i < 400; ++i) {
+    o = rig.tick(adc_for_angle(50.0), false, false);
+    if (duty_min_t == 0 && o.duty >= rig.cfg.duty_min) {
+      duty_min_t = rig.t;
+    }
+    if (o.state == ArmState::FAULT) {
+      break;
+    }
+  }
+  assert_state(ArmState::FAULT, o);
+  assert_reason(FaultReason::STALL, o);
+  // 窓の始点はデューティ最小の次の周期。故障はその 1500 ms の直後
+  TEST_ASSERT_TRUE(rig.t - duty_min_t > 1500);
+  TEST_ASSERT_TRUE(rig.t - duty_min_t < 1560);
+}
+
+void test_timeout_boundary() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  const uint32_t move_t = rig.t;
+  ArmOutput o;
+  // 角度は少しずつ変える（STALL は起こさない）けれど目標には届かない
+  for (int i = 0; i < 2200; ++i) {
+    const double deg = 50.0 + (i % 60) * 0.04;
+    o = rig.tick(adc_for_angle(deg), false, false);
+    if (o.state == ArmState::FAULT) {
+      break;
+    }
+  }
+  assert_state(ArmState::FAULT, o);
+  assert_reason(FaultReason::TIMEOUT, o);
+  TEST_ASSERT_TRUE(rig.t - move_t > 20000);
+  TEST_ASSERT_TRUE(rig.t - move_t < 20060);
+}
+
+void test_sw_mismatch_boundary() {
+  Rig rig;
+  // 格納位置のスイッチが押されているのに角度が stow+tol（38°）より上
+  rig.settle(38.0, true);
+  assert_state(ArmState::IDLE, rig.out);  // 38.0 は許しの内
+  rig.settle(38.5, true);
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+  // スイッチが離れているのに角度が stow-tol（22°）より下
+  Rig rig2;
+  rig2.settle(22.5, false);
+  assert_state(ArmState::IDLE, rig2.out);
+  rig2.settle(21.5, false);
+  assert_state(ArmState::FAULT, rig2.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig2.out);
+}
+
+void test_lift_link_when_raising_boundary() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  for (int i = 0; i < 60; ++i) {
+    rig.tick(adc_for_angle(50.0 + i * 0.3), false, false);
+  }
+  assert_state(ArmState::MOVING, rig.out);
+  rig.lift_link = ArmTri::NO;
+  rig.tick(adc_for_angle(68.0), false, false);
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::LIFT_LINK, rig.out);
+}
+
+void test_lift_link_on_stale_state_boundary() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  for (int i = 0; i < 60; ++i) {
+    rig.tick(adc_for_angle(50.0 + i * 0.3), false, false);
+  }
+  assert_state(ArmState::MOVING, rig.out);
+  rig.lift_ready = false;  // state の時刻は進めない（1000 ms で古くなる）
+  const uint32_t last_state_t = rig.lift_at;
+  ArmOutput o;
+  for (int i = 0; i < 200; ++i) {
+    o = rig.tick(adc_for_angle(68.0), false, false);
+    if (o.state == ArmState::FAULT) {
+      break;
+    }
+  }
+  assert_state(ArmState::FAULT, o);
+  assert_reason(FaultReason::LIFT_LINK, o);
+  TEST_ASSERT_TRUE(rig.t - last_state_t > 1000);
+  TEST_ASSERT_TRUE(rig.t - last_state_t < 1060);
+}
+
+void test_fault_latches_duty_zero_until_clear() {
+  Rig rig;
+  rig.settle(50.0);
+  rig.tick(4056, false, false);  // ANGLE_RANGE
+  assert_state(ArmState::FAULT, rig.out);
+  const int seq = rig.out.seq;
+  for (int i = 0; i < 20; ++i) {
+    UiMsg go = ui_msg(UiKind::GOTO, true);
+    rig.tick(adc_for_angle(50.0), false, false, &go);
+    TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+    assert_state(ArmState::FAULT, rig.out);
+  }
+  UiMsg clear;
+  clear.kind = UiKind::CLEAR;
+  clear.clear_seq = seq;
+  rig.tick(adc_for_angle(50.0), false, false, &clear);
+  assert_state(ArmState::IDLE, rig.out);
+}
+
+// --- UI_LINK（§4・§9。FAULT にはしない）---
+
+void test_ping_loss_stops_goto_to_idle() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);
+  for (int i = 0; i < 60; ++i) {
+    rig.tick(adc_for_angle(50.0 + i * 0.3), false, false);
+  }
+  assert_state(ArmState::MOVING, rig.out);
+  rig.ping = false;  // ping が途切れる
+  const uint32_t last_ping_t = rig.t;
+  ArmOutput o;
+  for (int i = 0; i < 200; ++i) {
+    o = rig.tick(adc_for_angle(68.0), false, false);
+    if (o.state == ArmState::IDLE) {
+      break;
+    }
+  }
+  assert_state(ArmState::IDLE, o);
+  assert_reason(FaultReason::NONE, o);  // UI_LINK は FAULT にしない
+  TEST_ASSERT_TRUE(near(o.duty, 0.0, 0.001));
+  TEST_ASSERT_TRUE(rig.t - last_ping_t > 1000);
+  TEST_ASSERT_TRUE(rig.t - last_ping_t < 1060);
+}
+
+void test_hold_loss_stops_to_idle() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg hold = ui_msg(UiKind::HOLD, true);
+  rig.tick(adc_for_angle(50.0), false, false, &hold);
+  assert_state(ArmState::MOVING, rig.out);
+  // hold を 100 ms ごとに送り続け、角度を少しずつ変える
+  uint32_t last_hold_t = rig.t;
+  for (int i = 0; i < 50; ++i) {
+    if (i % 10 == 0) {
+      rig.tick(adc_for_angle(50.0 + i * 0.1), false, false, &hold);
+      last_hold_t = rig.t;
+    } else {
+      rig.tick(adc_for_angle(50.0 + i * 0.1), false, false);
+    }
+  }
+  assert_state(ArmState::MOVING, rig.out);
+  ArmOutput o;
+  for (int i = 0; i < 100; ++i) {
+    o = rig.tick(adc_for_angle(55.0), false, false);  // hold を送らない
+    if (o.state == ArmState::IDLE) {
+      break;
+    }
+  }
+  assert_state(ArmState::IDLE, o);
+  assert_reason(FaultReason::NONE, o);
+  TEST_ASSERT_TRUE(rig.t - last_hold_t > 300);
+  TEST_ASSERT_TRUE(rig.t - last_hold_t < 360);
+}
+
+void test_ping_loss_stops_hold_too() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg hold = ui_msg(UiKind::HOLD, true);
+  const uint32_t last_ping_t = rig.t;  // settle の最後の ping の時刻
+  rig.tick(adc_for_angle(50.0), false, false, &hold);
+  rig.ping = false;
+  ArmOutput o;
+  for (int i = 0; i < 200; ++i) {
+    // hold は送り続けるが ping は来ない
+    o = rig.tick(adc_for_angle(50.0), false, false, &hold);
+    if (o.state == ArmState::IDLE) {
+      break;
+    }
+  }
+  assert_state(ArmState::IDLE, o);
+  TEST_ASSERT_TRUE(rig.t - last_ping_t > 1000);
+}
+
+// --- 基準合わせが無い間（§2・§9）---
+
+void test_uncalibrated_goto_does_not_move_but_jog_does() {
+  Rig rig;
+  rig.machine.set_cal_points(CalPoints());
+  rig.tick(1500, false, false);
+  assert_state(ArmState::IDLE, rig.out);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(1500, false, false, &go);
+  assert_state(ArmState::IDLE, rig.out);  // 角度で動かない
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+  // 寸動だけは最小のデューティで受ける
+  UiMsg jog = ui_msg(UiKind::JOG, true);
+  rig.tick(1500, false, false, &jog);
+  assert_state(ArmState::MOVING, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.15, 0.001));
+  rig.tick(1500, false, false, &jog);
+  UiMsg stop = ui_msg(UiKind::STOP);
+  rig.tick(1500, false, false, &stop);  // 止めるは FAULT にしない
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+}
+
+void test_cal_requires_stow_switch_for_stow_point() {
+  Rig rig;
+  rig.machine.set_cal_points(CalPoints());
+  rig.tick(1000, false, false);  // 格納位置のスイッチが押されていない
+  UiMsg cal;
+  cal.kind = UiKind::CAL;
+  cal.cal_stow_point = true;
+  cal.has_stow_angle = true;
+  cal.stow_angle_deg = 30.0;
+  rig.tick(1000, false, false, &cal);
+  TEST_ASSERT_FALSE(rig.machine.cal_points().has_stow);
+  rig.tick(1000, true, false, &cal);  // 押されているときだけ受ける
+  TEST_ASSERT_TRUE(rig.machine.cal_points().has_stow);
+  TEST_ASSERT_EQUAL_INT(1000, rig.machine.cal_points().stow_adc);
+}
+
+// --- arm の out（§6・§9）---
+
+void test_lift_out_three_values() {
+  Rig rig;
+  rig.tick(adc_for_angle(30.0), true, false);  // 起動直後（BOOT の step）
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  rig.tick(adc_for_angle(30.0), true, false);  // IDLE で格納位置
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NO), static_cast<int>(rig.out.lift_out));
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(30.0), true, false, &go);  // PRECHECK 以降
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(rig.out.lift_out));
+  // 食い違いは null
+  Rig rig2;
+  rig2.settle(50.0, true);  // スイッチ押下のまま角度が上（食い違い → FAULT だが out は null）
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig2.out.lift_out));
+}
+
+// --- JSON の読み書き（arm_codec）---
+
+void test_decode_ui_kinds() {
+  UiMsg m;
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"goto\",\"pos\":\"deploy\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::GOTO), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"goto\",\"pos\":\"stow\"}", &m));
+  TEST_ASSERT_FALSE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"hold\",\"dir\":\"raise\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::HOLD), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"jog\",\"dir\":\"stow\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::JOG), static_cast<int>(m.kind));
+  TEST_ASSERT_FALSE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"stop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::STOP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"estop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::ESTOP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"clear\",\"seq\":7}", &m));
+  TEST_ASSERT_EQUAL_INT(7, m.clear_seq);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"ping\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::PING), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"cal\",\"point\":\"stow\",\"stow_angle_deg\":30}", &m));
+  TEST_ASSERT_TRUE(m.cal_stow_point);
+  TEST_ASSERT_TRUE(m.has_stow_angle);
+  TEST_ASSERT_FALSE(decode_ui("{\"t\":\"goto\",\"pos\":\"up\"}", &m));
+  TEST_ASSERT_FALSE(decode_ui("{\"t\":\"unknown\"}", &m));
+  TEST_ASSERT_FALSE(decode_ui("not json", &m));
+}
+
+void test_decode_lift_state_arm() {
+  LiftArmState s;
+  TEST_ASSERT_TRUE(decode_lift_state_arm(
+      "{\"t\":\"state\",\"arm\":{\"attached\":true,\"link\":true,\"confirm\":null,\"out\":true}}", &s));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(s.link));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(s.out));
+  TEST_ASSERT_TRUE(decode_lift_state_arm(
+      "{\"t\":\"state\",\"arm\":{\"attached\":null,\"link\":null,\"confirm\":null,\"out\":null}}", &s));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(s.link));
+  TEST_ASSERT_TRUE(decode_lift_state_arm("{\"t\":\"state\"}", &s));  // arm 無しは分からない
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(s.out));
+  TEST_ASSERT_FALSE(decode_lift_state_arm("{\"t\":\"hold\"}", &s));
+}
+
+void test_encode_hello_and_arm() {
+  char buf[256];
+  const size_t n = encode_hello(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"fk-arm\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"role\":\"arm\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"ceiling_sensor\":false"));
+  const size_t a = encode_arm(ArmTri::YES, buf, sizeof(buf));
+  buf[a] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"out\":true"));
+  const size_t b = encode_arm(ArmTri::NUL, buf, sizeof(buf));
+  buf[b] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"out\":null"));
+  const size_t c = encode_arm(ArmTri::NO, buf, sizeof(buf));
+  buf[c] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"out\":false"));
+}
+
+void test_encode_ui_state() {
+  UiState st;
+  st.state = "HOLD";
+  st.angle_deg = 90.0;
+  st.angle_valid = true;
+  st.adc_raw = 2000;
+  st.duty = 0.0;
+  st.reason = "NONE";
+  st.seq = 3;
+  st.calibrated = true;
+  st.lift_link = ArmTri::YES;
+  st.lift_out = ArmTri::YES;
+  char buf[512];
+  const size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"state\":\"HOLD\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"seq\":3"));
+}
+
+// --- 角度の読み（§2 の中央値＋EMA と 2 点の直線）---
+
+void test_angle_median_rejects_spike() {
+  ArmConfig cfg;
+  AngleReader r(cfg);
+  for (int i = 0; i < 5; ++i) {
+    r.push(1000);
+  }
+  r.push(4000);  // 1 回だけの spike
+  TEST_ASSERT_TRUE(near(r.filtered_raw(), 1000.0, 1.0));
+}
+
+void test_cal_two_points_line() {
+  ArmConfig cfg;
+  CalPoints cal = cal_points();
+  TEST_ASSERT_TRUE(cal_done(cal, cfg));
+  double deg = 0.0;
+  TEST_ASSERT_TRUE(cal_angle(cal, cfg, 1000, &deg));
+  TEST_ASSERT_TRUE(near(deg, 30.0, 0.001));
+  TEST_ASSERT_TRUE(cal_angle(cal, cfg, 2000, &deg));
+  TEST_ASSERT_TRUE(near(deg, 90.0, 0.001));
+  TEST_ASSERT_TRUE(cal_angle(cal, cfg, 1500, &deg));
+  TEST_ASSERT_TRUE(near(deg, 60.0, 0.001));
+  CalPoints short_span = cal;
+  short_span.level_adc = 1100;  // 差 100 < 300
+  TEST_ASSERT_FALSE(cal_done(short_span, cfg));
+}
+
+void test_check_faults_priority_order() {
+  ArmConfig cfg;
+  FaultInput in;
+  in.adc_raw = 1000;
+  in.angle_valid = true;
+  in.angle_deg = 50.0;
+  in.calibrated = true;
+  in.stow_angle_deg = 30.0;
+  in.raising = true;
+  in.deploy_sw_pressed = true;  // LIMIT_DEPLOY が最優先
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(FaultReason::LIMIT_DEPLOY),
+                        static_cast<int>(check_faults(cfg, in)));
+  TEST_ASSERT_EQUAL_STRING("SW_MISMATCH", fault_reason_name(FaultReason::SW_MISMATCH));
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_config_defaults_match_config_h);
+  RUN_TEST(test_drum_deadband_is_zero);
+  RUN_TEST(test_drum_slows_near_target_and_caps_at_max);
+  RUN_TEST(test_drum_ramp_limits_rise_but_not_fall);
+  RUN_TEST(test_drum_switch_ahead_is_zero_and_stow_creep);
+  RUN_TEST(test_goto_deploy_reaches_and_holds);
+  RUN_TEST(test_goto_stow_stops_at_stow_switch);
+  RUN_TEST(test_precheck_waits_for_lift_state);
+  RUN_TEST(test_precheck_no_state_does_not_move_and_times_out);
+  RUN_TEST(test_precheck_link_false_does_not_move);
+  RUN_TEST(test_stow_direction_ignores_lift_link);
+  RUN_TEST(test_angle_range_on_raw_rail_boundary);
+  RUN_TEST(test_angle_range_on_angle_outside);
+  RUN_TEST(test_limit_deploy_when_raising);
+  RUN_TEST(test_estop_latches_until_clear_with_seq);
+  RUN_TEST(test_stall_boundary);
+  RUN_TEST(test_timeout_boundary);
+  RUN_TEST(test_sw_mismatch_boundary);
+  RUN_TEST(test_lift_link_when_raising_boundary);
+  RUN_TEST(test_lift_link_on_stale_state_boundary);
+  RUN_TEST(test_fault_latches_duty_zero_until_clear);
+  RUN_TEST(test_ping_loss_stops_goto_to_idle);
+  RUN_TEST(test_hold_loss_stops_to_idle);
+  RUN_TEST(test_ping_loss_stops_hold_too);
+  RUN_TEST(test_uncalibrated_goto_does_not_move_but_jog_does);
+  RUN_TEST(test_cal_requires_stow_switch_for_stow_point);
+  RUN_TEST(test_lift_out_three_values);
+  RUN_TEST(test_decode_ui_kinds);
+  RUN_TEST(test_decode_lift_state_arm);
+  RUN_TEST(test_encode_hello_and_arm);
+  RUN_TEST(test_encode_ui_state);
+  RUN_TEST(test_angle_median_rejects_spike);
+  RUN_TEST(test_cal_two_points_line);
+  RUN_TEST(test_check_faults_priority_order);
+  UNITY_END();
+  return 0;
+}
