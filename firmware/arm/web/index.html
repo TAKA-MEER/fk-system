@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>腕（アーム）</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <span class="title">腕（アーム）</span>
+  <span class="badge" id="bWs"><span class="dot"></span><span>接続 —</span></span>
+  <span class="badge" id="bLift"><span>昇降部 —</span></span>
+</header>
+<main>
+  <section class="card">
+    <h2><span>操作</span><span class="st" id="opState">—</span></h2>
+    <div class="btnrow">
+      <button class="primary" id="btnDeploy">展開</button>
+      <button class="primary" id="btnStow">格納</button>
+      <button id="btnStop">止める</button>
+    </div>
+    <div class="sub">押している間だけ動く（予備）</div>
+    <div class="btnrow">
+      <button class="hold" id="holdRaise">起こす</button>
+      <button class="hold" id="holdStow">格納する</button>
+    </div>
+    <div class="sub">寸動（押している間だけ。基準合わせ用）</div>
+    <div class="btnrow">
+      <button class="hold" id="jogUp">寸動 ↑</button>
+      <button class="hold" id="jogDown">寸動 ↓</button>
+    </div>
+    <div class="btnrow danger">
+      <button id="btnEstop">非常停止</button>
+      <button id="btnClear">解除</button>
+    </div>
+    <div class="stopbar" id="stopbar"></div>
+  </section>
+
+  <section class="card">
+    <h2><span>基準合わせ</span></h2>
+    <div class="btnrow">
+      <button id="btnCalStow">今を格納位置にする</button>
+      <button id="btnCalLevel">今を水平にする</button>
+    </div>
+    <div class="calrow">
+      <label for="stowAngle">格納位置の角度（°）</label>
+      <input type="number" id="stowAngle" step="1" value="30" inputmode="decimal">
+    </div>
+    <div class="sub" id="calNote">格納位置は格納位置のスイッチが押されているときだけ保存できます。</div>
+  </section>
+
+  <section class="card">
+    <h2><span>状態</span></h2>
+    <dl class="stat">
+      <div><dt>状態</dt><dd id="stState">—</dd></div>
+      <div><dt>角度</dt><dd id="stAngle">—</dd></div>
+      <div><dt>生の値</dt><dd id="stAdc">—</dd></div>
+      <div><dt>格納位置のスイッチ</dt><dd id="stStowSw">—</dd></div>
+      <div><dt>展開位置のスイッチ</dt><dd id="stDeploySw">—</dd></div>
+      <div><dt>デューティ</dt><dd id="stDuty">—</dd></div>
+      <div><dt>止めた理由</dt><dd id="stReason">—</dd></div>
+      <div><dt>基準合わせ</dt><dd id="stCal">—</dd></div>
+      <div><dt>昇降部 link</dt><dd id="stLiftLink">—</dd></div>
+      <div><dt>昇降部 out</dt><dd id="stLiftOut">—</dd></div>
+    </dl>
+    <div class="stopbar" id="precheckNote"></div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
