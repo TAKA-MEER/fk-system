@@ -696,6 +696,7 @@ void test_encode_hello_and_arm() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"fk-arm\""));
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"role\":\"arm\""));
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"ceiling_sensor\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"busy_label\":\"測定操作中\""));
   const size_t a = encode_arm(ArmTri::YES, buf, sizeof(buf));
   buf[a] = '\0';
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"out\":true"));

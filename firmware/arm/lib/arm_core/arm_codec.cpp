@@ -167,6 +167,7 @@ size_t encode_hello(char* out, size_t out_size) {
   obj["role"] = "arm";
   obj["operator"] = "auto";
   obj["ceiling_sensor"] = false;
+  obj["busy_label"] = "測定操作中";  // protocol-arm §2.1（UTF-8 で 48 バイト以内。15 バイト）
   obj["fw"] = "0.1.0";
   return finish(doc, out, out_size);
 }

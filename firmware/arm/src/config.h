@@ -17,6 +17,10 @@ constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 展開位置のスイッチ（NC�
 // DIR=1 で巻き取る（腕が起きる）を仮とし、実機で向きを確かめたら反転する（§1）
 constexpr bool ARM_DIR_RAISE_LEVEL = true;
 
+// スイッチの読み（§1）。NC（常時閉）配線では押すと線が開くので、
+// HIGH（開いている）を「押された」と読む。NO 配線に替えたら false にする。
+constexpr bool ARM_SW_ACTIVE_OPEN = true;
+
 // --- PWM（§1）---
 
 constexpr uint8_t ARM_PWM_CH = 0;
@@ -53,5 +57,16 @@ constexpr uint32_t ARM_ARM_PERIOD_MS = 100;      // arm を送る周期（hve LI
 constexpr const char* ARM_WS_UI_PATH = "/ws/ui";           // 腕の画面
 constexpr const char* ARM_WS_MODULE_PATH = "/ws/module";   // 昇降部
 constexpr const char* ARM_LIFT_HOST = "hve-lift.local";    // 引けなければ設定で IP を与える（WP-ARM-02）
+constexpr uint16_t ARM_LIFT_PORT = 80;                 // 昇降部の口のポート（hve LIFT_HTTP_PORT と同じ）
+constexpr uint32_t ARM_LIFT_HOST_RETRY_MS = 10000;     // 繋がらないままこの時間でホストを引き直す
 constexpr const char* ARM_MODULE_NAME = "fk-arm";          // hello の name（protocol-arm §2.1）
 constexpr const char* ARM_MODULE_ROLE = "arm";             // hello の role
+
+// --- 制御の周期と Wi-Fi（§5・§6）---
+
+constexpr uint32_t ARM_CONTROL_PERIOD_MS = 10;   // 制御の周期（ArmMachine::step を呼ぶ間隔）
+constexpr uint32_t ARM_UI_STATE_PERIOD_MS = 100; // 画面へ状態を配信する周期（§5 の最後の段落）
+constexpr uint32_t ARM_WIFI_POLL_MS = 5000;      // Wi-Fi の状態を見る周期（切れたら繋ぎ直す）
+constexpr const char* ARM_NVS_NAMESPACE = "fk_arm";  // 基準合わせの保存先（hal_esp32）
+constexpr const char* ARM_MDNS_NAME = "fk-arm";      // 腕の画面の見つけ方（http://fk-arm.local/）
+constexpr uint16_t ARM_HTTP_PORT = 80;
