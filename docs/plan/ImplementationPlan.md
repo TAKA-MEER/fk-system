@@ -51,7 +51,7 @@
 **1 作業パケット ＝ 1 ブリーフ ＝ 1 エージェント**。並行数は作業の独立性で決める。
 
 **どのエージェントに投げるか**（th-system 2026-10-26 ユーザー決定に揃えた）: **まず codex。利用枠の上限が来たら opencode。**
-**2026-11-18 ユーザー決定: 優先順は codex → DeepAI → opencode → Sonnet のサブエージェント**（上が枠切れ・使えないときに次へ）。
+**2026-11-18 ユーザー決定: 優先順は codex → DeepAI → opencode → Sonnet のサブエージェント**（上が枠切れ・使えないときに次へ）。**2026-12-04 ユーザー決定: DeepAI が繋がっていない（MCP の接続が切れている）ときは、opencode に落とす前にユーザーに `/mcp` で繋いでもらう**（opencode は最近枠が狭く、作業をしきれない）。
 **DeepAI**（DeepAI Code の無制限の無料モデル `deepai/muse-ember`）の手順はスキル `deepai-code-dispatch`（`deepai_thread_launch` で worktree `~/.deepai-code/worktrees/fk-system/<ブランチ>` を切らせ、`runtimeMode: full-access`）。**worktree がリポジトリの外にできるので、ブリーフは本体の `.briefs/` に置いて絶対パスで渡し、`import_th.sh`・`import_ss.sh` は `TH_REPO`・`SS_REPO` に絶対パスを渡させる。**「対応します」の 1 行だけで止まることがあるので、止まったら同じスレッドへ続きを送る（WP-AUTO-06 で 1 回）。差し戻しも同じスレッドへ送れば文脈を引き継ぐ。
 **Sonnet のサブエージェント**のとき: worktree は実装管理担当が `git worktree add` で th-system と同じ階層（`../fk-system-<パケット>`。`../th-system` を同じ相対パスで引けるように）に切り、ブリーフで場所とブランチを渡す。ブリーフ・一時ファイル・コミット・push の決まりは下の herdr の表と同じ。
 

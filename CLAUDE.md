@@ -75,7 +75,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **「実装して」と言われたら自分でコードを書かない。**ブリーフを実装エージェントに渡して投げる
   （手順・落とし穴は ImplementationPlan §2.1）。体数は固定しない。
-  **投げる先の優先順は codex → DeepAI（無制限の無料モデル `deepai/muse-ember`。スキル `deepai-code-dispatch`）→ opencode → Sonnet のサブエージェント（`Agent` の `model: sonnet`。worktree は自分で切って渡す）**（2026-11-18 ユーザー決定。上が枠切れ・使えないときに次へ。ImplementationPlan §2.1）。
+  **投げる先の優先順は codex → DeepAI（無制限の無料モデル `deepai/muse-ember`。スキル `deepai-code-dispatch`）→ opencode → Sonnet のサブエージェント（`Agent` の `model: sonnet`。worktree は自分で切って渡す）**（2026-11-18 ユーザー決定。上が枠切れ・使えないときに次へ。ImplementationPlan §2.1）。**DeepAI が繋がっていないときは、opencode に落とす前にユーザーに `/mcp` で繋いでもらう**（2026-12-04 ユーザー決定。opencode は枠が狭く作業をしきれない）。
   codex は無料プランの 30 日枠で、使い切ると約 1 か月戻らない（**th-system・hve-system・ss-system と枠を共有する**）。codex は `CLAUDE.md` ではなく `AGENTS.md` を読む（中身は「CLAUDE.md を読め」だけ）。
   **窓口は herdr と orca の 2 つ。いま開いている方を環境変数で見分けて使う**:
   `TERM_PROGRAM=Orca`／`ORCA_TERMINAL_HANDLE` があれば orca（`orca worktree create --setup skip --agent codex`。枠切れなら `--agent opencode`）、
