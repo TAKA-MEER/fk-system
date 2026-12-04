@@ -1,0 +1,370 @@
+#include "arm_machine.h"
+
+#include <cmath>
+
+#include "drum.h"
+
+const char* arm_state_name(ArmState state) {
+  switch (state) {
+    case ArmState::BOOT:
+      return "BOOT";
+    case ArmState::IDLE:
+      return "IDLE";
+    case ArmState::PRECHECK:
+      return "PRECHECK";
+    case ArmState::MOVING:
+      return "MOVING";
+    case ArmState::HOLD:
+      return "HOLD";
+    case ArmState::FAULT:
+      return "FAULT";
+    case ArmState::ESTOP:
+      return "ESTOP";
+  }
+  return "BOOT";
+}
+
+namespace {
+
+bool elapsed(uint32_t now_ms, uint32_t at_ms, uint32_t limit_ms) {
+  return (now_ms - at_ms) > limit_ms;
+}
+
+}  // namespace
+
+void ArmMachine::enter_fault(FaultReason reason) {
+  state_ = (reason == FaultReason::ESTOP) ? ArmState::ESTOP : ArmState::FAULT;
+  reason_ = reason;
+  ++seq_;
+  prev_duty_ = 0.0;
+}
+
+void ArmMachine::start_move(bool to_deploy, bool held, bool jog, uint32_t now_ms) {
+  held_ = held;
+  jog_ = jog;
+  if (jog) {
+    // 寸動は角度で動かない（§2）。向きだけ覚えておく
+    target_deg_ = to_deploy ? cfg_.deploy_angle_deg : cal_.stow_angle_deg;
+    move_kind_ = to_deploy ? MoveKind::NORMAL : MoveKind::STOW;
+  } else if (to_deploy) {
+    target_deg_ = cfg_.deploy_angle_deg;
+    move_kind_ = MoveKind::NORMAL;
+  } else {
+    target_deg_ = cal_.stow_angle_deg;
+    move_kind_ = MoveKind::STOW;
+  }
+  move_started_ms_ = now_ms;
+  stall_ref_set_ = false;
+  state_ = ArmState::MOVING;
+  if (!have_ping_) {
+    last_ping_ms_ = now_ms;
+  }
+}
+
+ArmOutput ArmMachine::step(const ArmInput& in) {
+  const uint32_t now = in.now_ms;
+  const double dt_s = stepped_ ? static_cast<double>(now - last_step_ms_) / 1000.0 : 0.01;
+  last_step_ms_ = now;
+  stepped_ = true;
+
+  // --- 角度の読み（5 回の中央値 → EMA。§2）---
+  reader_.push(in.adc_raw);
+  double angle = 0.0;
+  bool angle_valid = false;
+  if (reader_.valid()) {
+    double a = 0.0;
+    if (cal_angle(cal_, cfg_, static_cast<int>(reader_.filtered_raw()), &a)) {
+      angle = a;
+      angle_valid = true;
+    }
+  }
+  const bool calibrated = cal_done(cal_, cfg_);
+
+  // --- 画面の ping / hold の時刻を覚える ---
+  bool ui_event = in.ui.kind != UiKind::NONE;
+  if (in.ui.kind == UiKind::PING) {
+    last_ping_ms_ = now;
+    have_ping_ = true;
+  }
+  if (in.ui.kind == UiKind::HOLD || in.ui.kind == UiKind::JOG) {
+    last_hold_ms_ = now;
+    have_hold_ = true;
+  }
+
+  // --- 基準合わせ（§5）。cal はどの状態でも受けるが、格納位置の点は
+  //     格納位置のスイッチが押されているときだけ受ける ---
+  if (in.ui.kind == UiKind::CAL) {
+    const int raw = reader_.median_raw();
+    if (in.ui.cal_stow_point) {
+      if (in.stow_sw_pressed) {
+        cal_.has_stow = true;
+        cal_.stow_adc = raw;
+        if (in.ui.has_stow_angle) {
+          cal_.stow_angle_deg = in.ui.stow_angle_deg;
+        }
+      }
+    } else {
+      cal_.has_level = true;
+      cal_.level_adc = raw;
+      if (in.ui.has_stow_angle) {
+        cal_.stow_angle_deg = in.ui.stow_angle_deg;
+      }
+    }
+  }
+
+  const bool was_boot = (state_ == ArmState::BOOT);
+
+  // --- 状態に応じた指示の受け付け ---
+  const bool latched = (state_ == ArmState::FAULT || state_ == ArmState::ESTOP);
+  if (ui_event && !latched) {
+    switch (in.ui.kind) {
+      case UiKind::ESTOP:
+        enter_fault(FaultReason::ESTOP);
+        break;
+      case UiKind::STOP:
+        if (state_ == ArmState::MOVING || state_ == ArmState::PRECHECK) {
+          state_ = ArmState::IDLE;
+          prev_duty_ = 0.0;
+        }
+        break;
+      case UiKind::GOTO:
+      case UiKind::HOLD:
+      case UiKind::JOG: {
+        const bool held = (in.ui.kind == UiKind::HOLD);
+        const bool jog = (in.ui.kind == UiKind::JOG);
+        const bool to_deploy = in.ui.to_deploy;
+        if (jog) {
+          // 基準合わせが無くても寸動だけは受ける（§2）。最小のデューティで動く
+          if (to_deploy) {
+            // 起こす向きはどこから始めても PRECHECK を通す（§6。格納位置からに限らない）
+            if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+              state_ = ArmState::PRECHECK;
+              precheck_started_ms_ = now;
+              precheck_entered_tick_ms_ = now;
+              target_deg_ = cfg_.deploy_angle_deg;
+              move_kind_ = MoveKind::NORMAL;
+              held_ = false;
+              jog_ = true;
+              if (!have_ping_) {
+                last_ping_ms_ = now;
+              }
+            }
+          } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+            start_move(false, false, true, now);
+          }
+        } else if (!calibrated) {
+          // 基準合わせが済んでいない間は角度で動かない（§2）
+          break;
+        } else if (to_deploy) {
+          // 起こす向きはどこから始めても PRECHECK を通す（§6。格納位置からに限らない）
+          if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+            state_ = ArmState::PRECHECK;
+            precheck_started_ms_ = now;
+            precheck_entered_tick_ms_ = now;
+            target_deg_ = cfg_.deploy_angle_deg;
+            move_kind_ = MoveKind::NORMAL;
+            held_ = held;
+            jog_ = false;
+            if (!have_ping_) {
+              last_ping_ms_ = now;
+            }
+          }
+        } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+          start_move(false, held, false, now);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  } else if (ui_event && latched && in.ui.kind == UiKind::CLEAR) {
+    // 解除（§5）。seq が古ければ解かない
+    if (in.ui.clear_seq == seq_ && seq_ != 0) {
+      state_ = ArmState::IDLE;
+      reason_ = FaultReason::NONE;
+      prev_duty_ = 0.0;
+    }
+  }
+  // FAULT/ESTOP のあいだは estop の再送すら無視する（解除だけ受ける）
+
+  // --- 止める条件（§4）。FAULT/ESTOP のあいだはもう止まっている ---
+  if (!latched) {
+    FaultInput fi;
+    fi.deploy_sw_pressed = in.deploy_sw_pressed;
+    fi.stow_sw_pressed = in.stow_sw_pressed;
+    fi.adc_raw = in.adc_raw;
+    fi.angle_valid = angle_valid;
+    fi.angle_deg = angle;
+    fi.calibrated = calibrated;
+    fi.stow_angle_deg = cal_.stow_angle_deg;
+    fi.raising = (prev_duty_ > 0.0);
+    fi.estop = false;  // estop の指示は上の受け付けで処理する（二重に数えない）
+    // STALL: デューティが最小以上のまま窓の間に角度の変化が最小未満
+    if (state_ == ArmState::MOVING && std::fabs(prev_duty_) >= cfg_.duty_min && angle_valid) {
+      if (!stall_ref_set_) {
+        stall_ref_angle_ = angle;
+        stall_ref_ms_ = now;
+        stall_ref_set_ = true;
+      } else if (elapsed(now, stall_ref_ms_, cfg_.stall_window_ms)) {
+        if (std::fabs(angle - stall_ref_angle_) < cfg_.stall_min_deg) {
+          fi.stalled = true;
+        } else {
+          stall_ref_angle_ = angle;
+          stall_ref_ms_ = now;
+        }
+      }
+    }
+    // TIMEOUT: 1 回の動きが上限を越えた
+    if (state_ == ArmState::MOVING && elapsed(now, move_started_ms_, cfg_.move_timeout_ms)) {
+      fi.move_timeout = true;
+    }
+    // LIFT_LINK: 起こす向きに昇降部の state が届かない・link が true でない
+    if (fi.raising) {
+      const bool stale = !in.have_lift_state ||
+                         elapsed(now, in.lift_state_at_ms, cfg_.lift_state_timeout_ms);
+      const bool link_down = !(in.have_lift_state && in.lift.link == ArmTri::YES);
+      // 起こしている間は out == YES も見る（§6。false / null なら LIFT_LINK）
+      const bool out_down = !(in.have_lift_state && in.lift.out == ArmTri::YES);
+      fi.lift_link_bad = stale || link_down || out_down;
+    }
+    const FaultReason f = check_faults(cfg_, fi);
+    if (f != FaultReason::NONE) {
+      if (f == FaultReason::ESTOP) {
+        enter_fault(FaultReason::ESTOP);
+      } else {
+        enter_fault(f);
+      }
+    }
+  }
+
+  // --- UI_LINK（§4）。FAULT にはしない。止めて IDLE に戻る ---
+  if (state_ == ArmState::MOVING) {
+    bool ui_dead = false;
+    if (held_ || jog_) {
+      // hold（寸動も同じ扱い。§9 の hold の途切れ）が途切れた
+      if (have_hold_ && elapsed(now, last_hold_ms_, cfg_.ui_hold_timeout_ms)) {
+        ui_dead = true;
+      }
+    }
+    // どの操作でも、動いている間に ping が途切れたら止める
+    if (elapsed(now, last_ping_ms_, cfg_.ui_link_timeout_ms)) {
+      ui_dead = true;
+    }
+    if (ui_dead) {
+      state_ = ArmState::IDLE;
+      prev_duty_ = 0.0;
+      held_ = false;
+      jog_ = false;
+    }
+  }
+
+  // --- 状態ごとの動き ---
+  double duty = 0.0;
+  if (state_ == ArmState::BOOT) {
+    state_ = ArmState::IDLE;
+  } else if (state_ == ArmState::PRECHECK) {
+    // §6: state.arm.link == true && state.arm.out == true を受けたら MOVING へ
+    const bool ready = now != precheck_entered_tick_ms_ && in.have_lift_state &&
+                       in.lift.link == ArmTri::YES && in.lift.out == ArmTri::YES;
+    if (ready) {
+      // 寸動の PRECHECK を経た動きは寸動のまま（角度では動かない）
+      state_ = ArmState::MOVING;
+      move_started_ms_ = now;
+      stall_ref_set_ = false;
+      if (!have_ping_) {
+        last_ping_ms_ = now;
+      }
+    } else if (elapsed(now, precheck_started_ms_, cfg_.precheck_timeout_ms)) {
+      state_ = ArmState::IDLE;
+      precheck_failed_ = true;
+      prev_duty_ = 0.0;
+      jog_ = false;
+      held_ = false;
+    }
+  } else if (state_ == ArmState::MOVING) {
+    if (jog_) {
+      // 寸動: 最小のデューティ。向きの先のスイッチで止まる
+      const bool to_deploy = (move_kind_ == MoveKind::NORMAL);
+      if (to_deploy) {
+        duty = in.deploy_sw_pressed ? 0.0 : cfg_.duty_min;
+        if (in.deploy_sw_pressed) {
+          state_ = ArmState::IDLE;
+          duty = 0.0;
+        }
+      } else {
+        duty = in.stow_sw_pressed ? 0.0 : -cfg_.duty_min;
+        if (in.stow_sw_pressed) {
+          state_ = ArmState::IDLE;
+          duty = 0.0;
+        }
+      }
+      // 寸動は角度に依らない（§2）。ANGLE_RANGE は check_faults で効く
+    } else if (angle_valid) {
+      DrumInput di;
+      di.target_deg = target_deg_;
+      di.angle_deg = angle;
+      di.prev_duty = prev_duty_;
+      di.dt_s = dt_s;
+      di.stow_sw_pressed = in.stow_sw_pressed;
+      di.deploy_sw_pressed = in.deploy_sw_pressed;
+      di.kind = move_kind_;
+      di.stow_angle_deg = cal_.stow_angle_deg;
+      duty = drum_step(cfg_, di);
+      if (move_kind_ == MoveKind::STOW && in.stow_sw_pressed) {
+        // 格納位置のスイッチが押されたのは到着（§4）
+        state_ = ArmState::IDLE;
+        duty = 0.0;
+      } else if (move_kind_ == MoveKind::NORMAL && std::fabs(target_deg_ - angle) <= cfg_.deadband_deg) {
+        state_ = ArmState::HOLD;
+        duty = 0.0;
+      }
+    } else {
+      // 角度が読めないときは動かない（ANGLE_RANGE は check_faults で FAULT にする）
+      duty = 0.0;
+    }
+  } else if (state_ == ArmState::HOLD) {
+    // 保持: モータを切る。ずれが閾値を越えたら目標へ戻す（§3）
+    duty = 0.0;
+    if (angle_valid && std::fabs(target_deg_ - angle) > cfg_.rehold_deg) {
+      state_ = ArmState::MOVING;
+      move_started_ms_ = now;
+      stall_ref_set_ = false;
+      held_ = false;
+      jog_ = false;
+    }
+  }
+  // IDLE / FAULT / ESTOP は duty = 0
+
+  prev_duty_ = duty;
+  last_angle_ = angle;
+  last_angle_valid_ = angle_valid;
+
+  // --- 送る arm の out（§6）。false は IDLE で格納位置のときだけ。食い違い・起動直後は null ---
+  ArmTri lift_out = ArmTri::YES;
+  const bool mismatch = calibrated && angle_valid &&
+                        ((in.stow_sw_pressed && angle > cal_.stow_angle_deg + cfg_.sw_tol_deg) ||
+                         (!in.stow_sw_pressed && angle < cal_.stow_angle_deg - cfg_.sw_tol_deg));
+  if (mismatch || was_boot) {
+    lift_out = ArmTri::NUL;
+  } else if (state_ == ArmState::IDLE && in.stow_sw_pressed) {
+    lift_out = ArmTri::NO;
+  } else {
+    lift_out = ArmTri::YES;
+  }
+
+  ArmOutput out;
+  out.duty = duty;
+  out.state = state_;
+  out.reason = reason_;
+  out.lift_out = lift_out;
+  out.angle_deg = angle;
+  out.angle_valid = angle_valid;
+  out.calibrated = calibrated;
+  out.seq = seq_;
+  out.precheck_failed = precheck_failed_;
+  // precheck_failed は IDLE に戻ったあと画面へ出し続けるため、成功したら消す
+  if (state_ == ArmState::MOVING || state_ == ArmState::HOLD) {
+    precheck_failed_ = false;
+  }
+  return out;
+}

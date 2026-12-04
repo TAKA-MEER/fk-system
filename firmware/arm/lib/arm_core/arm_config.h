@@ -1,0 +1,31 @@
+// 判定の値（DetailedDesign-arm.md §8。すべて仮。実機で決める）。
+// Arduino.h は include しない。src/config.h の ARM_* と同じ値を既定にし、試験で突き合わせる。
+#pragma once
+
+#include <cstdint>
+
+struct ArmConfig {
+  double duty_max = 0.50;           // 24 V → 12 V。上げない
+  double duty_min = 0.15;           // 動き出す最小（実機で合わせる）
+  double duty_ramp_per_s = 1.0;     // 0 → 50 % を 0.5 s
+  double slow_zone_deg = 15.0;      // 減速を始める誤差
+  double deadband_deg = 1.0;        // 到着
+  double rehold_deg = 3.0;          // 保持から戻し始める
+  double stow_creep_deg = 5.0;      // 格納の最後の低速区間
+  double sw_tol_deg = 8.0;          // スイッチと角度の食い違いの許し
+  double angle_min_deg = 0.0;       // 角度の範囲
+  double angle_max_deg = 100.0;
+  int adc_rail_lo = 40;             // 生の値のレール
+  int adc_rail_hi = 4055;
+  int cal_min_span = 300;           // 2 点の生の値の最小の差
+  double angle_ema = 0.3;           // 平均の重み
+  uint32_t stall_window_ms = 1500;  // 角度が変わらない
+  double stall_min_deg = 1.0;
+  uint32_t move_timeout_ms = 20000; // 1 回の動きの上限
+  uint32_t ui_hold_timeout_ms = 300;    // 画面の hold の途切れ
+  uint32_t ui_link_timeout_ms = 1000;   // 画面の ping の途切れ（接続が切れた）
+  uint32_t precheck_timeout_ms = 3000;  // 昇降部の確かめ待ち
+  uint32_t lift_state_timeout_ms = 1000; // 昇降部の state の途切れ
+  uint32_t arm_period_ms = 100;     // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
+  double deploy_angle_deg = 90.0;   // 展開＝水平（§2）。水平の角度は 90° で固定
+};

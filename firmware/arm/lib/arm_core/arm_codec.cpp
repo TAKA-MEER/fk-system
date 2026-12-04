@@ -1,0 +1,200 @@
+#include "arm_codec.h"
+
+#include <ArduinoJson.h>
+
+#include <cstring>
+
+namespace {
+
+bool read_object(const char* text, JsonDocument* doc, JsonObject* obj) {
+  if (text == nullptr) {
+    return false;
+  }
+  if (deserializeJson(*doc, text) != DeserializationError::Ok) {
+    return false;
+  }
+  *obj = doc->as<JsonObject>();
+  return !obj->isNull();
+}
+
+bool has_type(JsonObject obj, const char* type) {
+  return obj["t"].is<const char*>() && std::strcmp(obj["t"].as<const char*>(), type) == 0;
+}
+
+bool read_tri(JsonObject obj, const char* key, ArmTri* out) {
+  if (obj[key].is<bool>()) {
+    *out = obj[key].as<bool>() ? ArmTri::YES : ArmTri::NO;
+    return true;
+  }
+  *out = ArmTri::NUL;
+  return obj[key].isNull();
+}
+
+void set_tri(JsonObject obj, const char* key, ArmTri value) {
+  if (value == ArmTri::NUL) {
+    obj[key] = nullptr;
+  } else {
+    obj[key] = (value == ArmTri::YES);
+  }
+}
+
+bool dir_is_raise(JsonObject obj, bool* to_deploy) {
+  if (!obj["dir"].is<const char*>()) {
+    return false;
+  }
+  const char* dir = obj["dir"].as<const char*>();
+  if (std::strcmp(dir, "raise") == 0) {
+    *to_deploy = true;
+    return true;
+  }
+  if (std::strcmp(dir, "stow") == 0) {
+    *to_deploy = false;
+    return true;
+  }
+  return false;
+}
+
+size_t finish(JsonDocument& doc, char* out, size_t out_size) {
+  if (out == nullptr || out_size == 0) {
+    return 0;
+  }
+  const size_t needed = measureJson(doc);
+  if (needed >= out_size) {
+    return 0;
+  }
+  return serializeJson(doc, out, out_size);
+}
+
+}  // namespace
+
+bool decode_ui(const char* text, UiMsg* out) {
+  *out = UiMsg();
+  JsonDocument doc;
+  JsonObject obj;
+  if (!read_object(text, &doc, &obj)) {
+    return false;
+  }
+  UiMsg msg;
+  if (has_type(obj, "goto")) {
+    if (!obj["pos"].is<const char*>()) {
+      return false;
+    }
+    const char* pos = obj["pos"].as<const char*>();
+    if (std::strcmp(pos, "deploy") == 0) {
+      msg.kind = UiKind::GOTO;
+      msg.to_deploy = true;
+    } else if (std::strcmp(pos, "stow") == 0) {
+      msg.kind = UiKind::GOTO;
+      msg.to_deploy = false;
+    } else {
+      return false;
+    }
+  } else if (has_type(obj, "hold")) {
+    msg.kind = UiKind::HOLD;
+    if (!dir_is_raise(obj, &msg.to_deploy)) {
+      return false;
+    }
+  } else if (has_type(obj, "jog")) {
+    msg.kind = UiKind::JOG;
+    if (!dir_is_raise(obj, &msg.to_deploy)) {
+      return false;
+    }
+  } else if (has_type(obj, "stop")) {
+    msg.kind = UiKind::STOP;
+  } else if (has_type(obj, "estop")) {
+    msg.kind = UiKind::ESTOP;
+  } else if (has_type(obj, "clear")) {
+    if (!obj["seq"].is<int>()) {
+      return false;
+    }
+    msg.kind = UiKind::CLEAR;
+    msg.clear_seq = obj["seq"].as<int>();
+  } else if (has_type(obj, "cal")) {
+    if (!obj["point"].is<const char*>()) {
+      return false;
+    }
+    const char* point = obj["point"].as<const char*>();
+    if (std::strcmp(point, "stow") == 0) {
+      msg.cal_stow_point = true;
+    } else if (std::strcmp(point, "level") == 0) {
+      msg.cal_stow_point = false;
+    } else {
+      return false;
+    }
+    msg.kind = UiKind::CAL;
+    if (obj["stow_angle_deg"].is<double>() || obj["stow_angle_deg"].is<int>()) {
+      msg.has_stow_angle = true;
+      msg.stow_angle_deg = obj["stow_angle_deg"].as<double>();
+    }
+  } else if (has_type(obj, "ping")) {
+    msg.kind = UiKind::PING;
+  } else {
+    return false;
+  }
+  *out = msg;
+  return true;
+}
+
+bool decode_lift_state_arm(const char* text, LiftArmState* out) {
+  *out = LiftArmState();
+  JsonDocument doc;
+  JsonObject obj;
+  if (!read_object(text, &doc, &obj) || !has_type(obj, "state")) {
+    return false;
+  }
+  if (!obj["arm"].is<JsonObject>()) {
+    // arm が無い・null は分からない（今までの形）
+    return obj["arm"].isNull();
+  }
+  JsonObject arm = obj["arm"].as<JsonObject>();
+  if (!read_tri(arm, "attached", &out->attached) || !read_tri(arm, "link", &out->link) ||
+      !read_tri(arm, "out", &out->out)) {
+    return false;
+  }
+  if (arm["confirm"].is<int>() && arm["confirm"].as<int>() > 0) {
+    out->confirm = arm["confirm"].as<int>();
+  } else if (!arm["confirm"].isNull()) {
+    return false;
+  }
+  return true;
+}
+
+size_t encode_hello(char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "hello";
+  obj["name"] = "fk-arm";
+  obj["role"] = "arm";
+  obj["operator"] = "auto";
+  obj["ceiling_sensor"] = false;
+  obj["fw"] = "0.1.0";
+  return finish(doc, out, out_size);
+}
+
+size_t encode_arm(ArmTri value, char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "arm";
+  set_tri(obj, "out", value);
+  return finish(doc, out, out_size);
+}
+
+size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "state";
+  obj["state"] = state.state;
+  obj["angle_deg"] = state.angle_valid ? state.angle_deg : 0.0;
+  obj["angle_ok"] = state.angle_valid;
+  obj["adc"] = state.adc_raw;
+  obj["stow_sw"] = state.stow_sw;
+  obj["deploy_sw"] = state.deploy_sw;
+  obj["duty"] = state.duty;
+  obj["reason"] = state.reason;
+  obj["seq"] = state.seq;
+  obj["calibrated"] = state.calibrated;
+  set_tri(obj, "link", state.lift_link);
+  set_tri(obj, "out", state.lift_out);
+  obj["precheck_failed"] = state.precheck_failed;
+  return finish(doc, out, out_size);
+}
