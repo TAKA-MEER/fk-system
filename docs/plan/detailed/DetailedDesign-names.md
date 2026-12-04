@@ -266,6 +266,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `fk_ws/src/fk_bringup/launch/fk.launch.py` | 実機用の起動（`auto_runner`。**案**: 本システムの rosbridge（`fk_rosbridge_port`）・画面の配信（`fk_web_port`）も） | 入れる |
 | `fk_ws/src/fk_web/` | **案**。画面（`package.json`・`vite.config.js`・`index.html`・`COLCON_IGNORE`・`src/`・`test/unit/`・`e2e/`）。ホストでビルドし、`dist/` をコンテナから配信する（[-web.md](DetailedDesign-web.md) §1.4）。`src/view/` は表示を決める純関数、`src/parts/` は描画、`src/ros/` は rosbridge のつなぎ、`src/i18n/` は文言（[-web.md](DetailedDesign-web.md) §1.3） | 入れる（`node_modules/`・`dist/` は入れない） |
 | `fk_ws/th_import/web/` | **案**。取り込み先: th の画面の部品（[-web.md](DetailedDesign-web.md) §1.2 の表。`import_th.sh` が `th_ref` のコミットから取り出す）。`fk_web` は別名 `@th` で読む | **入れない**（`.gitignore`） |
+| `firmware/arm/` | **アームの制御器のファーム**（2026-12-04。PlatformIO。中身は [-arm.md](DetailedDesign-arm.md) §7。判定は `lib/arm_core/`、値の名前は `ARM_*`（同 §8）） | 入れる（`include/secrets.h` と `.pio/` は入れない） |
 | `docs/plan/detailed/mockup/index.html` | 画面のモックアップ（見た目の正。th の CSS を `th_ref` のコミットから写してある。写しはここだけ） | 入れる |
 | `fk_ws/src/fk_sim/launch/sim.launch.py` | **案**。試験用の起動（`auto_runner_sim`・`fake_th`・rosbridge 2 本・画面の配信を試験用のポートで。[-web.md](DetailedDesign-web.md) §1.4） | 入れる |
 | 画面の試験の様子の差し込み | **案**。Playwright の試験で `window.__fkTestState` に様子を入れると、rosbridge につながずに描く（th の `__thTestState` と同じ形） | — |
