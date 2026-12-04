@@ -276,42 +276,54 @@ void lift_host(char* out, size_t out_size) {
 
 void lift_client_task(void* /*arg*/) {
   g_lift_ws.onEvent(on_lift_ws_event);
+  // 再接続はライブラリに任せる。begin() はホストを決めて 1 回だけ呼び、
+  // 以後は loop() を毎周呼ぶ（loop() の中で接続・ハンドシェイク・再接続が進む）。
   g_lift_ws.setReconnectInterval(1000);
-  uint32_t last_connect_try_ms = 0;
+  bool begun = false;               // begin() を呼んだか（Wi-Fi が切れたら false に戻す）
+  uint32_t begin_ms = 0;            // begin() を呼んだ時刻（ホストを引き直す目安）
   uint32_t last_arm_ms = 0;
   char host[64];
   char text[256];
   while (true) {
     const uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED) {
-      if (g_lift_ws.isConnected()) {
+      if (begun) {
         g_lift_ws.disconnect();
+        begun = false;
+        g_lift_hello_sent = false;
       }
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
-    if (!g_lift_ws.isConnected()) {
-      if (now - last_connect_try_ms >= 1000) {
-        last_connect_try_ms = now;
-        lift_host(host, sizeof(host));
-        Serial.printf("[lift] %s の /ws/module に繋ぎに行く\n", host);
-        g_lift_ws.begin(host, ARM_HTTP_PORT, ARM_WS_MODULE_PATH);
-      }
-      vTaskDelay(pdMS_TO_TICKS(100));
-      continue;
+    if (!begun) {
+      lift_host(host, sizeof(host));
+      Serial.printf("[lift] %s:%u の /ws/module に繋ぎに行く\n", host, ARM_LIFT_PORT);
+      g_lift_ws.begin(host, ARM_LIFT_PORT, ARM_WS_MODULE_PATH);
+      begun = true;
+      begin_ms = now;
+    } else if (!g_lift_ws.isConnected() && now - begin_ms >= ARM_LIFT_HOST_RETRY_MS) {
+      // mDNS で引けた IP が変わる場合に備えて、ホストを引き直して begin() し直す
+      lift_host(host, sizeof(host));
+      Serial.printf("[lift] 繋がらないので %s:%u で begin() し直す\n", host, ARM_LIFT_PORT);
+      g_lift_ws.begin(host, ARM_LIFT_PORT, ARM_WS_MODULE_PATH);
+      begin_ms = now;
+      g_lift_hello_sent = false;
     }
+    // 繋がっていてもいなくても毎周 loop() を呼ぶ（接続を進めるのはここ）
     g_lift_ws.loop();
-    if (!g_lift_hello_sent) {
-      const size_t len = encode_hello(text, sizeof(text));
-      if (len > 0 && g_lift_ws.sendTXT(text, len)) {
-        g_lift_hello_sent = true;
+    if (g_lift_ws.isConnected()) {
+      if (!g_lift_hello_sent) {
+        const size_t len = encode_hello(text, sizeof(text));
+        if (len > 0 && g_lift_ws.sendTXT(text, len)) {
+          g_lift_hello_sent = true;
+        }
       }
-    }
-    if (now - last_arm_ms >= ARM_ARM_PERIOD_MS) {
-      last_arm_ms = now;
-      const size_t len = encode_arm(snapshot_lift().arm_out_to_send, text, sizeof(text));
-      if (len > 0) {
-        g_lift_ws.sendTXT(text, len);
+      if (now - last_arm_ms >= ARM_ARM_PERIOD_MS) {
+        last_arm_ms = now;
+        const size_t len = encode_arm(snapshot_lift().arm_out_to_send, text, sizeof(text));
+        if (len > 0) {
+          g_lift_ws.sendTXT(text, len);
+        }
       }
     }
     vTaskDelay(pdMS_TO_TICKS(10));

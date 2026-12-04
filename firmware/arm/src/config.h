@@ -57,6 +57,8 @@ constexpr uint32_t ARM_ARM_PERIOD_MS = 100;      // arm を送る周期（hve LI
 constexpr const char* ARM_WS_UI_PATH = "/ws/ui";           // 腕の画面
 constexpr const char* ARM_WS_MODULE_PATH = "/ws/module";   // 昇降部
 constexpr const char* ARM_LIFT_HOST = "hve-lift.local";    // 引けなければ設定で IP を与える（WP-ARM-02）
+constexpr uint16_t ARM_LIFT_PORT = 80;                 // 昇降部の口のポート（hve LIFT_HTTP_PORT と同じ）
+constexpr uint32_t ARM_LIFT_HOST_RETRY_MS = 10000;     // 繋がらないままこの時間でホストを引き直す
 constexpr const char* ARM_MODULE_NAME = "fk-arm";          // hello の name（protocol-arm §2.1）
 constexpr const char* ARM_MODULE_ROLE = "arm";             // hello の role
 
