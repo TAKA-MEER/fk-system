@@ -74,7 +74,8 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 4. 向きの先のスイッチが押されていれば 0（§4 の止める条件にもなる）。
 
 保持（`HOLD`）: モータを切る。`|e| > ARM_REHOLD_DEG` になったら `MOVING` に戻して目標へ戻す。
-格納は「格納位置の角度まで動かし、`stow_angle_deg + ARM_STOW_CREEP_DEG` より下では `ARM_DUTY_MIN` で、格納位置のスイッチが押されるまで下ろす」。
+格納は「格納位置の角度まで動かし、`stow_angle_deg + ARM_STOW_CREEP_DEG` より下では `ARM_DUTY_MIN` で、格納位置のスイッチが押されるまで下ろす」。**格納では不感帯で止めない**（スイッチが基準の角度より下で押されることがある。行き過ぎて角度が下がっても上へ戻さず、下ろし続ける。下がり過ぎは `SW_MISMATCH` が止める）。
+**加速の上限は向きによらず効く**（0 から下ろし始めるときも、向きが変わるときも。向きが変わるときは一度 0 を通す）。
 
 ## 4. 止める条件（`arm_core` の `check_faults`）
 
@@ -90,9 +91,10 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 | `TIMEOUT` | 1 回の動き（押し始めから、または保持から戻し始めてから）が `ARM_MOVE_TIMEOUT_MS` を越えた |
 | `SW_MISMATCH` | 格納位置のスイッチが押されているのに角度が `stow_angle_deg + ARM_SW_TOL_DEG` より上／展開位置のスイッチが押されているのに角度が `90 − ARM_SW_TOL_DEG` より下／**格納位置のスイッチが離れていて、角度が `stow_angle_deg − ARM_SW_TOL_DEG` より下**（スイッチの故障） |
 | `LIFT_LINK` | 起こす向きに動いている間に、昇降部の `state.arm.link` が `true` でなくなった・`state` が `ARM_LIFT_STATE_TIMEOUT_MS` 届かない（§6。**格納する向きでは止めない**） |
-| `UI_LINK` | 押している間だけ動く操作で `hold` が `ARM_UI_HOLD_TIMEOUT_MS` 届かない／**どの操作でも、動いている間に画面の `ping` が `ARM_UI_LINK_TIMEOUT_MS` 届かない**（画面との接続が切れた） |
+| `UI_LINK` | 押している間だけ動く操作（寸動も）で `hold`／`jog` が `ARM_UI_HOLD_TIMEOUT_MS` 届かない／**どの操作でも、動いている間に画面の `ping` が `ARM_UI_LINK_TIMEOUT_MS` 届かない**（画面との接続が切れた） |
 
-`UI_LINK` と「手を離した」は `FAULT` にしない（止めて `IDLE`／`HOLD` に戻る。通常の止め方）。
+`UI_LINK` と「手を離した」は `FAULT` にしない（止めて `IDLE` に戻る。通常の止め方。`HOLD` に戻すとずれで動き出すため）。
+**`SW_MISMATCH`・`ANGLE_RANGE` は動いていないとき（`IDLE`・`HOLD`）も毎周期確かめる。**`LIMIT_DEPLOY` は起こす向きの出力が出ているときだけ（止まっていて押されているのは `SW_MISMATCH` の側で見る）。`HOLD` の間は画面の `ping` を見ないが、ずれを戻し始めたら見る（画面が切れていれば戻さずに止まる）。
 
 ## 5. 状態と腕の画面
 
@@ -121,6 +123,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 
 - `th-rpi-ap` に STA で繋ぎ、`hve-lift.local`（引けなければ `secrets.h` の IP）の `/ws/module` へ。`hello` は同文書 §2.1 の形（`name: "fk-arm"`・`role: "arm"`・`ceiling_sensor: false`）。切れたら繋ぎ直す。
 - **`{"t":"arm","out":…}` を 100 ms ごとに送り続ける。**`out: false` は「格納位置のスイッチが押されていて、`IDLE` にいる」ときだけ。`PRECHECK` に入った時点で `true`。スイッチと角度が食い違う・起動直後は `null`。
+- **起こす向きの動きは、どこから始めても、昇降部の `state.arm.out` が `true` でなければ `PRECHECK` を通す**（格納位置からに限らない。途中で止まったあと・起き直したあとに起こすときも、昇降部が覚えたことを確かめてから。2026-12-04 実装の確かめで足した）。**起こしている間は `link` に加えて `out == true` も見る**（`false`／`null` なら `LIFT_LINK`）。
 - **`PRECHECK`**: `out: true` を送り始め、`state.arm.link == true && state.arm.out == true` を受けたら `MOVING` へ。`ARM_PRECHECK_TIMEOUT_MS` のうちに来なければ動かさず `IDLE` に戻し、画面に「昇降部が腕を覚えていない」と出す（`FAULT` にはしない）。
 - **この版では昇降機を動かす命令（`hold`・`goto`）は送らない**（測定の版で足す）。
 
