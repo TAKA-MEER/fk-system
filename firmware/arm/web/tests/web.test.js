@@ -173,6 +173,41 @@ test('ping を 200 ms ごとに送り続ける', () => {
 
 /* --- 表示の文言 --- */
 
+/* --- 付いている機器（DetailedDesign-arm §11） --- */
+
+const fullEquip = {stow_sw: true, deploy_sw: true, tip_drive: true, tip_contact: true, tip_range: true};
+
+test('送る equip は 5 つ全部を持つ', () => {
+  assert.deepEqual(app.equipMessage(fullEquip),
+                   {t: 'equip', stow_sw: true, deploy_sw: true, tip_drive: true, tip_contact: true, tip_range: true});
+  assert.deepEqual(app.equipMessage({stow_sw: false, deploy_sw: true, tip_drive: true, tip_contact: true, tip_range: true}),
+                   {t: 'equip', stow_sw: false, deploy_sw: true, tip_drive: true, tip_contact: true, tip_range: true});
+  assert.deepEqual(app.EQUIP_KEYS, ['stow_sw', 'deploy_sw', 'tip_drive', 'tip_contact', 'tip_range']);
+  assert.equal(app.EQUIP_LABELS.deploy_sw, '展開位置のスイッチ');
+});
+
+test('付いていない機器の表示（全部オンなら出すものが無い）', () => {
+  assert.deepEqual(app.missingEquip(fullEquip), []);
+  assert.equal(app.missingEquipText(fullEquip), '');
+  const off = {...fullEquip, deploy_sw: false, tip_range: false};
+  assert.deepEqual(app.missingEquip(off), ['展開位置のスイッチ', '先端の距離計']);
+  assert.equal(app.missingEquipText(off), '付いていない機器があります: 展開位置のスイッチ・先端の距離計');
+});
+
+test('動いている間は切り替えを押せない（PRECHECK・MOVING）', () => {
+  assert.equal(app.canSendEquip({state: 'IDLE'}), true);
+  assert.equal(app.canSendEquip({state: 'HOLD'}), true);
+  assert.equal(app.canSendEquip({state: 'FAULT'}), true);
+  assert.equal(app.canSendEquip({state: 'ESTOP'}), true);
+  assert.equal(app.canSendEquip({state: 'BOOT'}), true);
+  assert.equal(app.canSendEquip({state: 'PRECHECK'}), false);
+  assert.equal(app.canSendEquip({state: 'MOVING'}), false);
+});
+
+test('OVER_RAISE の文言', () => {
+  assert.equal(app.reasonText('OVER_RAISE'), '展開位置のスイッチが無い（角度が水平を少し越えた）');
+});
+
 test('状態の文言（3 値・スイッチ・理由）', () => {
   assert.equal(app.triText(true), 'true');
   assert.equal(app.triText(false), 'false');

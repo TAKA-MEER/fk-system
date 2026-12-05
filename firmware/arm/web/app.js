@@ -52,6 +52,47 @@ function pingMessage() {
   return {t: 'ping'};
 }
 
+/* --- 付いている機器（詳細設計 §11） --- */
+
+const EQUIP_KEYS = ['stow_sw', 'deploy_sw', 'tip_drive', 'tip_contact', 'tip_range'];
+
+const EQUIP_LABELS = {
+  stow_sw: '格納位置のスイッチ',
+  deploy_sw: '展開位置のスイッチ',
+  tip_drive: '先端の上下',
+  tip_contact: '先端の接触のスイッチ',
+  tip_range: '先端の距離計',
+};
+
+// 押すと 5 つ全部を送る（§11.2。5 つそろったものだけ受けられる）
+function equipMessage(equip) {
+  const msg = {t: 'equip'};
+  for (const key of EQUIP_KEYS) {
+    msg[key] = equip ? Boolean(equip[key]) : true;
+  }
+  return msg;
+}
+
+// 付いていない機器の名前の一覧（空の配列は全部付いている）
+function missingEquip(equip) {
+  const missing = [];
+  for (const key of EQUIP_KEYS) {
+    if (equip && !equip[key]) missing.push(EQUIP_LABELS[key]);
+  }
+  return missing;
+}
+
+function missingEquipText(equip) {
+  const missing = missingEquip(equip);
+  return missing.length > 0 ? '付いていない機器があります: ' + missing.join('・') : '';
+}
+
+// 動いている間（PRECHECK・MOVING）は切り替えを受けない（ファーム側 §11.2。画面は補助）
+function canSendEquip(state) {
+  const s = state && state.state;
+  return s !== 'PRECHECK' && s !== 'MOVING';
+}
+
 function holdKindMessage(kind, dir) {
   return kind === 'jog' ? jogMessage(dir) : holdMessage(dir);
 }
@@ -165,6 +206,7 @@ const REASON_TEXT = {
   STALL: '回しているのに角度が変わらない',
   TIMEOUT: '動きが時間切れになった',
   SW_MISMATCH: 'スイッチと角度が食い違う',
+  OVER_RAISE: '展開位置のスイッチが無い（角度が水平を少し越えた）',
   LIFT_LINK: '昇降部との通信が切れた',
   UI_LINK: '画面との通信が切れた',
 };
@@ -177,6 +219,7 @@ function reasonText(reason) {
 /* --- DOM の結び付け（ブラウザだけ） --- */
 
 let lastState = null;
+let lastEquipKey = null;  // チェックへ書き写した配信の equip（人が触っている途中では書き換えない）
 
 function setText(id, text) {
   const el = document.getElementById(id);
@@ -210,6 +253,45 @@ function render(state) {
   if (liftBadge) {
     liftBadge.textContent = '昇降部 link ' + triText(state.link) + ' / out ' + triText(state.out);
   }
+  // 付いていない機器の上端の表示（§11.4）。全部付いていなければ色を変えて出し続ける
+  const banner = document.getElementById('equipBanner');
+  if (banner) {
+    const text = missingEquipText(state.equip);
+    banner.textContent = text;
+    banner.className = 'equipbar' + (text ? ' ng' : '');
+    banner.hidden = !text;
+  }
+  // 動いている間は「切り替える」を押せなくする（§11.4）
+  const btnEquip = document.getElementById('btnEquip');
+  if (btnEquip) {
+    btnEquip.disabled = !canSendEquip(state);
+  }
+  const equipNote = document.getElementById('equipNote');
+  if (equipNote) {
+    equipNote.textContent = state.equip_rejected ? '動いている間は切り替えられません。止めてから押してください。' : '';
+    equipNote.className = 'stopbar' + (state.equip_rejected ? ' warn' : '');
+  }
+  // チェックの初期値は配信された equip（配信が変わったときだけ上書きし、
+  // 人が触っている途中では書き換えない）
+  if (state.equip) {
+    const key = EQUIP_KEYS.map((k) => (state.equip[k] ? '1' : '0')).join('');
+    if (key !== lastEquipKey) {
+      lastEquipKey = key;
+      for (const k of EQUIP_KEYS) {
+        const el = document.getElementById('eq_' + k);
+        if (el) el.checked = Boolean(state.equip[k]);
+      }
+    }
+  }
+}
+
+function readEquipChecks() {
+  const equip = {};
+  for (const k of EQUIP_KEYS) {
+    const el = document.getElementById('eq_' + k);
+    equip[k] = el ? Boolean(el.checked) : true;
+  }
+  return equip;
 }
 
 function initDom() {
@@ -256,6 +338,7 @@ function initDom() {
     const input = document.getElementById('stowAngle');
     send(calMessage('level', input ? input.value : undefined));
   });
+  on('btnEquip', 'click', () => send(equipMessage(readEquipChecks())));
 
   const hold = (id, kind, dir) => {
     const el = document.getElementById(id);
@@ -279,7 +362,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     HOLD_PERIOD_MS, PING_PERIOD_MS,
     gotoMessage, holdMessage, jogMessage, stopMessage, estopMessage,
-    clearMessage, calMessage, pingMessage, holdKindMessage,
+    clearMessage, calMessage, pingMessage, holdKindMessage, equipMessage,
+    EQUIP_KEYS, EQUIP_LABELS, missingEquip, missingEquipText, canSendEquip,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
   };
