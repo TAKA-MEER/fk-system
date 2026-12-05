@@ -5,6 +5,8 @@
 #include <cstdint>
 
 struct ArmConfig {
+  constexpr ArmConfig() = default;
+
   double duty_max = 0.50;           // 24 V → 12 V。上げない
   double duty_min = 0.15;           // 動き出す最小（実機で合わせる）
   double duty_ramp_per_s = 1.0;     // 0 → 50 % を 0.5 s
@@ -28,4 +30,9 @@ struct ArmConfig {
   uint32_t lift_state_timeout_ms = 1000; // 昇降部の state の途切れ
   uint32_t arm_period_ms = 100;     // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
   double deploy_angle_deg = 90.0;   // 展開＝水平（§2）。水平の角度は 90° で固定
+  double over_raise_deg = 5.0;      // 展開位置のスイッチが付いていないときの起こし過ぎ（§11.3）
 };
+
+// §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く
+static_assert(ArmConfig().over_raise_deg < ArmConfig().angle_max_deg - 90.0,
+              "ARM_OVER_RAISE_DEG < ARM_ANGLE_MAX - 90 でなければならない");

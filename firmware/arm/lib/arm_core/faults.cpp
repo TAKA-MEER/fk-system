@@ -18,6 +18,8 @@ const char* fault_reason_name(FaultReason reason) {
       return "LIFT_LINK";
     case FaultReason::UI_LINK:
       return "UI_LINK";
+    case FaultReason::OVER_RAISE:
+      return "OVER_RAISE";
     case FaultReason::NONE:
       break;
   }
@@ -48,15 +50,18 @@ FaultReason check_faults(const ArmConfig& cfg, const FaultInput& in) {
   if (in.move_timeout) {
     return FaultReason::TIMEOUT;
   }
-  // SW_MISMATCH: 角度が読めて基準合わせが済んでいるときだけ確かめる（§2）
+  // SW_MISMATCH: 角度が読めて基準合わせが済んでいるときだけ確かめる（§2）。
+  // 付いていない機器の SW_MISMATCH は両方とも見ない（§11.3）
   if (in.calibrated && in.angle_valid) {
-    if (in.stow_sw_pressed && in.angle_deg > in.stow_angle_deg + cfg.sw_tol_deg) {
+    if (in.stow_sw_equipped && in.stow_sw_pressed &&
+        in.angle_deg > in.stow_angle_deg + cfg.sw_tol_deg) {
       return FaultReason::SW_MISMATCH;
     }
-    if (in.deploy_sw_pressed && in.angle_deg < 90.0 - cfg.sw_tol_deg) {
+    if (in.deploy_sw_equipped && in.deploy_sw_pressed && in.angle_deg < 90.0 - cfg.sw_tol_deg) {
       return FaultReason::SW_MISMATCH;
     }
-    if (!in.stow_sw_pressed && in.angle_deg < in.stow_angle_deg - cfg.sw_tol_deg) {
+    if (in.stow_sw_equipped && !in.stow_sw_pressed &&
+        in.angle_deg < in.stow_angle_deg - cfg.sw_tol_deg) {
       return FaultReason::SW_MISMATCH;
     }
   }

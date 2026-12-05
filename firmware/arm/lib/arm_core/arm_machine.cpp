@@ -80,6 +80,11 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   }
   const bool calibrated = cal_done(cal_, cfg_);
 
+  // --- 付いている機器（§11.1）。オフの機器の読みは判定に入れない。
+  //     step() の入口で「押されていない」に置き換える（本番の経路で効かせる）---
+  const bool stow_sw = equip_.stow_sw ? in.stow_sw_pressed : false;
+  const bool deploy_sw = equip_.deploy_sw ? in.deploy_sw_pressed : false;
+
   // --- 画面の ping / hold の時刻を覚える ---
   bool ui_event = in.ui.kind != UiKind::NONE;
   if (in.ui.kind == UiKind::PING) {
@@ -96,7 +101,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   if (in.ui.kind == UiKind::CAL) {
     const int raw = reader_.median_raw();
     if (in.ui.cal_stow_point) {
-      if (in.stow_sw_pressed) {
+      if (stow_sw) {
         cal_.has_stow = true;
         cal_.stow_adc = raw;
         if (in.ui.has_stow_angle) {
@@ -125,6 +130,16 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         if (state_ == ArmState::MOVING || state_ == ArmState::PRECHECK) {
           state_ = ArmState::IDLE;
           prev_duty_ = 0.0;
+        }
+        break;
+      case UiKind::EQUIP:
+        // §11.2: 受けるのはドラムの出力が 0 で PRECHECK・MOVING でないときだけ
+        // （BOOT・IDLE・HOLD は出力が 0）
+        if (state_ == ArmState::PRECHECK || state_ == ArmState::MOVING) {
+          equip_rejected_ = true;
+          equip_rejected_ms_ = now;
+        } else {
+          equip_ = in.ui.equip;  // 受けたら次の周期から効かせる（保存は呼び出し側）
         }
         break;
       case UiKind::GOTO:
@@ -177,12 +192,17 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       default:
         break;
     }
-  } else if (ui_event && latched && in.ui.kind == UiKind::CLEAR) {
-    // 解除（§5）。seq が古ければ解かない
-    if (in.ui.clear_seq == seq_ && seq_ != 0) {
-      state_ = ArmState::IDLE;
-      reason_ = FaultReason::NONE;
-      prev_duty_ = 0.0;
+  } else if (ui_event && latched) {
+    if (in.ui.kind == UiKind::CLEAR) {
+      // 解除（§5）。seq が古ければ解かない
+      if (in.ui.clear_seq == seq_ && seq_ != 0) {
+        state_ = ArmState::IDLE;
+        reason_ = FaultReason::NONE;
+        prev_duty_ = 0.0;
+      }
+    } else if (in.ui.kind == UiKind::EQUIP) {
+      // §11.2: FAULT・ESTOP でも受けられるが、解かない（解くのは解除だけ）
+      equip_ = in.ui.equip;
     }
   }
   // FAULT/ESTOP のあいだは estop の再送すら無視する（解除だけ受ける）
@@ -190,8 +210,10 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   // --- 止める条件（§4）。FAULT/ESTOP のあいだはもう止まっている ---
   if (!latched) {
     FaultInput fi;
-    fi.deploy_sw_pressed = in.deploy_sw_pressed;
-    fi.stow_sw_pressed = in.stow_sw_pressed;
+    fi.deploy_sw_pressed = deploy_sw;
+    fi.stow_sw_pressed = stow_sw;
+    fi.deploy_sw_equipped = equip_.deploy_sw;
+    fi.stow_sw_equipped = equip_.stow_sw;
     fi.adc_raw = in.adc_raw;
     fi.angle_valid = angle_valid;
     fi.angle_deg = angle;
@@ -234,6 +256,10 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       } else {
         enter_fault(f);
       }
+    } else if (!equip_.deploy_sw && fi.raising && angle_valid &&
+               angle > 90.0 + cfg_.over_raise_deg) {
+      // §11.3: 展開位置のスイッチが無いときは角度で起こし過ぎを止める（OVER_RAISE）
+      enter_fault(FaultReason::OVER_RAISE);
     }
   }
 
@@ -286,14 +312,14 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       // 寸動: 最小のデューティ。向きの先のスイッチで止まる
       const bool to_deploy = (move_kind_ == MoveKind::NORMAL);
       if (to_deploy) {
-        duty = in.deploy_sw_pressed ? 0.0 : cfg_.duty_min;
-        if (in.deploy_sw_pressed) {
+        duty = deploy_sw ? 0.0 : cfg_.duty_min;
+        if (deploy_sw) {
           state_ = ArmState::IDLE;
           duty = 0.0;
         }
       } else {
-        duty = in.stow_sw_pressed ? 0.0 : -cfg_.duty_min;
-        if (in.stow_sw_pressed) {
+        duty = stow_sw ? 0.0 : -cfg_.duty_min;
+        if (stow_sw) {
           state_ = ArmState::IDLE;
           duty = 0.0;
         }
@@ -305,13 +331,15 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       di.angle_deg = angle;
       di.prev_duty = prev_duty_;
       di.dt_s = dt_s;
-      di.stow_sw_pressed = in.stow_sw_pressed;
-      di.deploy_sw_pressed = in.deploy_sw_pressed;
+      di.stow_sw_pressed = stow_sw;
+      di.deploy_sw_pressed = deploy_sw;
       di.kind = move_kind_;
       di.stow_angle_deg = cal_.stow_angle_deg;
       duty = drum_step(cfg_, di);
-      if (move_kind_ == MoveKind::STOW && in.stow_sw_pressed) {
-        // 格納位置のスイッチが押されたのは到着（§4）
+      if (move_kind_ == MoveKind::STOW &&
+          (stow_sw || (!equip_.stow_sw && angle <= cal_.stow_angle_deg + cfg_.deadband_deg))) {
+        // 格納位置のスイッチが押されたのは到着（§4）。スイッチが無いときは
+        // 角度で止める（§11.3。§3 の「格納では不感帯で止めない」の例外）
         state_ = ArmState::IDLE;
         duty = 0.0;
       } else if (move_kind_ == MoveKind::NORMAL && std::fabs(target_deg_ - angle) <= cfg_.deadband_deg) {
@@ -341,12 +369,15 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
 
   // --- 送る arm の out（§6）。false は IDLE で格納位置のときだけ。食い違い・起動直後は null ---
   ArmTri lift_out = ArmTri::YES;
-  const bool mismatch = calibrated && angle_valid &&
-                        ((in.stow_sw_pressed && angle > cal_.stow_angle_deg + cfg_.sw_tol_deg) ||
-                         (!in.stow_sw_pressed && angle < cal_.stow_angle_deg - cfg_.sw_tol_deg));
-  if (mismatch || was_boot) {
+  // §11.3 と同じ扱い: stow_sw が無いときの食い違いは見ない（IDLE は下の明示の null）
+  const bool mismatch = calibrated && angle_valid && equip_.stow_sw &&
+                        ((stow_sw && angle > cal_.stow_angle_deg + cfg_.sw_tol_deg) ||
+                         (!stow_sw && angle < cal_.stow_angle_deg - cfg_.sw_tol_deg));
+  // §11.3: 格納位置のスイッチが無いときは out を false にしない（IDLE でも null）。
+  // 「格納位置にある」とは言わない（昇降機の制御器の守りを弱めない）
+  if (mismatch || was_boot || (!equip_.stow_sw && state_ == ArmState::IDLE)) {
     lift_out = ArmTri::NUL;
-  } else if (state_ == ArmState::IDLE && in.stow_sw_pressed) {
+  } else if (state_ == ArmState::IDLE && stow_sw) {
     lift_out = ArmTri::NO;
   } else {
     lift_out = ArmTri::YES;
@@ -362,6 +393,13 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   out.calibrated = calibrated;
   out.seq = seq_;
   out.precheck_failed = precheck_failed_;
+  out.equip = equip_;
+  out.equip_full = equip_.all_on();
+  // equip_rejected は 1 秒間 true にする（§11.2）
+  if (equip_rejected_ && elapsed(now, equip_rejected_ms_, 1000)) {
+    equip_rejected_ = false;
+  }
+  out.equip_rejected = equip_rejected_;
   // precheck_failed は IDLE に戻ったあと画面へ出し続けるため、成功したら消す
   if (state_ == ArmState::MOVING || state_ == ArmState::HOLD) {
     precheck_failed_ = false;

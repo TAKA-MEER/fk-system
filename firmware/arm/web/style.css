@@ -29,3 +29,10 @@ button:active, button.held { background: #f6ad55; }
 .stopbar { margin-top: 8px; font-size: 13px; min-height: 1.2em; }
 .stopbar.ng { color: #c53030; }
 .stopbar.warn { color: #b7791f; }
+.equipbar { font-size: 14px; font-weight: bold; padding: 10px 12px; border-radius: 8px; min-height: 1.2em; }
+.equipbar.ng { background: #fde8e8; color: #a61b1b; border: 1px solid #c53030; }
+@media (prefers-color-scheme: dark) { .equipbar.ng { background: #4a1a1a; color: #f6a8a8; } }
+.equiprows { display: grid; gap: 6px; margin: 8px 0; }
+.equiprows label { display: flex; gap: 8px; align-items: center; font-size: 15px; padding: 6px 0; }
+.equiprows input { width: 20px; height: 20px; }
+button:disabled { opacity: 0.5; }

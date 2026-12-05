@@ -13,6 +13,7 @@ constexpr char kCalHasLevelKey[] = "cal_has_level";
 constexpr char kCalStowAdcKey[] = "cal_stow_adc";
 constexpr char kCalLevelAdcKey[] = "cal_level_adc";
 constexpr char kCalStowAngleKey[] = "cal_stow_angle";
+constexpr char kEquipKey[] = "equip";  // 付いている機器の 5 ビット（§11.1）
 
 // スイッチの読み。NC（常時閉）配線では押すと線が開き、内部プルアップで
 // HIGH になる。断線も HIGH になるので「押された」と読む（安全側）。
@@ -85,6 +86,32 @@ bool ArmEsp32Hal::load_cal_points(CalPoints* out) {
   prefs.end();
   *out = cal;
   return cal.has_stow || cal.has_level;
+}
+
+bool ArmEsp32Hal::load_equip(ArmEquip* out) {
+  Preferences prefs;
+  if (!prefs.begin(ARM_NVS_NAMESPACE, true)) {
+    return false;
+  }
+  const bool has = prefs.isKey(kEquipKey);
+  const uint32_t bits =
+      has ? static_cast<uint32_t>(prefs.getInt(kEquipKey, 0)) & 0x1Fu : 0u;
+  prefs.end();
+  if (!has) {
+    return false;  // 初めては全部オン（呼び出し側が既定にする）
+  }
+  *out = arm_equip_from_bits(bits);  // 知らないビットは無視する
+  return true;
+}
+
+bool ArmEsp32Hal::save_equip(const ArmEquip& equip) {
+  Preferences prefs;
+  if (!prefs.begin(ARM_NVS_NAMESPACE, false)) {
+    return false;
+  }
+  prefs.putInt(kEquipKey, static_cast<int>(arm_equip_to_bits(equip)));
+  prefs.end();
+  return true;
 }
 
 bool ArmEsp32Hal::save_cal_points(const CalPoints& cal) {

@@ -13,6 +13,7 @@
   <span class="badge" id="bLift"><span>昇降部 —</span></span>
 </header>
 <main>
+  <div class="equipbar" id="equipBanner" hidden></div>
   <section class="card">
     <h2><span>操作</span><span class="st" id="opState">—</span></h2>
     <div class="btnrow">
@@ -48,6 +49,22 @@
       <input type="number" id="stowAngle" step="1" value="30" inputmode="decimal">
     </div>
     <div class="sub" id="calNote">格納位置は格納位置のスイッチが押されているときだけ保存できます。</div>
+  </section>
+
+  <section class="card">
+    <h2><span>付いている機器</span></h2>
+    <div class="sub">いまのハードウェアに付いている機器だけにチェックを入れる。オフにした機器の判定は外れる。</div>
+    <div class="equiprows">
+      <label><input type="checkbox" id="eq_stow_sw"> 格納位置のスイッチ</label>
+      <label><input type="checkbox" id="eq_deploy_sw"> 展開位置のスイッチ</label>
+      <label><input type="checkbox" id="eq_tip_drive"> 先端の上下</label>
+      <label><input type="checkbox" id="eq_tip_contact"> 先端の接触のスイッチ</label>
+      <label><input type="checkbox" id="eq_tip_range"> 先端の距離計</label>
+    </div>
+    <div class="btnrow">
+      <button class="primary" id="btnEquip">切り替える</button>
+    </div>
+    <div class="stopbar" id="equipNote"></div>
   </section>
 
   <section class="card">

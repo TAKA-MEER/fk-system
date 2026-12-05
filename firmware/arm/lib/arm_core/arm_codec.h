@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "arm_equip.h"  // ArmEquip（付いている機器の切り替え §11）
+
 // null / false / true の 3 値（protocol-arm §4 の arm の out、state.arm）
 enum class ArmTri : uint8_t {
   NUL = 0,  // 分からない（JSON の null）
@@ -24,6 +26,7 @@ enum class UiKind : int {
   CLEAR,   // {"t":"clear","seq":n}
   CAL,     // {"t":"cal","point":"stow"|"level","stow_angle_deg":30}
   PING,    // {"t":"ping"}（200 ms ごと。接続の確かめ）
+  EQUIP,   // {"t":"equip",5 つ全部}（付いている機器の切り替え §11.2）
 };
 
 struct UiMsg {
@@ -33,6 +36,7 @@ struct UiMsg {
   bool cal_stow_point = false;  // cal: true=stow、false=level
   bool has_stow_angle = false;  // cal の stow_angle_deg が来たか
   double stow_angle_deg = 30.0;
+  ArmEquip equip;  // equip の切り替え（EQUIP のときだけ有効）
 };
 
 // 画面の指示を読む。読めなければ false。知らない t も false。
@@ -70,6 +74,9 @@ struct UiState {
   ArmTri lift_link = ArmTri::NUL;
   ArmTri lift_out = ArmTri::NUL;
   bool precheck_failed = false;  // PRECHECK が時間切れで IDLE に戻った（画面へ出す）
+  ArmEquip equip;         // 付いている機器（§11.4）
+  bool equip_full = true; // 全部付いているか
+  bool equip_rejected = false;  // 動いている間の equip 指示を受けなかった（1 秒間）
 };
 
 size_t encode_ui_state(const UiState& state, char* out, size_t out_size);

@@ -7,6 +7,7 @@
 
 #include "angle.h"
 #include "arm_codec.h"  // ArmTri・UiMsg・LiftArmState
+#include "arm_equip.h"  // ArmEquip（付いている機器の切り替え §11）
 #include "drum.h"       // MoveKind
 #include "faults.h"     // FaultReason
 
@@ -45,6 +46,9 @@ struct ArmOutput {
   bool calibrated = false;
   int seq = 0;                    // FAULT/ESTOP に入るたびに増える番号（clear が突き合わせる）
   bool precheck_failed = false;   // PRECHECK が時間切れで IDLE に戻った
+  ArmEquip equip;                 // 付いている機器（§11.4。常に現在の構成）
+  bool equip_full = true;         // 全部付いているか
+  bool equip_rejected = false;    // 動いている間の equip 指示を受けなかった（1 秒間）
 };
 
 class ArmMachine {
@@ -57,6 +61,10 @@ class ArmMachine {
   // 基準合わせの点（NVS への保存・読み出しは呼び出し側＝WP-ARM-02 が行う）
   void set_cal_points(const CalPoints& cal) { cal_ = cal; }
   const CalPoints& cal_points() const { return cal_; }
+
+  // 付いている機器の構成（§11.1。NVS の読み出し・保存は呼び出し側が行う）
+  void set_equip(const ArmEquip& equip) { equip_ = equip; }
+  const ArmEquip& equip() const { return equip_; }
 
  private:
   void enter_fault(FaultReason reason);
@@ -82,6 +90,9 @@ class ArmMachine {
   bool precheck_failed_ = false;
   uint32_t last_hold_ms_ = 0;
   bool have_hold_ = false;
+  ArmEquip equip_;  // 付いている機器の構成（既定は全部オン §11.1）
+  bool equip_rejected_ = false;
+  uint32_t equip_rejected_ms_ = 0;  // equip_rejected を 1 秒間 true にする始点
   uint32_t last_ping_ms_ = 0;
   bool have_ping_ = false;
   // STALL の窓: 窓の始点の角度と時刻

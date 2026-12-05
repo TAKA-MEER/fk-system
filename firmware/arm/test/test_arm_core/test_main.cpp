@@ -41,6 +41,23 @@ UiMsg ui_msg(UiKind kind, bool to_deploy = false) {
   return m;
 }
 
+UiMsg equip_msg(const ArmEquip& equip) {
+  UiMsg m;
+  m.kind = UiKind::EQUIP;
+  m.equip = equip;
+  return m;
+}
+
+ArmEquip all_off_equip() {
+  ArmEquip e;
+  e.stow_sw = false;
+  e.deploy_sw = false;
+  e.tip_drive = false;
+  e.tip_contact = false;
+  e.tip_range = false;
+  return e;
+}
+
 struct Rig {
   ArmConfig cfg;
   ArmMachine machine{cfg};
@@ -132,6 +149,7 @@ void test_config_defaults_match_config_h() {
   TEST_ASSERT_EQUAL_UINT32(ARM_PRECHECK_TIMEOUT_MS, cfg.precheck_timeout_ms);
   TEST_ASSERT_EQUAL_UINT32(ARM_LIFT_STATE_TIMEOUT_MS, cfg.lift_state_timeout_ms);
   TEST_ASSERT_EQUAL_UINT32(ARM_ARM_PERIOD_MS, cfg.arm_period_ms);
+  TEST_ASSERT_TRUE(near(cfg.over_raise_deg, ARM_OVER_RAISE_DEG, 0.001));
   TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
   TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
 }
@@ -911,6 +929,284 @@ void test_lift_out_nul_while_raising_is_lift_link() {
   assert_reason(FaultReason::LIFT_LINK, rig.out);
 }
 
+// --- 付いている機器の切り替え（§11・§11.4）---
+
+void test_equip_bits_roundtrip_ignores_unknown() {
+  ArmEquip all;
+  TEST_ASSERT_EQUAL_UINT32(31u, arm_equip_to_bits(all));  // 5 ビット全部 1
+  ArmEquip off = all_off_equip();
+  TEST_ASSERT_EQUAL_UINT32(0u, arm_equip_to_bits(off));
+  ArmEquip partial;
+  partial.deploy_sw = false;
+  partial.tip_range = false;
+  TEST_ASSERT_EQUAL_UINT32(1u | 4u | 8u, arm_equip_to_bits(partial));
+  ArmEquip back = arm_equip_from_bits(arm_equip_to_bits(partial));
+  TEST_ASSERT_TRUE(back.stow_sw);
+  TEST_ASSERT_FALSE(back.deploy_sw);
+  TEST_ASSERT_TRUE(back.tip_drive);
+  TEST_ASSERT_TRUE(back.tip_contact);
+  TEST_ASSERT_FALSE(back.tip_range);
+  // 知らないビットは無視する
+  ArmEquip ignored = arm_equip_from_bits(31u | (1u << 9) | (1u << 30));
+  TEST_ASSERT_TRUE(ignored.all_on());
+  ArmEquip def;  // 既定は全部オン（NVS に無いとき全部オン §11.1）
+  TEST_ASSERT_TRUE(def.all_on());
+}
+
+void test_equip_output_fields_reflect_config() {
+  Rig rig;
+  ArmEquip e = all_off_equip();
+  e.deploy_sw = true;
+  rig.machine.set_equip(e);
+  rig.tick(adc_for_angle(30.0), true, false);
+  TEST_ASSERT_FALSE(rig.out.equip.stow_sw);
+  TEST_ASSERT_TRUE(rig.out.equip.deploy_sw);
+  TEST_ASSERT_FALSE(rig.out.equip_full);
+  TEST_ASSERT_FALSE(rig.out.equip_rejected);
+  rig.machine.set_equip(ArmEquip());  // 全部オンに戻す
+  rig.tick(adc_for_angle(30.0), true, false);
+  TEST_ASSERT_TRUE(rig.out.equip_full);
+}
+
+void test_stow_sw_off_mismatch_does_not_fault() {
+  Rig rig;
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  // 格納位置のスイッチが押されたまま角度が上（付いているときは SW_MISMATCH）
+  rig.settle(50.0, true);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+  // stow_sw オフの IDLE の arm out は null（false にならない §11.3）
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  TEST_ASSERT_FALSE(rig.out.equip.stow_sw);
+  TEST_ASSERT_FALSE(rig.out.equip_full);
+}
+
+void test_stow_sw_off_below_stow_angle_no_sw_mismatch() {
+  Rig rig;
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  // 境界の直前: stow(30) - tol(8) = 22 の上
+  rig.settle(22.5);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+  // 境界の直後: 下（スイッチが無いのに SW_MISMATCH で FAULT にならない）
+  rig.settle(21.5);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+}
+
+void test_stow_sw_on_below_stow_angle_sw_mismatch() {
+  Rig rig;  // 全部オンが既定
+  rig.settle(21.5);  // stow_angle_deg - sw_tol_deg の直後
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+}
+
+void test_deploy_sw_off_deploy_sw_pressed_no_sw_mismatch() {
+  Rig rig;
+  ArmEquip e;
+  e.deploy_sw = false;
+  rig.machine.set_equip(e);
+  // 展開位置のスイッチが押されたまま角度が下（付いているときは SW_MISMATCH）
+  rig.settle(50.0, false, true);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+}
+
+void test_deploy_sw_on_deploy_sw_pressed_sw_mismatch() {
+  Rig rig;
+  rig.settle(50.0, false, true);
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+}
+
+void test_stow_sw_off_stow_stops_by_angle() {
+  Rig rig;
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  rig.settle(90.0);
+  UiMsg go = ui_msg(UiKind::GOTO, false);
+  rig.tick(adc_for_angle(90.0), true, false, &go);  // 格納を始める（物理スイッチは押されたまま）
+  assert_state(ArmState::MOVING, rig.out);
+  // 角度を下げていく。スイッチは押されたままなので、角度で止める（§11.3）
+  double deg = 90.0;
+  ArmOutput o;
+  for (int i = 0; i < 400 && o.state != ArmState::IDLE; ++i) {
+    deg = std::max(26.0, deg - 0.5);
+    o = rig.tick(adc_for_angle(deg), true, false);
+  }
+  assert_state(ArmState::IDLE, o);  // 角度で到着（TIMEOUT にならない）
+  assert_reason(FaultReason::NONE, o);
+  TEST_ASSERT_TRUE(near(o.duty, 0.0, 0.001));
+  TEST_ASSERT_TRUE(o.angle_deg > 28.0 && o.angle_deg <= 31.5);  // stow(30) + 不感帯(1) で止まる
+  // IDLE の arm out は null（「格納位置にある」と言わない §11.3）
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(o.lift_out));
+}
+
+void test_equip_restored_turns_switch_guards_back_on() {
+  Rig rig;
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  rig.settle(50.0, true);  // 食い違いでも FAULT にならない（オフ）
+  assert_state(ArmState::IDLE, rig.out);
+  UiMsg on = equip_msg(ArmEquip());  // 全部オンに戻す（IDLE なので受けられる）
+  rig.tick(adc_for_angle(50.0), false, false, &on);
+  TEST_ASSERT_TRUE(rig.machine.equip().stow_sw);
+  rig.tick(adc_for_angle(50.0), true, false);  // 押されているまま角度が上 → 元の判定が効く
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+}
+
+void test_deploy_sw_off_over_raise_boundary() {
+  Rig rig;
+  ArmEquip e;
+  e.deploy_sw = false;
+  rig.machine.set_equip(e);
+  // 展開位置のスイッチが押されたまま起こす向きに出す（付いているときは LIMIT_DEPLOY）
+  rig.settle(85.0, false, true);
+  assert_state(ArmState::IDLE, rig.out);
+  UiMsg jog = ui_msg(UiKind::JOG, true);
+  rig.tick(adc_for_angle(85.0), false, true, &jog);  // PRECHECK
+  rig.tick(adc_for_angle(85.0), false, true, &jog);  // MOVING（起こす向きの出力）
+  assert_state(ArmState::MOVING, rig.out);
+  for (int i = 0; i < 50; ++i) {
+    rig.tick(adc_for_angle(94.8), false, true, &jog);  // 90 + 5 の直前
+  }
+  assert_state(ArmState::MOVING, rig.out);  // 起こし過ぎにならない
+  assert_reason(FaultReason::NONE, rig.out);
+  for (int i = 0; i < 50 && rig.out.state != ArmState::FAULT; ++i) {
+    rig.tick(adc_for_angle(95.1), false, true, &jog);  // 90 + 5 の直後
+  }
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::OVER_RAISE, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));  // 起こす向きの出力はその時点で 0
+}
+
+void test_deploy_sw_restored_by_equip_on() {
+  Rig rig;
+  ArmEquip e;
+  e.deploy_sw = false;
+  rig.machine.set_equip(e);
+  rig.settle(85.0, false, true);
+  UiMsg jog = ui_msg(UiKind::JOG, true);
+  rig.tick(adc_for_angle(85.0), false, true, &jog);
+  rig.tick(adc_for_angle(85.0), false, true, &jog);  // MOVING（スイッチが押されても止まらない）
+  assert_state(ArmState::MOVING, rig.out);
+  UiMsg stop = ui_msg(UiKind::STOP);
+  rig.tick(adc_for_angle(85.0), false, true, &stop);  // IDLE に戻す
+  UiMsg on = equip_msg(ArmEquip());
+  rig.tick(adc_for_angle(85.0), false, true, &on);  // IDLE なので受けられる
+  TEST_ASSERT_TRUE(rig.machine.equip().deploy_sw);
+  rig.tick(adc_for_angle(85.0), false, false, &jog);  // PRECHECK
+  rig.tick(adc_for_angle(85.0), false, false, &jog);  // MOVING（この周期は出力は出ない）
+  rig.tick(adc_for_angle(85.0), false, false, &jog);  // 出力が出る（起こす向き）
+  rig.tick(adc_for_angle(85.0), false, true, &jog);  // 出力が出たままスイッチが押される → LIMIT_DEPLOY
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::LIMIT_DEPLOY, rig.out);
+}
+
+void test_equip_rejected_in_precheck_and_moving() {
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick(adc_for_angle(50.0), false, false, &go);  // PRECHECK
+  assert_state(ArmState::PRECHECK, rig.out);
+  UiMsg off = equip_msg(all_off_equip());
+  rig.tick(adc_for_angle(50.0), false, false, &off);  // PRECHECK では受けない
+  TEST_ASSERT_TRUE(rig.out.equip_rejected);
+  TEST_ASSERT_TRUE(rig.machine.equip().stow_sw);  // 構成は変わらない
+  rig.tick(adc_for_angle(50.0), false, false);  // MOVING へ
+  assert_state(ArmState::MOVING, rig.out);
+  rig.tick(adc_for_angle(50.0), false, false, &off);  // MOVING でも受けない
+  TEST_ASSERT_TRUE(rig.out.equip_rejected);
+  TEST_ASSERT_TRUE(rig.machine.equip().stow_sw);
+  UiMsg stop = ui_msg(UiKind::STOP);
+  rig.tick(adc_for_angle(50.0), false, false, &stop);  // IDLE
+  rig.tick(adc_for_angle(50.0), false, false, &off);  // IDLE では受けられる
+  TEST_ASSERT_FALSE(rig.machine.equip().stow_sw);
+  // equip_rejected は 1 秒後に消える
+  for (int i = 0; i < 110; ++i) {
+    rig.tick(adc_for_angle(50.0), false, false);
+  }
+  TEST_ASSERT_FALSE(rig.out.equip_rejected);
+}
+
+void test_equip_accepted_in_fault_does_not_clear() {
+  Rig rig;
+  rig.settle(50.0, true);  // SW_MISMATCH で FAULT
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+  const int seq = rig.out.seq;
+  UiMsg off = equip_msg(all_off_equip());
+  rig.tick(adc_for_angle(50.0), false, false, &off);  // FAULT でも受けられる
+  TEST_ASSERT_FALSE(rig.machine.equip().stow_sw);
+  assert_state(ArmState::FAULT, rig.out);  // 解かない（解くのは解除だけ）
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+  UiMsg clear;
+  clear.kind = UiKind::CLEAR;
+  clear.clear_seq = seq;
+  rig.tick(adc_for_angle(50.0), false, false, &clear);  // 解除はできる
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+}
+
+void test_equip_decode_requires_all_five() {
+  UiMsg m;
+  TEST_ASSERT_TRUE(decode_ui(
+      "{\"t\":\"equip\",\"stow_sw\":true,\"deploy_sw\":false,\"tip_drive\":false,"
+      "\"tip_contact\":true,\"tip_range\":false}",
+      &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::EQUIP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.equip.stow_sw);
+  TEST_ASSERT_FALSE(m.equip.deploy_sw);
+  TEST_ASSERT_FALSE(m.equip.tip_drive);
+  TEST_ASSERT_TRUE(m.equip.tip_contact);
+  TEST_ASSERT_FALSE(m.equip.tip_range);
+  // 欠けた equip は読まない
+  TEST_ASSERT_FALSE(decode_ui(
+      "{\"t\":\"equip\",\"stow_sw\":true,\"deploy_sw\":false,\"tip_drive\":true,"
+      "\"tip_contact\":true}",
+      &m));
+  TEST_ASSERT_FALSE(decode_ui(
+      "{\"t\":\"equip\",\"stow_sw\":1,\"deploy_sw\":false,\"tip_drive\":true,"
+      "\"tip_contact\":true,\"tip_range\":true}",
+      &m));
+}
+
+void test_encode_ui_state_includes_equip() {
+  UiState st;
+  st.state = "IDLE";
+  st.angle_deg = 30.0;
+  st.angle_valid = true;
+  st.adc_raw = 1000;
+  st.reason = "NONE";
+  st.calibrated = true;
+  st.lift_link = ArmTri::YES;
+  st.lift_out = ArmTri::NO;
+  st.equip.deploy_sw = false;
+  st.equip.tip_range = false;
+  st.equip_full = false;
+  st.equip_rejected = true;
+  char buf[512];
+  const size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"equip\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stow_sw\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"deploy_sw\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_drive\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_contact\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_range\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"equip_full\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"equip_rejected\":true"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -954,6 +1250,21 @@ int main() {
   RUN_TEST(test_raise_from_mid_position_needs_lift_out_yes);
   RUN_TEST(test_jog_raise_from_mid_position_needs_precheck);
   RUN_TEST(test_lift_out_nul_while_raising_is_lift_link);
+  RUN_TEST(test_equip_bits_roundtrip_ignores_unknown);
+  RUN_TEST(test_equip_output_fields_reflect_config);
+  RUN_TEST(test_stow_sw_off_mismatch_does_not_fault);
+  RUN_TEST(test_stow_sw_off_below_stow_angle_no_sw_mismatch);
+  RUN_TEST(test_stow_sw_on_below_stow_angle_sw_mismatch);
+  RUN_TEST(test_deploy_sw_off_deploy_sw_pressed_no_sw_mismatch);
+  RUN_TEST(test_deploy_sw_on_deploy_sw_pressed_sw_mismatch);
+  RUN_TEST(test_stow_sw_off_stow_stops_by_angle);
+  RUN_TEST(test_equip_restored_turns_switch_guards_back_on);
+  RUN_TEST(test_deploy_sw_off_over_raise_boundary);
+  RUN_TEST(test_deploy_sw_restored_by_equip_on);
+  RUN_TEST(test_equip_rejected_in_precheck_and_moving);
+  RUN_TEST(test_equip_accepted_in_fault_does_not_clear);
+  RUN_TEST(test_equip_decode_requires_all_five);
+  RUN_TEST(test_encode_ui_state_includes_equip);
   UNITY_END();
   return 0;
 }

@@ -128,6 +128,19 @@ bool decode_ui(const char* text, UiMsg* out) {
     }
   } else if (has_type(obj, "ping")) {
     msg.kind = UiKind::PING;
+  } else if (has_type(obj, "equip")) {
+    // §11.2: 5 つ全部そろったときだけ受ける。欠けたら読めない扱い
+    if (!obj["stow_sw"].is<bool>() || !obj["deploy_sw"].is<bool>() ||
+        !obj["tip_drive"].is<bool>() || !obj["tip_contact"].is<bool>() ||
+        !obj["tip_range"].is<bool>()) {
+      return false;
+    }
+    msg.kind = UiKind::EQUIP;
+    msg.equip.stow_sw = obj["stow_sw"].as<bool>();
+    msg.equip.deploy_sw = obj["deploy_sw"].as<bool>();
+    msg.equip.tip_drive = obj["tip_drive"].as<bool>();
+    msg.equip.tip_contact = obj["tip_contact"].as<bool>();
+    msg.equip.tip_range = obj["tip_range"].as<bool>();
   } else {
     return false;
   }
@@ -197,5 +210,13 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   set_tri(obj, "link", state.lift_link);
   set_tri(obj, "out", state.lift_out);
   obj["precheck_failed"] = state.precheck_failed;
+  JsonObject equip = doc.createNestedObject("equip");
+  equip["stow_sw"] = state.equip.stow_sw;
+  equip["deploy_sw"] = state.equip.deploy_sw;
+  equip["tip_drive"] = state.equip.tip_drive;
+  equip["tip_contact"] = state.equip.tip_contact;
+  equip["tip_range"] = state.equip.tip_range;
+  obj["equip_full"] = state.equip_full;
+  obj["equip_rejected"] = state.equip_rejected;
   return finish(doc, out, out_size);
 }
