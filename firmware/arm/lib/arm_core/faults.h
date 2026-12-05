@@ -14,6 +14,7 @@ enum class FaultReason : int {
   SW_MISMATCH,    // スイッチと角度が食い違う
   LIFT_LINK,      // 起こす向きに昇降部の link が切れた
   UI_LINK,        // 画面の ping が途切れた（FAULT にはしない）
+  OVER_RAISE,     // 展開位置のスイッチが付いていないときの起こし過ぎ（§11.3）
 };
 
 const char* fault_reason_name(FaultReason reason);

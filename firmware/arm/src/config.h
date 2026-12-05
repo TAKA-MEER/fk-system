@@ -51,6 +51,11 @@ constexpr uint32_t ARM_UI_LINK_TIMEOUT_MS = 1000;// 画面の ping の途切れ�
 constexpr uint32_t ARM_PRECHECK_TIMEOUT_MS = 3000; // 昇降部の確かめ待ち
 constexpr uint32_t ARM_LIFT_STATE_TIMEOUT_MS = 1000; // 昇降部の state の途切れ
 constexpr uint32_t ARM_ARM_PERIOD_MS = 100;      // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
+constexpr double ARM_OVER_RAISE_DEG = 5.0;           // 展開位置のスイッチが無いときの起こし過ぎ（§11.3。仮）
+
+// §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く（lib/arm_core/arm_config.h と同じ）
+static_assert(ARM_OVER_RAISE_DEG < ARM_ANGLE_MAX_DEG - 90.0,
+              "ARM_OVER_RAISE_DEG < ARM_ANGLE_MAX_DEG - 90 でなければならない");
 
 // --- 口（§5・§6）---
 

@@ -18,6 +18,8 @@ const char* fault_reason_name(FaultReason reason) {
       return "LIFT_LINK";
     case FaultReason::UI_LINK:
       return "UI_LINK";
+    case FaultReason::OVER_RAISE:
+      return "OVER_RAISE";
     case FaultReason::NONE:
       break;
   }
