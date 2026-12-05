@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "config.h"
+#include "range_gp2y0e03.h"  // GP2Y0E03 のレジスタから距離（§12.1）
 #include "tip_machine.h"  // tip_coils（励磁の順 §12.2）
 
 volatile int g_tip_dir = 0;
@@ -224,15 +225,12 @@ bool ArmEsp32Hal::read_tip_range(int* mm) {
     return false;
   }
   const int shift = Wire.read();
-  const int raw = ((hi << 8) | lo) >> shift;
-  // データシートの式: 距離（mm）= 10000 /（生の値 − 16）。値の定数は要実機確認
-  if (raw <= 16) {
-    return false;
-  }
-  const int dist_mm = 10000 / (raw - 16);
-  if (dist_mm < 40 || dist_mm > 1500) {
+  // 式はライブラリ range_gp2y0e03 の純関数だけが行う（HAL は読んで渡すだけ）
+  const Gp2y0e03Reading reading = gp2y0e03_from_registers(
+      static_cast<uint8_t>(hi), static_cast<uint8_t>(lo), static_cast<uint8_t>(shift));
+  if (!reading.valid) {
     return false;  // 範囲外は「無し」（§12.1）
   }
-  *mm = dist_mm;
+  *mm = static_cast<int>(reading.mm + 0.5);
   return true;
 }

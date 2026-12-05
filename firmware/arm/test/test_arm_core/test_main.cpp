@@ -12,6 +12,7 @@
 #include "arm_machine.h"
 #include "drum.h"
 #include "faults.h"
+#include "range_gp2y0e03.h"
 #include "tip_machine.h"
 
 namespace {
@@ -1504,6 +1505,73 @@ void test_tip_steps_count_while_moving() {
   TEST_ASSERT_TRUE(last_up < before_up);
 }
 
+// --- 距離計 GP2Y0E03 のレジスタから距離（§12.1。アプリケーションノートの式）---
+// 距離 [cm] = (Distance[11:4] × 16 + Distance[3:0]) / 16 / 2^n。範囲は 4〜50 cm
+
+void test_gp2y0e03_basic() {
+  // (0x20×16+0)/16/4 = 8 cm = 80 mm
+  const Gp2y0e03Reading r = gp2y0e03_from_registers(0x20, 0x00, 0x02);
+  TEST_ASSERT_TRUE(r.valid);
+  TEST_ASSERT_TRUE(near(r.mm, 80.0, 0.001));
+}
+
+void test_gp2y0e03_near_lower_boundary() {
+  // (0x10×16+8)/16/4 = 4.125 cm = 41.25 mm（範囲 40 mm の境界付近。手で計算した期待値）
+  const Gp2y0e03Reading r = gp2y0e03_from_registers(0x10, 0x08, 0x02);
+  TEST_ASSERT_TRUE(r.valid);
+  TEST_ASSERT_TRUE(near(r.mm, 41.25, 0.001));
+  // 境界そのもの: (0x10×16+0)/16/4 = 4 cm = 40 mm（範囲内）
+  const Gp2y0e03Reading lo_edge = gp2y0e03_from_registers(0x10, 0x00, 0x02);
+  TEST_ASSERT_TRUE(lo_edge.valid);
+  TEST_ASSERT_TRUE(near(lo_edge.mm, 40.0, 0.001));
+}
+
+void test_gp2y0e03_upper_boundary() {
+  // (0xC8×16+0)/16/4 = 50 cm = 500 mm（範囲内）
+  const Gp2y0e03Reading r = gp2y0e03_from_registers(0xC8, 0x00, 0x02);
+  TEST_ASSERT_TRUE(r.valid);
+  TEST_ASSERT_TRUE(near(r.mm, 500.0, 0.001));
+}
+
+void test_gp2y0e03_out_of_range_is_invalid() {
+  // 500 mm 超: (0xFF×16+15)/16/2 = 127.96875 cm = 1279.6875 mm
+  TEST_ASSERT_FALSE(gp2y0e03_from_registers(0xFF, 0x0F, 0x01).valid);
+  // 40 mm 未満: (0x08×16+0)/16/4 = 2 cm = 20 mm
+  TEST_ASSERT_FALSE(gp2y0e03_from_registers(0x08, 0x00, 0x02).valid);
+  // 40 mm の直前: (0x0F×16+15)/16/4 = 3.984375 cm = 39.84375 mm
+  TEST_ASSERT_FALSE(gp2y0e03_from_registers(0x0F, 0x0F, 0x02).valid);
+}
+
+void test_gp2y0e03_lo_upper_bits_discarded() {
+  // 0x5F の上位 4 ビットは捨てる: 0xF8 は 0x08 と同じ
+  const Gp2y0e03Reading with_upper = gp2y0e03_from_registers(0x10, 0xF8, 0x02);
+  const Gp2y0e03Reading plain = gp2y0e03_from_registers(0x10, 0x08, 0x02);
+  TEST_ASSERT_TRUE(with_upper.valid);
+  TEST_ASSERT_TRUE(near(with_upper.mm, plain.mm, 0.001));
+  TEST_ASSERT_TRUE(near(with_upper.mm, 41.25, 0.001));
+  // 0xF0 は 0x00 と同じ（40 mm）
+  const Gp2y0e03Reading masked = gp2y0e03_from_registers(0x10, 0xF0, 0x02);
+  TEST_ASSERT_TRUE(masked.valid);
+  TEST_ASSERT_TRUE(near(masked.mm, 40.0, 0.001));
+}
+
+void test_gp2y0e03_shift_one() {
+  // n=1: (0x20×16+0)/16/2 = 16 cm = 160 mm
+  const Gp2y0e03Reading r = gp2y0e03_from_registers(0x20, 0x00, 0x01);
+  TEST_ASSERT_TRUE(r.valid);
+  TEST_ASSERT_TRUE(near(r.mm, 160.0, 0.001));
+}
+
+void test_gp2y0e03_shift_uses_lower_bits() {
+  // 0x35 の下位ビットで n を取る: 0x06 は n=2 として 80 mm
+  const Gp2y0e03Reading r = gp2y0e03_from_registers(0x20, 0x00, 0x06);
+  TEST_ASSERT_TRUE(r.valid);
+  TEST_ASSERT_TRUE(near(r.mm, 80.0, 0.001));
+  // n が 1 か 2 でなければ無し
+  TEST_ASSERT_FALSE(gp2y0e03_from_registers(0x20, 0x00, 0x00).valid);
+  TEST_ASSERT_FALSE(gp2y0e03_from_registers(0x20, 0x00, 0x03).valid);
+}
+
 void test_encode_ui_state_includes_tip() {
   UiState st;
   st.state = "IDLE";
@@ -1609,6 +1677,13 @@ int main() {
   RUN_TEST(test_tip_moving_rejects_equip);
   RUN_TEST(test_tip_steps_count_while_moving);
   RUN_TEST(test_encode_ui_state_includes_tip);
+  RUN_TEST(test_gp2y0e03_basic);
+  RUN_TEST(test_gp2y0e03_near_lower_boundary);
+  RUN_TEST(test_gp2y0e03_upper_boundary);
+  RUN_TEST(test_gp2y0e03_out_of_range_is_invalid);
+  RUN_TEST(test_gp2y0e03_lo_upper_bits_discarded);
+  RUN_TEST(test_gp2y0e03_shift_one);
+  RUN_TEST(test_gp2y0e03_shift_uses_lower_bits);
   UNITY_END();
   return 0;
 }
