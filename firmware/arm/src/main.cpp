@@ -20,6 +20,7 @@
 #include "config.h"
 #include "faults.h"
 #include "hal_esp32.h"
+#include "tip_machine.h"  // 先端の手動操作（§12）
 #include "web_assets.h"  // 生成物（scripts/embed_web.py が web/ から作る）
 
 // 無線 AP の SSID とパスワード・昇降部の IP はコードに直書きしない。
@@ -61,12 +62,68 @@ ArmConfig make_cfg() {
   cfg.lift_state_timeout_ms = ARM_LIFT_STATE_TIMEOUT_MS;
   cfg.arm_period_ms = ARM_ARM_PERIOD_MS;
   cfg.over_raise_deg = ARM_OVER_RAISE_DEG;
+  cfg.tip_step_hz = ARM_TIP_STEP_HZ;
+  cfg.tip_dir_down = ARM_TIP_DIR_DOWN;
+  cfg.tip_range_period_ms = ARM_TIP_RANGE_PERIOD_MS;
+  cfg.tip_range_timeout_ms = ARM_TIP_RANGE_TIMEOUT_MS;
   return cfg;
 }
 
 ArmConfig g_cfg = make_cfg();
 ArmMachine g_machine{g_cfg};
+TipMachine g_tip{g_cfg};  // 先端の手動操作（§12。ArmMachine と同じ周期で呼ぶ）
 ArmEsp32Hal g_hal;
+
+// 先端の向き（前回の TipMachine の出力。ArmMachine の tip_moving へ入れる）
+TipOutput g_last_tip;
+
+// 先端の距離計の読み（§12.3。制御の周期とは別のタスクで読む）
+struct TipRangeShared {
+  bool valid = false;
+  int mm = 0;
+  bool enabled = true;  // tip_range が付いているか（制御の周期が更新する）
+};
+TipRangeShared g_tip_range;
+portMUX_TYPE g_tip_range_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void set_tip_range(bool valid, int mm) {
+  portENTER_CRITICAL(&g_tip_range_mux);
+  g_tip_range.valid = valid;
+  g_tip_range.mm = mm;
+  portEXIT_CRITICAL(&g_tip_range_mux);
+}
+
+TipRangeShared snapshot_tip_range() {
+  portENTER_CRITICAL(&g_tip_range_mux);
+  TipRangeShared copy = g_tip_range;
+  portEXIT_CRITICAL(&g_tip_range_mux);
+  return copy;
+}
+
+void set_tip_range_enabled(bool enabled) {
+  portENTER_CRITICAL(&g_tip_range_mux);
+  g_tip_range.enabled = enabled;
+  portEXIT_CRITICAL(&g_tip_range_mux);
+}
+
+// 距離計は制御の周期とは別に読む（I2C が詰まっても制御の周期を止めない §12.3）。
+// tip_range がオフなら読まない（§12.3）
+void tip_range_task(void* /*arg*/) {
+  while (true) {
+    const TipRangeShared snap = snapshot_tip_range();
+    if (!snap.enabled) {
+      set_tip_range(false, 0);
+    } else {
+      int mm = 0;
+      if (g_hal.read_tip_range(&mm)) {
+        set_tip_range(true, mm);
+      } else {
+        set_tip_range(false, 0);
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(ARM_TIP_RANGE_PERIOD_MS));
+  }
+}
 
 AsyncWebServer server(ARM_HTTP_PORT);
 AsyncWebSocket ws_ui(ARM_WS_UI_PATH);
@@ -369,6 +426,7 @@ void setup() {
   server.begin();
 
   xTaskCreate(lift_client_task, "lift_ws", 4096, nullptr, 2, nullptr);
+  xTaskCreate(tip_range_task, "tip_range", 3072, nullptr, 1, nullptr);
 
   Serial.println("[arm] 起動しました");
 }
@@ -394,10 +452,26 @@ void loop() {
   in.have_lift_state = lift.have_state;
   in.lift = lift.state;
   in.lift_state_at_ms = lift.state_at_ms;
+  in.tip_moving = g_last_tip.moving;  // 先端が動いている間はドラムの指示を受けない（§12.2）
+  const bool tip_contact = g_hal.tip_contact_pressed();
 
   const ArmOutput out = g_machine.step(in);
   g_hal.motor_set(out.duty);
   set_arm_out_to_send(out.lift_out);
+
+  // 先端の手動操作（§12。ArmMachine のあとに同じ周期で呼ぶ。本番と同じ順）
+  TipInput tip_in;
+  tip_in.now_ms = now;
+  tip_in.ui = in.ui;
+  tip_in.contact_pressed = tip_contact;
+  tip_in.equip = out.equip;
+  tip_in.arm_state = out.state;
+  tip_in.drum_duty = out.duty;
+  tip_in.steps_elapsed = g_hal.take_tip_step_delta();
+  g_last_tip = g_tip.step(tip_in);
+  g_hal.set_tip_dir(g_last_tip.dir);
+  set_tip_range_enabled(out.equip.tip_range);
+  const TipRangeShared tip_range = snapshot_tip_range();
 
   // 基準合わせの点が変わったら NVS に保存する（保存の判定はしない）
   static CalPoints saved_cal;
@@ -449,7 +523,14 @@ void loop() {
       state.equip = out.equip;
       state.equip_full = out.equip_full;
       state.equip_rejected = out.equip_rejected;
-      char text[512];
+      state.tip_dir =
+          g_last_tip.moving ? (g_last_tip.dir == g_cfg.tip_dir_down ? "down" : "up") : nullptr;
+      state.tip_steps = g_last_tip.steps;
+      state.tip_contact_valid = out.equip.tip_contact;
+      state.tip_contact = tip_contact;
+      state.tip_range_valid = tip_range.valid;
+      state.tip_range_mm = tip_range.mm;
+      char text[768];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {
         ws_ui.textAll(text, len);

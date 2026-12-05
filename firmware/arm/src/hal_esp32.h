@@ -31,4 +31,22 @@ class ArmEsp32Hal {
   // 呼び出し側が全部オンにする §11.1）
   bool load_equip(ArmEquip* out);
   bool save_equip(const ArmEquip& equip);
+
+  // --- 先端（§12.3）---
+  // 向き（TipMachine が決めたもの。-1／0／+1）を渡す。歩進はハードウェアタイマが行い、
+  // 向きが 0 なら 4 本とも Low にする。向きの受け渡しはこの変数だけ（§12.3）
+  void set_tip_dir(int dir);
+  // タイマが進めた歩数（前回の take_tip_step_delta() から今まで。符号つき）。
+  // 呼び出し側が TipMachine の steps_elapsed へ入れる
+  int take_tip_step_delta();
+  // 先端の接触のスイッチ（内部プルアップ。NC の読みは ARM_SW_ACTIVE_OPEN で切り替える）
+  bool tip_contact_pressed();
+  // 先端の距離計（GP2Y0E03。I2C）を読む。読めなければ false。mm へ入れる。
+  // 呼び出し側は制御の周期とは別の周期で呼ぶこと（I2C が詰まっても制御を止めない §12.3）
+  bool read_tip_range(int* mm);
 };
+
+// 先端の向きの受け渡し（§12.3）。歩進のタイマ（割り込み）と制御の周期が共有する
+// 1 つの変数だけ。ここに置き、main.cpp は hal へ入れるだけにする
+// （実体は hal_esp32.cpp）
+extern volatile int g_tip_dir;
