@@ -5,7 +5,8 @@
 
 #include <Arduino.h>
 
-#include "angle.h"  // CalPoints（NVS の保存・読み出し用）
+#include "angle.h"     // CalPoints（NVS の保存・読み出し用）
+#include "arm_equip.h"  // ArmEquip（付いている機器の構成 §11）
 
 class ArmEsp32Hal {
  public:
@@ -25,4 +26,9 @@ class ArmEsp32Hal {
   // 基準合わせの点（NVS への保存・起動時の読み込み）
   bool load_cal_points(CalPoints* out);
   bool save_cal_points(const CalPoints& cal);
+
+  // 付いている機器の構成（NVS の鍵 equip。無い・読めないときは false を返し、
+  // 呼び出し側が全部オンにする §11.1）
+  bool load_equip(ArmEquip* out);
+  bool save_equip(const ArmEquip& equip);
 };

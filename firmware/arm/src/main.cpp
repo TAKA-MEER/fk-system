@@ -60,6 +60,7 @@ ArmConfig make_cfg() {
   cfg.precheck_timeout_ms = ARM_PRECHECK_TIMEOUT_MS;
   cfg.lift_state_timeout_ms = ARM_LIFT_STATE_TIMEOUT_MS;
   cfg.arm_period_ms = ARM_ARM_PERIOD_MS;
+  cfg.over_raise_deg = ARM_OVER_RAISE_DEG;
   return cfg;
 }
 
@@ -347,6 +348,13 @@ void setup() {
     Serial.println("[cal] 基準合わせの点を NVS から読みました");
   }
 
+  // 付いている機器の構成（§11.1。無い・読めないときは全部オン）
+  ArmEquip equip;
+  if (g_hal.load_equip(&equip)) {
+    g_machine.set_equip(equip);
+    Serial.println("[equip] 付いている機器の構成を NVS から読みました");
+  }
+
   start_wifi();
 
   ws_ui.onEvent(on_ui_ws_event);
@@ -405,6 +413,20 @@ void loop() {
     }
   }
 
+  // 付いている機器の構成が変わったら NVS に保存する（受けたら保存 §11.2）
+  static ArmEquip saved_equip;
+  static bool saved_equip_valid = false;
+  if (!saved_equip_valid) {
+    // 起動直後は保存済みの値なので書かない
+    saved_equip = g_machine.equip();
+    saved_equip_valid = true;
+  } else if (arm_equip_to_bits(g_machine.equip()) != arm_equip_to_bits(saved_equip)) {
+    saved_equip = g_machine.equip();
+    if (!g_hal.save_equip(saved_equip)) {
+      Serial.println("[equip] 付いている機器の構成を NVS に書けませんでした");
+    }
+  }
+
   // 状態を 100 ms ごとに画面へ配信する（§5 の最後の段落の項目）
   static uint32_t last_state_ms = 0;
   if (now - last_state_ms >= ARM_UI_STATE_PERIOD_MS) {
@@ -424,6 +446,9 @@ void loop() {
       state.lift_link = lift.have_state ? lift.state.link : ArmTri::NUL;
       state.lift_out = lift.have_state ? lift.state.out : ArmTri::NUL;
       state.precheck_failed = out.precheck_failed;
+      state.equip = out.equip;
+      state.equip_full = out.equip_full;
+      state.equip_rejected = out.equip_rejected;
       char text[512];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {
