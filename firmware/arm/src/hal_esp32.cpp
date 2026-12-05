@@ -1,11 +1,47 @@
 #include "hal_esp32.h"
 
 #include <Preferences.h>
+#include <Wire.h>
 #include <cmath>
 
 #include "config.h"
+#include "range_gp2y0e03.h"  // GP2Y0E03 のレジスタから距離（§12.1）
+#include "tip_machine.h"  // tip_coils（励磁の順 §12.2）
+
+volatile int g_tip_dir = 0;
 
 namespace {
+
+// 歩進のタイマが進めた歩数（符号つき。前回の take から今までの合計）
+volatile long g_tip_step_delta = 0;
+// 励磁の位相（8 相の今の位置。タイマの割り込みだけが触る）
+volatile int g_tip_phase = 0;
+// 4 本のコイルをいま出している形（0 は全部 Low）。割り込みの中で毎回書かないため
+volatile uint8_t g_tip_coils_now = 0;
+
+void tip_apply_coils(uint8_t coils) {
+  if (coils == g_tip_coils_now) {
+    return;
+  }
+  g_tip_coils_now = coils;
+  digitalWrite(ARM_TIP_IN1_PIN, (coils & 0b0001) ? HIGH : LOW);
+  digitalWrite(ARM_TIP_IN2_PIN, (coils & 0b0010) ? HIGH : LOW);
+  digitalWrite(ARM_TIP_IN3_PIN, (coils & 0b0100) ? HIGH : LOW);
+  digitalWrite(ARM_TIP_IN4_PIN, (coils & 0b1000) ? HIGH : LOW);
+}
+
+// ハードウェアタイマの割り込み（§12.3）。TipMachine が決めた向きを読んで相を進め、
+// 向きが 0 なら 4 本とも Low にする（止まっている間は励磁を切る）
+void IRAM_ATTR tip_step_isr() {
+  const int dir = g_tip_dir;
+  if (dir == 0) {
+    tip_apply_coils(0);
+    return;
+  }
+  g_tip_phase = (g_tip_phase + (dir > 0 ? 1 : 7)) & 7;
+  tip_apply_coils(tip_coils(g_tip_phase));
+  g_tip_step_delta += (dir > 0) ? 1 : -1;
+}
 
 // NVS の鍵（名前空間は ARM_NVS_NAMESPACE。直書きしない）
 constexpr char kCalHasStowKey[] = "cal_has_stow";
@@ -43,6 +79,32 @@ void ArmEsp32Hal::begin() {
   // --- 2 つのスイッチ（内部プルアップ）---
   pinMode(ARM_STOW_SW_PIN, INPUT_PULLUP);
   pinMode(ARM_DEPLOY_SW_PIN, INPUT_PULLUP);
+
+  // --- 先端（§12.1・§12.3）。4 本とも出力で、起動時は Low（励磁を切っている）---
+  pinMode(ARM_TIP_IN1_PIN, OUTPUT);
+  pinMode(ARM_TIP_IN2_PIN, OUTPUT);
+  pinMode(ARM_TIP_IN3_PIN, OUTPUT);
+  pinMode(ARM_TIP_IN4_PIN, OUTPUT);
+  digitalWrite(ARM_TIP_IN1_PIN, LOW);
+  digitalWrite(ARM_TIP_IN2_PIN, LOW);
+  digitalWrite(ARM_TIP_IN3_PIN, LOW);
+  digitalWrite(ARM_TIP_IN4_PIN, LOW);
+  g_tip_coils_now = 0;
+  g_tip_dir = 0;
+
+  // --- 先端の接触のスイッチ（内部プルアップ。NC。断線を押されたと読む）---
+  pinMode(ARM_TIP_CONTACT_PIN, INPUT_PULLUP);
+
+  // --- 先端の距離計（GP2Y0E03。I2C。読みの上限は設定する）---
+  Wire.begin(ARM_TIP_I2C_SDA_PIN, ARM_TIP_I2C_SCL_PIN);
+  Wire.setTimeOut(ARM_TIP_RANGE_TIMEOUT_MS);
+
+  // --- 先端の歩進のハードウェアタイマ（§12.3）---
+  hw_timer_t* timer = timerBegin(ARM_TIP_TIMER_NUM, ARM_TIP_TIMER_PRESCALER, true);
+  timerAttachInterrupt(timer, tip_step_isr, true);
+  const uint32_t tick_us = 1000000 / ARM_TIP_STEP_HZ;
+  timerAlarmWrite(timer, tick_us, true);
+  timerAlarmEnable(timer);
 }
 
 int ArmEsp32Hal::read_adc_raw() { return analogRead(ARM_ANGLE_PIN); }
@@ -125,5 +187,50 @@ bool ArmEsp32Hal::save_cal_points(const CalPoints& cal) {
   prefs.putInt(kCalLevelAdcKey, cal.level_adc);
   prefs.putDouble(kCalStowAngleKey, cal.stow_angle_deg);
   prefs.end();
+  return true;
+}
+
+void ArmEsp32Hal::set_tip_dir(int dir) { g_tip_dir = dir; }
+
+int ArmEsp32Hal::take_tip_step_delta() {
+  noInterrupts();
+  const long delta = g_tip_step_delta;
+  g_tip_step_delta = 0;
+  interrupts();
+  return static_cast<int>(delta);
+}
+
+bool ArmEsp32Hal::tip_contact_pressed() {
+  return sw_pressed_from_level(digitalRead(ARM_TIP_CONTACT_PIN));
+}
+
+bool ArmEsp32Hal::read_tip_range(int* mm) {
+  // 0x5E／0x5F が距離の生の値、0x35 がシフト（§12.1。データシートの式）
+  Wire.beginTransmission(ARM_TIP_RANGE_ADDR);
+  Wire.write(0x5E);
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+  if (Wire.requestFrom(ARM_TIP_RANGE_ADDR, 2) != 2) {
+    return false;
+  }
+  const int hi = Wire.read();
+  const int lo = Wire.read();
+  Wire.beginTransmission(ARM_TIP_RANGE_ADDR);
+  Wire.write(0x35);
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+  if (Wire.requestFrom(ARM_TIP_RANGE_ADDR, 1) != 1) {
+    return false;
+  }
+  const int shift = Wire.read();
+  // 式はライブラリ range_gp2y0e03 の純関数だけが行う（HAL は読んで渡すだけ）
+  const Gp2y0e03Reading reading = gp2y0e03_from_registers(
+      static_cast<uint8_t>(hi), static_cast<uint8_t>(lo), static_cast<uint8_t>(shift));
+  if (!reading.valid) {
+    return false;  // 範囲外は「無し」（§12.1）
+  }
+  *mm = static_cast<int>(reading.mm + 0.5);
   return true;
 }

@@ -34,6 +34,8 @@ struct ArmInput {
   bool have_lift_state = false;
   LiftArmState lift;
   uint32_t lift_state_at_ms = 0;  // state を受けた時刻
+  bool tip_moving = false;  // 先端が動いているか（前回の TipMachine の出力 §12.2。
+                            // 動いている間はドラムの goto／hold／jog と equip を受けない）
 };
 
 struct ArmOutput {

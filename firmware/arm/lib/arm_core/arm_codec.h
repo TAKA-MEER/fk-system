@@ -27,6 +27,7 @@ enum class UiKind : int {
   CAL,     // {"t":"cal","point":"stow"|"level","stow_angle_deg":30}
   PING,    // {"t":"ping"}（200 ms ごと。接続の確かめ）
   EQUIP,   // {"t":"equip",5 つ全部}（付いている機器の切り替え §11.2）
+  TIP,     // {"t":"tip","dir":"up"|"down"}（押している間 100 ms ごと。先端の手動操作 §12.2）
 };
 
 struct UiMsg {
@@ -37,6 +38,7 @@ struct UiMsg {
   bool has_stow_angle = false;  // cal の stow_angle_deg が来たか
   double stow_angle_deg = 30.0;
   ArmEquip equip;  // equip の切り替え（EQUIP のときだけ有効）
+  bool tip_down = false;  // tip: true=down（下げる）、false=up（上げる。TIP のときだけ有効）
 };
 
 // 画面の指示を読む。読めなければ false。知らない t も false。
@@ -77,6 +79,12 @@ struct UiState {
   ArmEquip equip;         // 付いている機器（§11.4）
   bool equip_full = true; // 全部付いているか
   bool equip_rejected = false;  // 動いている間の equip 指示を受けなかった（1 秒間）
+  const char* tip_dir = nullptr;  // 先端の向き（"up"／"down"。止まっている間は nullptr＝null。§12.5）
+  int tip_steps = 0;              // 先端の歩数（起動したときを 0 として数えたもの §12.2）
+  bool tip_contact_valid = false; // 接触のスイッチが付いているか（オフなら contact は null §12.5）
+  bool tip_contact = false;       // 接触のスイッチが押されている
+  bool tip_range_valid = false;   // 距離計の読みが有るか（オフ・読めなければ null §12.5）
+  int tip_range_mm = 0;           // 先端から天面までの距離（mm）
 };
 
 size_t encode_ui_state(const UiState& state, char* out, size_t out_size);

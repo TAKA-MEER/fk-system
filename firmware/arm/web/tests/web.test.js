@@ -52,6 +52,13 @@ function fakeTimers() {
   };
 }
 
+test('送る tip は向きだけを持つ（先端の手動操作）', () => {
+  assert.deepEqual(app.tipMessage('up'), {t: 'tip', dir: 'up'});
+  assert.deepEqual(app.tipMessage('down'), {t: 'tip', dir: 'down'});
+  assert.deepEqual(app.holdKindMessage('tip', 'up'), {t: 'tip', dir: 'up'});
+  assert.deepEqual(app.holdKindMessage('tip', 'down'), {t: 'tip', dir: 'down'});
+});
+
 test('押した瞬間に送り、100 ms ごとに送り続ける', () => {
   const sent = [];
   const fake = fakeTimers();
@@ -202,6 +209,22 @@ test('動いている間は切り替えを押せない（PRECHECK・MOVING）', 
   assert.equal(app.canSendEquip({state: 'BOOT'}), true);
   assert.equal(app.canSendEquip({state: 'PRECHECK'}), false);
   assert.equal(app.canSendEquip({state: 'MOVING'}), false);
+});
+
+test('先端が動いている間も切り替えを押せない（§12.2）', () => {
+  assert.equal(app.canSendEquip({state: 'IDLE', tip: {dir: null}}), true);
+  assert.equal(app.canSendEquip({state: 'IDLE', tip: {dir: 'down'}}), false);
+  assert.equal(app.canSendEquip({state: 'IDLE', tip: {dir: 'up'}}), false);
+  assert.equal(app.canSendEquip({state: 'FAULT', tip: {dir: 'up'}}), false);
+  assert.equal(app.canSendEquip({state: 'FAULT', tip: {dir: null}}), true);
+});
+
+test('先端の接触と距離の文言', () => {
+  assert.equal(app.tipContactText(null), '接触の検知なし');
+  assert.equal(app.tipContactText(true), '押されている');
+  assert.equal(app.tipContactText(false), '離れている');
+  assert.equal(app.tipRangeText(null), '—');
+  assert.equal(app.tipRangeText(456), '456 mm');
 });
 
 test('OVER_RAISE の文言', () => {

@@ -14,6 +14,16 @@ constexpr uint8_t ARM_ANGLE_PIN = 34;      // ロータリポテンショメー�
 constexpr uint8_t ARM_STOW_SW_PIN = 25;    // 格納位置のスイッチ（NC。断線を押されたと読む）
 constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 展開位置のスイッチ（NC。水平を少し越えた位置）
 
+// --- 先端（DetailedDesign-arm.md §12.1。仮）---
+constexpr uint8_t ARM_TIP_IN1_PIN = 13;  // 先端の上下（28BYJ-48 ＋ ULN2003。起動時は 4 本とも Low）
+constexpr uint8_t ARM_TIP_IN2_PIN = 27;
+constexpr uint8_t ARM_TIP_IN3_PIN = 32;
+constexpr uint8_t ARM_TIP_IN4_PIN = 33;
+constexpr uint8_t ARM_TIP_CONTACT_PIN = 23;  // 先端の接触のスイッチ（NC。断線を押されたと読む）
+constexpr uint8_t ARM_TIP_I2C_SDA_PIN = 21;  // 先端の距離計（GP2Y0E03。I2C）
+constexpr uint8_t ARM_TIP_I2C_SCL_PIN = 22;
+constexpr uint8_t ARM_TIP_RANGE_ADDR = 0x40;  // 距離計の I2C アドレス（7 bit）
+
 // DIR=1 で巻き取る（腕が起きる）を仮とし、実機で向きを確かめたら反転する（§1）
 constexpr bool ARM_DIR_RAISE_LEVEL = true;
 
@@ -52,6 +62,14 @@ constexpr uint32_t ARM_PRECHECK_TIMEOUT_MS = 3000; // 昇降部の確かめ待�
 constexpr uint32_t ARM_LIFT_STATE_TIMEOUT_MS = 1000; // 昇降部の state の途切れ
 constexpr uint32_t ARM_ARM_PERIOD_MS = 100;      // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
 constexpr double ARM_OVER_RAISE_DEG = 5.0;           // 展開位置のスイッチが無いときの起こし過ぎ（§11.3。仮）
+constexpr uint32_t ARM_TIP_STEP_HZ = 500;            // 先端の歩進の速さ（ハーフステップ §12.4。仮）
+constexpr int ARM_TIP_DIR_DOWN = +1;                 // 先端の下げる向き（逆なら -1 にする §12.4。仮）
+constexpr uint32_t ARM_TIP_RANGE_PERIOD_MS = 100;    // 距離計を読む周期（§12.4）
+constexpr uint32_t ARM_TIP_RANGE_TIMEOUT_MS = 30;    // 距離計の読みの上限（§12.4）
+
+// 先端の歩進のタイマ（ハードウェアタイマ §12.3。80 MHz を 80 で割って 1 MHz）
+constexpr uint8_t ARM_TIP_TIMER_NUM = 1;
+constexpr uint16_t ARM_TIP_TIMER_PRESCALER = 80;
 
 // §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く（lib/arm_core/arm_config.h と同じ）
 static_assert(ARM_OVER_RAISE_DEG < ARM_ANGLE_MAX_DEG - 90.0,

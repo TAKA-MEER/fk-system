@@ -52,6 +52,24 @@ function pingMessage() {
   return {t: 'ping'};
 }
 
+/* --- 先端（詳細設計 §12） --- */
+
+function tipMessage(dir) {
+  return {t: 'tip', dir: dir};
+}
+
+// 接触の文言（tip_contact がオフなら「接触の検知なし」。§12.2）
+function tipContactText(contact) {
+  if (contact === null || contact === undefined) return '接触の検知なし';
+  return contact ? '押されている' : '離れている';
+}
+
+// 距離の文言（オフ・読めなければ「—」）
+function tipRangeText(rangeMm) {
+  if (rangeMm === null || rangeMm === undefined) return '—';
+  return Number(rangeMm) + ' mm';
+}
+
 /* --- 付いている機器（詳細設計 §11） --- */
 
 const EQUIP_KEYS = ['stow_sw', 'deploy_sw', 'tip_drive', 'tip_contact', 'tip_range'];
@@ -87,14 +105,19 @@ function missingEquipText(equip) {
   return missing.length > 0 ? '付いていない機器があります: ' + missing.join('・') : '';
 }
 
-// 動いている間（PRECHECK・MOVING）は切り替えを受けない（ファーム側 §11.2。画面は補助）
+// 動いている間（PRECHECK・MOVING・先端が動いている間）は切り替えを受けない
+// （ファーム側 §11.2・§12.2。画面は補助）
 function canSendEquip(state) {
   const s = state && state.state;
-  return s !== 'PRECHECK' && s !== 'MOVING';
+  if (s === 'PRECHECK' || s === 'MOVING') return false;
+  if (state && state.tip && state.tip.dir !== null && state.tip.dir !== undefined) return false;
+  return true;
 }
 
 function holdKindMessage(kind, dir) {
-  return kind === 'jog' ? jogMessage(dir) : holdMessage(dir);
+  if (kind === 'jog') return jogMessage(dir);
+  if (kind === 'tip') return tipMessage(dir);
+  return holdMessage(dir);
 }
 
 /* --- 押している間の送信（開始と停止） --- */
@@ -253,6 +276,24 @@ function render(state) {
   if (liftBadge) {
     liftBadge.textContent = '昇降部 link ' + triText(state.link) + ' / out ' + triText(state.out);
   }
+  // 先端の欄（§12.5）。tip_drive オフならボタンを押せなくする
+  const tip = state.tip || {};
+  setText('tipState', tip.dir || '止まっている');
+  setText('stTipContact', tipContactText(tip.contact));
+  setText('stTipRange', tipRangeText(tip.range_mm));
+  setText('stTipSteps', String(tip.steps === undefined ? '—' : tip.steps));
+  const tipDriven = state.equip && state.equip.tip_drive;
+  const tipNote = document.getElementById('tipNote');
+  if (tipNote) {
+    tipNote.textContent = (state.equip && !state.equip.tip_drive) ? '先端の上下が付いていないので動かせません' : '';
+    tipNote.className = 'stopbar' + ((state.equip && !state.equip.tip_drive) ? ' warn' : '');
+  }
+  const tipCard = document.getElementById('tipCard');
+  if (tipCard) tipCard.style.opacity = tipDriven === false ? '0.55' : '';
+  for (const id of ['tipUp', 'tipDown']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = tipDriven === false;
+  }
   // 付いていない機器の上端の表示（§11.4）。全部付いていなければ色を変えて出し続ける
   const banner = document.getElementById('equipBanner');
   if (banner) {
@@ -348,6 +389,8 @@ function initDom() {
   hold('holdStow', 'hold', 'stow');
   hold('jogUp', 'jog', 'raise');
   hold('jogDown', 'jog', 'stow');
+  hold('tipUp', 'tip', 'up');
+  hold('tipDown', 'tip', 'down');
 }
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
@@ -362,7 +405,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     HOLD_PERIOD_MS, PING_PERIOD_MS,
     gotoMessage, holdMessage, jogMessage, stopMessage, estopMessage,
-    clearMessage, calMessage, pingMessage, holdKindMessage, equipMessage,
+    clearMessage, calMessage, pingMessage, tipMessage, tipContactText, tipRangeText,
+    holdKindMessage, equipMessage,
     EQUIP_KEYS, EQUIP_LABELS, missingEquip, missingEquipText, canSendEquip,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
