@@ -1485,6 +1485,32 @@ void test_tip_moving_rejects_equip() {
   TEST_ASSERT_FALSE(rig.rig.machine.equip().stow_sw);
 }
 
+void test_tip_moving_rejects_equip_in_fault() {
+  TipRig rig;
+  rig.settle2(50.0);  // IDLE（角度 50°）
+  UiMsg up = tip_msg(false);
+  TipOutput o = rig.tick2(adc_for_angle(50.0), false, false, &up);  // 先端を上げる
+  TEST_ASSERT_EQUAL_INT(-1, o.dir);
+  // 格納位置のスイッチを押されたまま角度が上 → SW_MISMATCH で FAULT。
+  // 上げる向きは FAULT でも動くので、先端は動き続ける
+  o = rig.tick2(adc_for_angle(50.0), true, false);
+  assert_state(ArmState::FAULT, rig.rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.rig.out);
+  TEST_ASSERT_EQUAL_INT(-1, o.dir);  // FAULT のまま先端を上げている（tip_moving=true）
+  // FAULT の間、equip は受けない（FAULT・ESTOP の側の受け付け §11.2・§12.2）
+  UiMsg off = equip_msg(all_off_equip());
+  rig.tick2(adc_for_angle(50.0), false, false, &off);
+  TEST_ASSERT_TRUE(rig.rig.out.equip_rejected);
+  TEST_ASSERT_TRUE(rig.rig.machine.equip().stow_sw);  // 構成は変わらない
+  // 先端が止まれば受けられる（FAULT は解かない）
+  UiMsg stop = ui_msg(UiKind::STOP);
+  o = rig.tick2(adc_for_angle(50.0), false, false, &stop);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);
+  rig.tick2(adc_for_angle(50.0), false, false, &off);
+  TEST_ASSERT_FALSE(rig.rig.machine.equip().stow_sw);
+  assert_state(ArmState::FAULT, rig.rig.out);  // FAULT は解かない
+}
+
 void test_tip_steps_count_while_moving() {
   TipRig rig;
   rig.settle2(30.0, true);
@@ -1675,6 +1701,7 @@ int main() {
   RUN_TEST(test_tip_moving_rejects_drum_goto_hold_jog);
   RUN_TEST(test_tip_moving_still_accepts_stop_and_estop);
   RUN_TEST(test_tip_moving_rejects_equip);
+  RUN_TEST(test_tip_moving_rejects_equip_in_fault);
   RUN_TEST(test_tip_steps_count_while_moving);
   RUN_TEST(test_encode_ui_state_includes_tip);
   RUN_TEST(test_gp2y0e03_basic);
