@@ -983,6 +983,47 @@ void test_stow_sw_off_mismatch_does_not_fault() {
   TEST_ASSERT_FALSE(rig.out.equip_full);
 }
 
+void test_stow_sw_off_below_stow_angle_no_sw_mismatch() {
+  Rig rig;
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  // 境界の直前: stow(30) - tol(8) = 22 の上
+  rig.settle(22.5);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+  // 境界の直後: 下（スイッチが無いのに SW_MISMATCH で FAULT にならない）
+  rig.settle(21.5);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+}
+
+void test_stow_sw_on_below_stow_angle_sw_mismatch() {
+  Rig rig;  // 全部オンが既定
+  rig.settle(21.5);  // stow_angle_deg - sw_tol_deg の直後
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+}
+
+void test_deploy_sw_off_deploy_sw_pressed_no_sw_mismatch() {
+  Rig rig;
+  ArmEquip e;
+  e.deploy_sw = false;
+  rig.machine.set_equip(e);
+  // 展開位置のスイッチが押されたまま角度が下（付いているときは SW_MISMATCH）
+  rig.settle(50.0, false, true);
+  assert_state(ArmState::IDLE, rig.out);
+  assert_reason(FaultReason::NONE, rig.out);
+}
+
+void test_deploy_sw_on_deploy_sw_pressed_sw_mismatch() {
+  Rig rig;
+  rig.settle(50.0, false, true);
+  assert_state(ArmState::FAULT, rig.out);
+  assert_reason(FaultReason::SW_MISMATCH, rig.out);
+}
+
 void test_stow_sw_off_stow_stops_by_angle() {
   Rig rig;
   ArmEquip e;
@@ -1212,6 +1253,10 @@ int main() {
   RUN_TEST(test_equip_bits_roundtrip_ignores_unknown);
   RUN_TEST(test_equip_output_fields_reflect_config);
   RUN_TEST(test_stow_sw_off_mismatch_does_not_fault);
+  RUN_TEST(test_stow_sw_off_below_stow_angle_no_sw_mismatch);
+  RUN_TEST(test_stow_sw_on_below_stow_angle_sw_mismatch);
+  RUN_TEST(test_deploy_sw_off_deploy_sw_pressed_no_sw_mismatch);
+  RUN_TEST(test_deploy_sw_on_deploy_sw_pressed_sw_mismatch);
   RUN_TEST(test_stow_sw_off_stow_stops_by_angle);
   RUN_TEST(test_equip_restored_turns_switch_guards_back_on);
   RUN_TEST(test_deploy_sw_off_over_raise_boundary);

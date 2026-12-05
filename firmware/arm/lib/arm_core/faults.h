@@ -22,6 +22,9 @@ const char* fault_reason_name(FaultReason reason);
 struct FaultInput {
   bool deploy_sw_pressed = false;
   bool stow_sw_pressed = false;
+  // 付いている機器（§11.3）。オフの機器の SW_MISMATCH は両方とも見ない
+  bool deploy_sw_equipped = true;
+  bool stow_sw_equipped = true;
   int adc_raw = 0;          // 生の値（レールの判定に使う）
   bool angle_valid = false; // 角度が読めているか
   double angle_deg = 0.0;

@@ -212,6 +212,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     FaultInput fi;
     fi.deploy_sw_pressed = deploy_sw;
     fi.stow_sw_pressed = stow_sw;
+    fi.deploy_sw_equipped = equip_.deploy_sw;
+    fi.stow_sw_equipped = equip_.stow_sw;
     fi.adc_raw = in.adc_raw;
     fi.angle_valid = angle_valid;
     fi.angle_deg = angle;
@@ -367,7 +369,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
 
   // --- 送る arm の out（§6）。false は IDLE で格納位置のときだけ。食い違い・起動直後は null ---
   ArmTri lift_out = ArmTri::YES;
-  const bool mismatch = calibrated && angle_valid &&
+  // §11.3 と同じ扱い: stow_sw が無いときの食い違いは見ない（IDLE は下の明示の null）
+  const bool mismatch = calibrated && angle_valid && equip_.stow_sw &&
                         ((stow_sw && angle > cal_.stow_angle_deg + cfg_.sw_tol_deg) ||
                          (!stow_sw && angle < cal_.stow_angle_deg - cfg_.sw_tol_deg));
   // §11.3: 格納位置のスイッチが無いときは out を false にしない（IDLE でも null）。
