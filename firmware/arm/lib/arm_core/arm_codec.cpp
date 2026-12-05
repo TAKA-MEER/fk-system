@@ -128,6 +128,21 @@ bool decode_ui(const char* text, UiMsg* out) {
     }
   } else if (has_type(obj, "ping")) {
     msg.kind = UiKind::PING;
+  } else if (has_type(obj, "tip")) {
+    // §12.2: {"t":"tip","dir":"up"|"down"}（押している間 100 ms ごと）
+    if (!obj["dir"].is<const char*>()) {
+      return false;
+    }
+    const char* dir = obj["dir"].as<const char*>();
+    if (std::strcmp(dir, "down") == 0) {
+      msg.kind = UiKind::TIP;
+      msg.tip_down = true;
+    } else if (std::strcmp(dir, "up") == 0) {
+      msg.kind = UiKind::TIP;
+      msg.tip_down = false;
+    } else {
+      return false;
+    }
   } else if (has_type(obj, "equip")) {
     // §11.2: 5 つ全部そろったときだけ受ける。欠けたら読めない扱い
     if (!obj["stow_sw"].is<bool>() || !obj["deploy_sw"].is<bool>() ||
@@ -218,5 +233,24 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   equip["tip_range"] = state.equip.tip_range;
   obj["equip_full"] = state.equip_full;
   obj["equip_rejected"] = state.equip_rejected;
+  // 先端（§12.5）。dir は止まっている間 null、contact は tip_contact オフなら null、
+  // range_mm は tip_range オフ・読めなければ null
+  JsonObject tip = doc.createNestedObject("tip");
+  if (state.tip_dir == nullptr) {
+    tip["dir"] = nullptr;
+  } else {
+    tip["dir"] = state.tip_dir;
+  }
+  tip["steps"] = state.tip_steps;
+  if (state.tip_contact_valid) {
+    tip["contact"] = state.tip_contact;
+  } else {
+    tip["contact"] = nullptr;
+  }
+  if (state.tip_range_valid) {
+    tip["range_mm"] = state.tip_range_mm;
+  } else {
+    tip["range_mm"] = nullptr;
+  }
   return finish(doc, out, out_size);
 }

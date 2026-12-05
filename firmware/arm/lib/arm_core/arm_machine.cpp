@@ -134,8 +134,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         break;
       case UiKind::EQUIP:
         // §11.2: 受けるのはドラムの出力が 0 で PRECHECK・MOVING でないときだけ
-        // （BOOT・IDLE・HOLD は出力が 0）
-        if (state_ == ArmState::PRECHECK || state_ == ArmState::MOVING) {
+        // （BOOT・IDLE・HOLD は出力が 0）。先端が動いている間も受けない（§12.2）
+        if (state_ == ArmState::PRECHECK || state_ == ArmState::MOVING || in.tip_moving) {
           equip_rejected_ = true;
           equip_rejected_ms_ = now;
         } else {
@@ -145,6 +145,11 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       case UiKind::GOTO:
       case UiKind::HOLD:
       case UiKind::JOG: {
+        // §12.2: 先端が動いている間はドラムを動かす指示を受けない
+        // （同時に動かさない。stop・estop は受ける）
+        if (in.tip_moving) {
+          break;
+        }
         const bool held = (in.ui.kind == UiKind::HOLD);
         const bool jog = (in.ui.kind == UiKind::JOG);
         const bool to_deploy = in.ui.to_deploy;
@@ -201,8 +206,14 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         prev_duty_ = 0.0;
       }
     } else if (in.ui.kind == UiKind::EQUIP) {
-      // §11.2: FAULT・ESTOP でも受けられるが、解かない（解くのは解除だけ）
-      equip_ = in.ui.equip;
+      // §11.2: FAULT・ESTOP でも受けられるが、解かない（解くのは解除だけ）。
+      // 先端が動いている間は受けない（§12.2）
+      if (in.tip_moving) {
+        equip_rejected_ = true;
+        equip_rejected_ms_ = now;
+      } else {
+        equip_ = in.ui.equip;
+      }
     }
   }
   // FAULT/ESTOP のあいだは estop の再送すら無視する（解除だけ受ける）

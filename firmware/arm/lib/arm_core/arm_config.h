@@ -31,6 +31,11 @@ struct ArmConfig {
   uint32_t arm_period_ms = 100;     // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
   double deploy_angle_deg = 90.0;   // 展開＝水平（§2）。水平の角度は 90° で固定
   double over_raise_deg = 5.0;      // 展開位置のスイッチが付いていないときの起こし過ぎ（§11.3）
+  // --- 先端（§12.4。すべて仮。実機で決める）---
+  uint32_t tip_step_hz = 500;       // 歩進の速さ（ハーフステップ。28BYJ-48 が脱調しない範囲で合わせる）
+  int tip_dir_down = +1;            // 下げる向き（向きが逆なら -1 にする。実機で確かめる §12.1）
+  uint32_t tip_range_period_ms = 100;   // 距離計を読む周期（§12.3）
+  uint32_t tip_range_timeout_ms = 30;   // 距離計の読みの上限（§12.3）
 };
 
 // §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く

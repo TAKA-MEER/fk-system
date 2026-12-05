@@ -12,6 +12,7 @@
 #include "arm_machine.h"
 #include "drum.h"
 #include "faults.h"
+#include "tip_machine.h"
 
 namespace {
 
@@ -65,6 +66,7 @@ struct Rig {
   bool ping = true;        // true なら毎周期 ping を送る
   bool lift_ready = true;  // true なら state.arm.link/out を true で送る
   bool have_lift = true;
+  bool tip_moving = false;  // true なら先端が動いている（前回の TipMachine の出力 §12.2）
   ArmTri lift_link = ArmTri::YES;
   ArmTri lift_out = ArmTri::YES;
   uint32_t lift_at = 0;
@@ -99,6 +101,7 @@ struct Rig {
         lift_at = t;
       }
     }
+    in.tip_moving = tip_moving;
     out = machine.step(in);
     return out;
   }
@@ -150,6 +153,10 @@ void test_config_defaults_match_config_h() {
   TEST_ASSERT_EQUAL_UINT32(ARM_LIFT_STATE_TIMEOUT_MS, cfg.lift_state_timeout_ms);
   TEST_ASSERT_EQUAL_UINT32(ARM_ARM_PERIOD_MS, cfg.arm_period_ms);
   TEST_ASSERT_TRUE(near(cfg.over_raise_deg, ARM_OVER_RAISE_DEG, 0.001));
+  TEST_ASSERT_EQUAL_UINT32(ARM_TIP_STEP_HZ, cfg.tip_step_hz);
+  TEST_ASSERT_EQUAL_INT(ARM_TIP_DIR_DOWN, cfg.tip_dir_down);
+  TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_PERIOD_MS, cfg.tip_range_period_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_TIMEOUT_MS, cfg.tip_range_timeout_ms);
   TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
   TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
 }
@@ -1207,6 +1214,326 @@ void test_encode_ui_state_includes_equip() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"equip_rejected\":true"));
 }
 
+// --- 先端の手動操作（§12・§12.5）---
+
+UiMsg tip_msg(bool down) {
+  UiMsg m;
+  m.kind = UiKind::TIP;
+  m.tip_down = down;
+  return m;
+}
+
+// TipMachine と ArmMachine を本番（main.cpp）と同じ順で呼ぶ道具。
+// ArmMachine::step() のあとに TipMachine::step() を呼び、先端の向きを
+// 次の周期の ArmMachine の tip_moving へ入れる。
+struct TipRig {
+  Rig rig;
+  TipMachine tip{rig.cfg};
+  TipOutput tout;
+  int prev_dir = 0;
+
+  TipOutput tick2(int adc_raw, bool stow_sw, bool deploy_sw, const UiMsg* ui = nullptr,
+                  bool contact = false) {
+    rig.tip_moving = (prev_dir != 0);
+    rig.tick(adc_raw, stow_sw, deploy_sw, ui);
+    TipInput in;
+    in.now_ms = rig.t;
+    if (ui != nullptr) {
+      in.ui = *ui;
+    } else if (rig.ping) {
+      in.ui = ui_msg(UiKind::PING);
+    }
+    in.contact_pressed = contact;
+    in.equip = rig.out.equip;
+    in.arm_state = rig.out.state;
+    in.drum_duty = rig.out.duty;
+    in.steps_elapsed = (prev_dir > 0) ? 1 : (prev_dir < 0 ? -1 : 0);  // HAL のタイマが 1 周期に 1 歩進めた形
+    tout = tip.step(in);
+    prev_dir = tout.dir;
+    return tout;
+  }
+
+  void settle2(double deg, bool stow_sw = false, bool deploy_sw = false, int steps = 50) {
+    for (int i = 0; i < steps; ++i) {
+      tick2(adc_for_angle(deg), stow_sw, deploy_sw);
+    }
+  }
+};
+
+int popcount8(uint8_t v) {
+  int n = 0;
+  for (int i = 0; i < 8; ++i) {
+    if (v & (1u << i)) ++n;
+  }
+  return n;
+}
+
+void test_tip_coils_adjacent_differ_by_one() {
+  for (int p = 0; p < 8; ++p) {
+    const uint8_t a = tip_coils(p);
+    const uint8_t b = tip_coils((p + 1) % 8);  // 一周で戻る（相 7 の隣は相 0）
+    TEST_ASSERT_EQUAL_INT(1, popcount8(static_cast<uint8_t>(a ^ b)));
+    const int on = popcount8(a);
+    TEST_ASSERT_TRUE(on == 1 || on == 2);  // ハーフステップは 1 本または 2 本だけ勵磁する
+  }
+  // 負の位相も 0〜7 に直る
+  TEST_ASSERT_EQUAL_INT(tip_coils(0), tip_coils(-8));
+  TEST_ASSERT_EQUAL_INT(tip_coils(7), tip_coils(-1));
+}
+
+void test_decode_tip() {
+  UiMsg m;
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"tip\",\"dir\":\"down\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(UiKind::TIP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.tip_down);
+  TEST_ASSERT_TRUE(decode_ui("{\"t\":\"tip\",\"dir\":\"up\"}", &m));
+  TEST_ASSERT_FALSE(m.tip_down);
+  TEST_ASSERT_FALSE(decode_ui("{\"t\":\"tip\",\"dir\":\"side\"}", &m));
+  TEST_ASSERT_FALSE(decode_ui("{\"t\":\"tip\"}", &m));
+}
+
+void test_tip_moves_only_while_held_hold_timeout_boundary() {
+  TipRig rig;
+  rig.settle2(30.0, true);  // IDLE（格納位置で静止）
+  assert_state(ArmState::IDLE, rig.rig.out);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+  TEST_ASSERT_EQUAL_INT(1, o.dir);  // 下げる向き（+1）
+  TEST_ASSERT_TRUE(o.moving);
+  // tip が来なくても ARM_UI_HOLD_TIMEOUT_MS（300）までは動く。境界の直前
+  for (int i = 0; i < 30; ++i) {
+    o = rig.tick2(adc_for_angle(30.0), true, false);  // 300 ms 経過
+  }
+  TEST_ASSERT_EQUAL_INT(1, o.dir);  // 300 ms の時点ではまだ動く（> で切れる）
+  o = rig.tick2(adc_for_angle(30.0), true, false);  // 310 ms
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // 途切れたら止まる
+  TEST_ASSERT_FALSE(o.moving);
+}
+
+void test_tip_stays_while_held_and_ping_alive() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+  // 押している間（tip が 100 ms ごと）かつ ping が生きていれば、1000 ms を越えても動く
+  for (int i = 0; i < 150; ++i) {
+    if (i % 10 == 0) {
+      o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+    } else {
+      o = rig.tick2(adc_for_angle(30.0), true, false);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(1, o.dir);
+  TEST_ASSERT_TRUE(o.moving);
+}
+
+void test_tip_stops_when_ping_lost_boundary() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  // tip は来続ける（押したまま）が ping が来ない。最後の ping は最初の tip の 1 周期前
+  rig.rig.ping = false;
+  UiMsg down = tip_msg(true);
+  rig.tick2(adc_for_angle(30.0), true, false, &down);  // 最初の tip
+  TipOutput o;
+  for (int i = 0; i < 99; ++i) {
+    o = rig.tick2(adc_for_angle(30.0), true, false, &down);  // 最後の ping から 1000 ms
+  }
+  TEST_ASSERT_EQUAL_INT(1, o.dir);  // 1000 ms の時点ではまだ動く
+  o = rig.tick2(adc_for_angle(30.0), true, false, &down);  // 1010 ms
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // ping の途切れで止まる
+}
+
+void test_tip_stop_message_stops() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+  TEST_ASSERT_EQUAL_INT(1, o.dir);
+  UiMsg stop = ui_msg(UiKind::STOP);
+  o = rig.tick2(adc_for_angle(30.0), true, false, &stop);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);
+}
+
+void test_tip_contact_blocks_down_not_up() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  UiMsg up = tip_msg(false);
+  // 接触が押されていると下げる向きは 0（押され始めたら即時に止める §12.2）
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down, true);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);
+  TEST_ASSERT_TRUE(o.contact);  // 接触の読みは出る
+  // 上げる向きは動く（盤から離れる向きは止めない）
+  o = rig.tick2(adc_for_angle(30.0), true, false, &up, true);
+  TEST_ASSERT_EQUAL_INT(-1, o.dir);
+  // 接触が離れれば下げる向きも動く
+  o = rig.tick2(adc_for_angle(30.0), true, false, &down, false);
+  TEST_ASSERT_EQUAL_INT(1, o.dir);
+}
+
+void test_tip_contact_off_ignores_contact() {
+  TipRig rig;
+  ArmEquip e;
+  e.tip_contact = false;
+  rig.rig.machine.set_equip(e);
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  // tip_contact オフなら接触を見ない（下げる向きが止まらない §12.2）
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down, true);
+  TEST_ASSERT_EQUAL_INT(1, o.dir);
+  TEST_ASSERT_FALSE(o.contact);  // 接触の読みは出ない
+}
+
+void test_tip_drive_off_does_not_move() {
+  TipRig rig;
+  ArmEquip e;
+  e.tip_drive = false;
+  rig.rig.machine.set_equip(e);
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);
+  TEST_ASSERT_FALSE(o.moving);
+}
+
+void test_tip_estop_does_not_move() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg estop = ui_msg(UiKind::ESTOP);
+  rig.tick2(adc_for_angle(30.0), true, false, &estop);
+  assert_state(ArmState::ESTOP, rig.rig.out);
+  UiMsg up = tip_msg(false);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &up);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // ESTOP では上げる向きも動かない
+}
+
+void test_tip_fault_moves_up_only() {
+  TipRig rig;
+  rig.settle2(50.0, true);  // SW_MISMATCH で FAULT（角度が上でスイッチが押されている）
+  assert_state(ArmState::FAULT, rig.rig.out);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(50.0), false, false, &down);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // FAULT では下げる向きは動かない
+  UiMsg up = tip_msg(false);
+  o = rig.tick2(adc_for_angle(50.0), false, false, &up);
+  TEST_ASSERT_EQUAL_INT(-1, o.dir);  // 上げる向きだけ動く（spec §1。盤から離れる向き）
+}
+
+void test_tip_does_not_move_while_drum_moving() {
+  TipRig rig;
+  rig.settle2(50.0);
+  rig.rig.lift_out = ArmTri::NO;  // PRECHECK が続く形にする
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.tick2(adc_for_angle(50.0), false, false, &go);  // PRECHECK
+  assert_state(ArmState::PRECHECK, rig.rig.out);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(50.0), false, false, &down);
+  assert_state(ArmState::PRECHECK, rig.rig.out);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // PRECHECK の間は先端は動かない
+  rig.rig.lift_out = ArmTri::YES;
+  rig.tick2(adc_for_angle(50.0), false, false);  // MOVING へ
+  assert_state(ArmState::MOVING, rig.rig.out);
+  o = rig.tick2(adc_for_angle(50.0), false, false, &down);
+  TEST_ASSERT_EQUAL_INT(0, o.dir);  // MOVING の間も動かない
+  TEST_ASSERT_TRUE(rig.rig.out.duty != 0.0);  // ドラムの出力が出ていることも確かめる
+}
+
+void test_tip_moving_rejects_drum_goto_hold_jog() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  TipOutput o = rig.tick2(adc_for_angle(30.0), true, false, &down);
+  TEST_ASSERT_TRUE(o.moving);  // 先端が動いている
+  // goto を受けない（IDLE のまま、出力 0）
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  rig.rig.tip_moving = true;
+  rig.rig.tick(adc_for_angle(30.0), true, false, &go);
+  assert_state(ArmState::IDLE, rig.rig.out);
+  TEST_ASSERT_TRUE(near(rig.rig.out.duty, 0.0, 0.001));
+  // hold を受けない
+  UiMsg hold = ui_msg(UiKind::HOLD, true);
+  rig.rig.tick(adc_for_angle(30.0), true, false, &hold);
+  assert_state(ArmState::IDLE, rig.rig.out);
+  TEST_ASSERT_TRUE(near(rig.rig.out.duty, 0.0, 0.001));
+  // jog を受けない（PRECHECK にも入らない）
+  UiMsg jog = ui_msg(UiKind::JOG, true);
+  rig.rig.tick(adc_for_angle(30.0), true, false, &jog);
+  assert_state(ArmState::IDLE, rig.rig.out);
+  TEST_ASSERT_TRUE(near(rig.rig.out.duty, 0.0, 0.001));
+}
+
+void test_tip_moving_still_accepts_stop_and_estop() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  rig.rig.tip_moving = true;
+  UiMsg estop = ui_msg(UiKind::ESTOP);
+  rig.rig.tick(adc_for_angle(30.0), true, false, &estop);  // estop は受ける
+  assert_state(ArmState::ESTOP, rig.rig.out);
+}
+
+void test_tip_moving_rejects_equip() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  rig.rig.tip_moving = true;
+  UiMsg off = equip_msg(all_off_equip());
+  rig.rig.tick(adc_for_angle(30.0), true, false, &off);  // 先端が動いているので受けない
+  TEST_ASSERT_TRUE(rig.rig.out.equip_rejected);
+  TEST_ASSERT_TRUE(rig.rig.machine.equip().stow_sw);  // 構成は変わらない
+  rig.rig.tip_moving = false;
+  rig.rig.tick(adc_for_angle(30.0), true, false, &off);  // 止まれば受けられる
+  TEST_ASSERT_FALSE(rig.rig.machine.equip().stow_sw);
+}
+
+void test_tip_steps_count_while_moving() {
+  TipRig rig;
+  rig.settle2(30.0, true);
+  UiMsg down = tip_msg(true);
+  const int before = rig.tick2(adc_for_angle(30.0), true, false, &down).steps;
+  int last = before;
+  for (int i = 0; i < 10; ++i) {
+    last = rig.tick2(adc_for_angle(30.0), true, false).steps;
+  }
+  TEST_ASSERT_TRUE(last > before);  // 動きながら歩数を数える
+  // 上げる向きでは歩数が減る（符号つき）
+  UiMsg up = tip_msg(false);
+  const int before_up = rig.tick2(adc_for_angle(30.0), true, false, &up).steps;
+  int last_up = before_up;
+  for (int i = 0; i < 10; ++i) {
+    last_up = rig.tick2(adc_for_angle(30.0), true, false).steps;
+  }
+  TEST_ASSERT_TRUE(last_up < before_up);
+}
+
+void test_encode_ui_state_includes_tip() {
+  UiState st;
+  st.state = "IDLE";
+  st.tip_dir = "down";
+  st.tip_steps = 123;
+  st.tip_contact_valid = true;
+  st.tip_contact = true;
+  st.tip_range_valid = true;
+  st.tip_range_mm = 456;
+  char buf[768];
+  size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":\"down\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"steps\":123"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"contact\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"range_mm\":456"));
+  // 止まっている間は dir null、tip_contact・tip_range がオフなら contact・range_mm null
+  st.tip_dir = nullptr;
+  st.tip_contact_valid = false;
+  st.tip_range_valid = false;
+  n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"contact\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"range_mm\":null"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -1265,6 +1592,23 @@ int main() {
   RUN_TEST(test_equip_accepted_in_fault_does_not_clear);
   RUN_TEST(test_equip_decode_requires_all_five);
   RUN_TEST(test_encode_ui_state_includes_equip);
+  RUN_TEST(test_tip_coils_adjacent_differ_by_one);
+  RUN_TEST(test_decode_tip);
+  RUN_TEST(test_tip_moves_only_while_held_hold_timeout_boundary);
+  RUN_TEST(test_tip_stays_while_held_and_ping_alive);
+  RUN_TEST(test_tip_stops_when_ping_lost_boundary);
+  RUN_TEST(test_tip_stop_message_stops);
+  RUN_TEST(test_tip_contact_blocks_down_not_up);
+  RUN_TEST(test_tip_contact_off_ignores_contact);
+  RUN_TEST(test_tip_drive_off_does_not_move);
+  RUN_TEST(test_tip_estop_does_not_move);
+  RUN_TEST(test_tip_fault_moves_up_only);
+  RUN_TEST(test_tip_does_not_move_while_drum_moving);
+  RUN_TEST(test_tip_moving_rejects_drum_goto_hold_jog);
+  RUN_TEST(test_tip_moving_still_accepts_stop_and_estop);
+  RUN_TEST(test_tip_moving_rejects_equip);
+  RUN_TEST(test_tip_steps_count_while_moving);
+  RUN_TEST(test_encode_ui_state_includes_tip);
   UNITY_END();
   return 0;
 }
