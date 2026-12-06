@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 from fk_auto import core
-from fk_auto.ports import (ArmPort, ArmResult, LiftPort, SsCleanup, SsPort, SsResult, ThPort,
-                           ThReply, ThResult)
+from fk_auto.ports import (ArmCtlPort, ArmPort, ArmResult, ClearanceResult, LiftPort, SsCleanup,
+                           SsPort, SsResult, ThPort, ThReply, ThResult)
 
 # ---------------------------------------------------------------------------
 # ThModel（th の振る舞いの ROS なしのモデル）
@@ -48,7 +48,12 @@ class ThModel:
                  stop_and_go_ms: float = 0.0,
                  stop_and_go_count: int = 0,
                  yaw_blocked_yaw: Optional[float] = None,
-                 yaw_blocked_tol_rad: float = 0.1):
+                 yaw_blocked_tol_rad: float = 0.1,
+                 turn_time_ms: float = 0):
+        # 旋回の所要時間（WP-WIT-01）。既定 0 は今までどおり次にすぐ終わる。
+        # AT_PANEL の ADJUST を見える場面ではこれを長くする。
+        self.turn_time_ms = turn_time_ms
+        self._pending_turn = None   # (due_ms, command_id, command, angle_rad)
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
         self.status_period_ms = status_period_ms
@@ -150,6 +155,16 @@ class ThModel:
         while self._queue and self._queue[0][0] <= now_ms:
             _, cid, cmd, args = self._queue.popleft()
             self._handle(cid, cmd, args)
+        # 旋回の終わり（ADJUST の簡略化。th §6.4）。 due になったら向きを変えて DONE。
+        pt = self._pending_turn
+        if pt is not None and now_ms >= pt[0]:
+            self._pending_turn = None
+            _, cid, cmd, angle = pt
+            self.yaw = core.wrap_angle(self.yaw + float(angle))
+            self._goal_unplannable = False
+            if self.mode == "AT_PANEL":
+                self.state = "WORKING"
+            self.out_results.append(ThResult(cid, cmd, "DONE", ""))
         # 通信途絶: 走っている間は PAUSE（-133）。目的地は持ったまま。結果は出さない
         if self.mode == "AUTO_MEASURE" and self.state in RUNNING_STATES and not self.link_ok():
             self._pause()
@@ -231,6 +246,18 @@ class ThModel:
         self.state = "WAIT"
         self._map_seq += 1
         self.map_instance_id = f"map-{self._map_seq}"
+        self.reentry_required = False
+        self.pending = None
+        self.pending_command_id = ""
+        self._prev_state = None
+        return True
+
+    def human_enter_at_panel(self) -> bool:
+        """人が th の「測定機能へ」（停止命令。th §6.3）。IDLE からだけ入れる。"""
+        if self.mode != "IDLE" or not self.link_ok():
+            return False
+        self.mode = "AT_PANEL"
+        self.state = "WORKING"
         self.reentry_required = False
         self.pending = None
         self.pending_command_id = ""
@@ -412,6 +439,20 @@ class ThModel:
         # localization_lost で拒否する（自律測定を抜けて入り直すまで）。
         if cmd in ("meas.goal", "meas.start") and self.reentry_required:
             return "localization_lost"
+        if self.mode == "AT_PANEL":
+            # 停止命令の間（th §3.1・§6.3）。受けるのは旋回・停止・測定を終えただけ。
+            if cmd == "meas.turn":
+                if self.state != "WORKING":
+                    return "state_not_accepting"
+            elif cmd == "meas.done":
+                if self.state != "WORKING":
+                    return "state_not_accepting"
+            elif cmd == "meas.stop":
+                if self.state != "ADJUST":
+                    return "state_not_accepting"
+            else:
+                return "state_not_accepting"
+            return None
         if self.mode != "AUTO_MEASURE":
             return "state_not_accepting"
         st = self.state
@@ -478,11 +519,28 @@ class ThModel:
             self._departure_pending = self.state == "NAV"
             self._prev_state = None
         elif cmd == "meas.turn":
-            # 旋回（ADJUST の簡略化。th §6.4）: 向きを変えて DONE を返す。状態は WAIT のまま。
-            self.yaw = core.wrap_angle(self.yaw + float(args.get("angle_rad", 0.0)))
+            # 旋回（ADJUST の簡略化。th §6.4）。turn_time_ms があれば ADJUST で待つ。
+            angle = float(args.get("angle_rad", 0.0))
+            if self.turn_time_ms > 0:
+                self._pending_turn = (self._now + self.turn_time_ms, cid, cmd, angle)
+                if self.mode == "AT_PANEL":
+                    self.state = "ADJUST"
+                return      # 終わりの結果は advance で出す
+            self.yaw = core.wrap_angle(self.yaw + angle)
             self._goal_unplannable = False
         elif cmd == "meas.stop":
-            self._pause()
+            if self.mode == "AT_PANEL" and self.state == "ADJUST":
+                # 旋回を打ち切って WORKING へ戻す（進行中の旋回は CANCELLED）。
+                pt = self._pending_turn
+                self._pending_turn = None
+                if pt is not None:
+                    self.out_results.append(ThResult(pt[1], pt[2], "CANCELLED", "stopped"))
+                self.state = "WORKING"
+            else:
+                self._pause()
+        elif cmd == "meas.done":
+            # 停止命令を解く（th §6.3）。AT_PANEL のまま IDLE_P へ。
+            self.state = "IDLE_P"
         elif cmd == "meas.abort":
             self._finish_pending("CANCELLED", "aborted")
             self.state = "WAIT"
@@ -522,6 +580,11 @@ class FakeTh(ThPort):
         self._now = 0.0
         self._replies: List[ThReply] = []
         self._results: List[ThResult] = []
+        # 腕が振れる範囲の問い合わせ（WP-WIT-01）。試験が側ごとの答えを置く。
+        self.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "CLEAR"}
+        self.clearance_reject = False      # True なら結果が来ない（拒否の想定）
+        self.clearance_queries = []        # (request_id, sides, region, at_ms)
+        self._clearances: List[ClearanceResult] = []
 
     def advance(self, now_ms: float) -> None:
         self._now = now_ms
@@ -555,6 +618,18 @@ class FakeTh(ThPort):
         out, self._results = self._results, []
         return out
 
+    def check_clearance(self, request_id: str, sides, region) -> None:
+        self.clearance_queries.append((request_id, tuple(sides), tuple(region), self._now))
+        if self.clearance_reject:
+            return
+        for side in sides:
+            self._clearances.append(ClearanceResult(request_id, side,
+                                                    self.clearance.get(side, "CLEAR")))
+
+    def poll_clearances(self) -> List[ClearanceResult]:
+        out, self._clearances = self._clearances, []
+        return out
+
     # --- 試験用 ---
     def commands(self) -> List[str]:
         return [c.command for c in self.sent]
@@ -584,6 +659,15 @@ class FakeLift(LiftPort):
         self._now = 0.0
         self._height_ms = 0.0
         self._arm_ms = 0.0
+        # goto（WP-WIT-01）。1 回の advance で goto_step_mm だけ目標へ近づく。
+        self.goto_step_mm = 500.0
+        self.gotos: List[Tuple[float, float]] = []    # (target_mm, at_ms)
+        self.goto_refuse = False            # True なら goto を NOT_ARRIVED で拒む
+        self.goto_never_arrives = False     # True なら goto が着かない
+        self.goto_reason = ""               # NOT_ARRIVED の理由
+        self._goto_target: Optional[float] = None
+        self._goto_status: Optional[str] = None
+        self._goto_reason = ""
 
     def advance(self, now_ms: float) -> None:
         self._now = now_ms
@@ -591,13 +675,22 @@ class FakeLift(LiftPort):
             self._height_ms = now_ms
         if self.arm_readable:
             self._arm_ms = now_ms
+        if self._goto_target is not None and self._goto_status is None:
+            if not self.human_operating and not self.goto_never_arrives:
+                diff = self._goto_target - self.height_mm
+                if abs(diff) <= self.goto_step_mm + 1e-9:
+                    self.height_mm = self._goto_target
+                    self._goto_status = "ARRIVED"
+                else:
+                    self.height_mm += self.goto_step_mm if diff > 0 else -self.goto_step_mm
 
     def status(self) -> Optional[core.LiftStatus]:
         if not self.connected:
             return None
         return core.LiftStatus(
             height_read_ms=self._height_ms, at_bottom=self.height_mm <= 1e-9,
-            height_above_bottom_mm=self.height_mm, arm_read_ms=self._arm_ms,
+            height_above_bottom_mm=self.height_mm, height_mm=self.height_mm,
+            arm_read_ms=self._arm_ms,
             arm_stowed=self.arm_stowed, mechanism_attached=self.mechanism_attached,
             arm_link_ok=self.arm_link_ok, origin_ok=self.origin_ok,
             operator_is_human=self.human_operating)
@@ -611,9 +704,116 @@ class FakeLift(LiftPort):
 
     def stop(self) -> None:
         self.commands.append(("stop", self._now))
+        if self._goto_target is not None and self._goto_status is None:
+            self._goto_status = "PREEMPTED"
+
+    def goto(self, target_mm: float) -> None:
+        self.gotos.append((float(target_mm), self._now))
+        if self._goto_target is not None and self._goto_status is None:
+            return      # 動いている間は同じ goto の出し直し（本物が送り続ける）
+        self._goto_target = float(target_mm)
+        self._goto_status = None
+        self._goto_reason = ""
+        if self.goto_refuse:
+            self._goto_status = "NOT_ARRIVED"
+            self._goto_reason = self.goto_reason or "refused"
+
+    def goto_status(self) -> Optional[str]:
+        return self._goto_status
+
+    @property
+    def goto_reason(self) -> str:
+        return self._goto_reason
+
+    @goto_reason.setter
+    def goto_reason(self, v: str) -> None:
+        self._goto_reason = v
 
     def lowers(self) -> int:
         return sum(1 for c, _ in self.commands if c == "lower")
+
+
+# ---------------------------------------------------------------------------
+# FakeArmCtl（腕の制御器の偽物。WP-WIT-01）
+# ---------------------------------------------------------------------------
+
+class FakeArmCtl(ArmCtlPort):
+    """腕の制御器。goto / measure は move_ms / measure_ms 後に終わる。
+
+    試験は公開の欄（state・stowed・deployed・meas_phase・meas_result・meas_ready）を直接いじって
+    FAULT・切れる（connected=False）・測定の結果を操れる。
+    """
+
+    def __init__(self, move_ms: float = 200, measure_ms: float = 200):
+        self.move_ms = move_ms
+        self.measure_ms = measure_ms
+        self.state = "IDLE"          # IDLE / MOVING / HOLD / FAULT / ESTOP
+        self.stowed: Optional[bool] = True
+        self.deployed: Optional[bool] = False
+        self.meas_phase = "idle"     # idle / lower / contact / saved / tip_up / raise_back
+        self.meas_result = ""        # "" / done / not_reached / no_contact / stopped / fault / rejected
+        self.meas_reason = ""
+        self.meas_ready: Optional[bool] = True
+        self.tip_moving = False
+        self.connected = True        # False なら status() は None（切れた）
+        self.frozen = False          # True なら状態の読めた時刻が止まる
+        self.never_move = False      # True なら goto が終わらない
+        self.never_measure = False   # True なら measure が終わらない
+        self.measure_outcome = "done"   # measure の終わりの結果（試験が置く）
+        self.gotos = []              # (pos, at_ms)
+        self.measures = []           # (range_target_mm, lower_max_mm, at_ms)
+        self.stops = 0
+        self._now = 0.0
+        self._status_ms = 0.0
+        self._move_due: Optional[float] = None
+        self._move_pos = ""
+        self._meas_due: Optional[float] = None
+
+    def advance(self, now_ms: float) -> None:
+        self._now = now_ms
+        if not self.frozen:
+            self._status_ms = now_ms
+        if self._move_due is not None and not self.never_move and now_ms >= self._move_due:
+            pos, self._move_due = self._move_pos, None
+            if pos == "deploy":
+                self.deployed, self.stowed, self.state = True, False, "HOLD"
+            else:
+                self.deployed, self.stowed, self.state = False, True, "IDLE"
+        if self._meas_due is not None and not self.never_measure and now_ms >= self._meas_due:
+            self._meas_due = None
+            self.meas_phase = "idle"
+            self.meas_result = self.measure_outcome
+            self.meas_reason = "" if self.measure_outcome in ("done", "not_reached", "no_contact") else self.measure_outcome
+
+    def status(self) -> Optional[core.ArmCtlStatus]:
+        if not self.connected:
+            return None
+        return core.ArmCtlStatus(
+            read_ms=self._status_ms, state=self.state, stowed=self.stowed,
+            deployed=self.deployed, meas_phase=self.meas_phase,
+            meas_result=self.meas_result, meas_reason=self.meas_reason,
+            meas_ready=self.meas_ready, tip_moving=self.tip_moving)
+
+    def goto(self, pos: str) -> None:
+        self.gotos.append((pos, self._now))
+        self._move_pos = pos
+        self._move_due = self._now + self.move_ms
+        self.state = "MOVING"
+
+    def measure(self, range_target_mm: float, lower_max_mm: float) -> None:
+        self.measures.append((float(range_target_mm), float(lower_max_mm), self._now))
+        self.meas_phase = "lower"
+        self.meas_result = ""
+        self.meas_reason = ""
+        self._meas_due = self._now + self.measure_ms
+
+    def stop(self) -> None:
+        self.stops += 1
+        self._move_due = None
+        self._meas_due = None
+        self.meas_phase = "idle"
+        if self.state == "MOVING":
+            self.state = "HOLD" if self.deployed else "IDLE"
 
 
 # ---------------------------------------------------------------------------
