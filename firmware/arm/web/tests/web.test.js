@@ -277,3 +277,35 @@ test('測定の流れの工程と結果の文言', () => {
   assert.equal(app.measResultText('stopped'), '止めました');
   assert.equal(app.reasonText('PC_LINK'), '本システムとの通信が切れた');
 });
+
+/* --- 既定のタイマ（ブラウザの Illegal invocation） --- */
+
+test('タイマを渡さないときも、setInterval を大域の関数として呼ぶ（HoldSender・PingSender）', () => {
+  // ブラウザの setInterval は this が window でないと Illegal invocation で落ちる。
+  // Node では落ちないので、同じ振る舞いの偽物に差し替えて確かめる
+  const origSet = globalThis.setInterval;
+  const origClear = globalThis.clearInterval;
+  const calls = [];
+  globalThis.setInterval = function (fn, ms) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    calls.push(ms);
+    return 42;
+  };
+  globalThis.clearInterval = function (id) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    calls.push('clear:' + id);
+  };
+  try {
+    const sent = [];
+    const hold = new app.HoldSender((m) => sent.push(m));
+    assert.equal(hold.start('jog', 'stow'), true);
+    assert.equal(hold.stop(), true);
+    const ping = new app.PingSender((m) => sent.push(m));
+    assert.equal(ping.start(), true);
+    assert.equal(ping.stop(), true);
+    assert.deepEqual(calls, [app.HOLD_PERIOD_MS, 'clear:42', app.PING_PERIOD_MS, 'clear:42']);
+  } finally {
+    globalThis.setInterval = origSet;
+    globalThis.clearInterval = origClear;
+  }
+});

@@ -163,11 +163,22 @@ function holdKindMessage(kind, dir) {
 
 /* --- 押している間の送信（開始と停止） --- */
 
+// 既定のタイマ。setInterval をそのまま this.setIntervalFn に入れて呼ぶと、ブラウザでは
+// this が window でないので「Illegal invocation」で落ちる（最初の 1 回だけ送られ、
+// ping も hold も続かなかった）。呼ぶたびに大域の関数として呼び直す
+function defaultSetInterval(fn, ms) {
+  return setInterval(fn, ms);
+}
+
+function defaultClearInterval(id) {
+  clearInterval(id);
+}
+
 class HoldSender {
   constructor(send, setIntervalFn, clearIntervalFn) {
     this.send = send;
-    this.setIntervalFn = setIntervalFn || setInterval;
-    this.clearIntervalFn = clearIntervalFn || clearInterval;
+    this.setIntervalFn = setIntervalFn || defaultSetInterval;
+    this.clearIntervalFn = clearIntervalFn || defaultClearInterval;
     this.active = null;
     this.timer = null;
   }
@@ -227,8 +238,8 @@ function attachHoldButton(el, sender, kind, dir, win, doc) {
 class PingSender {
   constructor(send, setIntervalFn, clearIntervalFn) {
     this.send = send;
-    this.setIntervalFn = setIntervalFn || setInterval;
-    this.clearIntervalFn = clearIntervalFn || clearInterval;
+    this.setIntervalFn = setIntervalFn || defaultSetInterval;
+    this.clearIntervalFn = clearIntervalFn || defaultClearInterval;
     this.timer = null;
   }
 
