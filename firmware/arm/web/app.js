@@ -149,6 +149,26 @@ function measResultText(result) {
   return MEAS_RESULT_TEXT[result] || result;
 }
 
+/* --- 中間発表までの特例（DetailedDesign-arm §14） --- */
+
+// meas_touch が false なら先端で当てずに止める（W-3）
+function measTouchText(measTouch) {
+  return measTouch ? '先端で当てる' : '当てずに止めます（中間発表までの特例）';
+}
+
+// 最後の流れで当てたか（touched が null なら流していない）
+function measTouchedText(touched) {
+  if (touched === null || touched === undefined) return '—';
+  return touched ? '当てました' : '当てていません';
+}
+
+// 格納の確かめ（W-4）。stow_confirmed が立っている間は「格納は人が確かめた」
+function stowConfirmedText(state) {
+  if (state && state.stow_confirmed) return '格納は人が確かめた（中間発表までの特例）';
+  if (state && state.stow_confirm_wait) return '格納の確かめ待ち（本システムの仮の画面で人が「格納を確かめた」を押すと格納したことになります）';
+  return '—';
+}
+
 // 測定の流れの間はドラム（展開・格納・起こす・格納する・寸動）のご操作を
 // 受けない（§13.2。ファーム側。画面は補助）。止める・非常停止は受け付ける
 function canSendDrum(state) {
@@ -345,6 +365,9 @@ function render(state) {
   setText('measTipSteps', meas.tip_steps === undefined ? '—' : String(meas.tip_steps));
   setText('measId', meas.id === null || meas.id === undefined ? '—' : String(meas.id));
   setText('measTipClear', meas.tip_clear === undefined ? '—' : (meas.tip_clear ? '上がっています' : '下がったまま'));
+  setText('measTouch', measTouchText(state.meas_touch));
+  setText('measTouched', measTouchedText(meas.touched));
+  setText('stowConfirmed', stowConfirmedText(state));
   // 測定の流れの間はドラムのボタンと先端のボタンを押せなくする（判定はファーム側 §13.2）
   const drumOk = canSendDrum(state);
   for (const id of ['btnDeploy', 'btnStow', 'holdRaise', 'holdStow', 'jogUp', 'jogDown']) {
@@ -498,6 +521,7 @@ if (typeof module !== 'undefined' && module.exports) {
     holdKindMessage, equipMessage,
     EQUIP_KEYS, EQUIP_LABELS, missingEquip, missingEquipText, canSendEquip,
     isMeasuring, measPhaseText, measResultText, canSendDrum,
+    measTouchText, measTouchedText, stowConfirmedText,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
   };

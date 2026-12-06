@@ -645,6 +645,8 @@ void loop() {
   meas_in.arm_state = out.state;
   meas_in.deployed = out.deployed;
   meas_in.meas_ready = out.meas_ready;
+  // WAIVER(demo): W-3 当てずに止める特例（§14.1。判定は arm_core の受け渡しだけ）
+  meas_in.meas_touch = out.meas_touch;
   meas_in.tip_moving = g_last_tip.moving;
   meas_in.tip_steps = g_last_tip.steps;
   meas_in.tip_range_valid = tip_range.valid;
@@ -721,6 +723,10 @@ void loop() {
       state.deployed = out.deployed;
       state.pc_link = out.pc_link;
       state.meas_ready = out.meas_ready;
+      state.meas_touch = out.meas_touch;
+      state.stow_confirm_wait = out.stow_confirm_wait;
+      state.stow_confirmed = out.stow_confirmed;
+      state.stow_confirm_rejected = out.stow_confirm_rejected;
       state.meas_phase = meas_phase_name(g_last_meas.phase);
       state.meas_result =
           g_last_meas.result == MeasResult::NONE ? nullptr : meas_result_name(g_last_meas.result);
@@ -730,6 +736,8 @@ void loop() {
       state.meas_tip_steps = g_last_meas.tip_steps;
       state.meas_id = g_last_meas.id;
       state.meas_tip_clear = g_last_meas.tip_clear;
+      state.meas_touched_valid = g_last_meas.touched >= 0;
+      state.meas_touched = g_last_meas.touched > 0;
       char text[1024];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {

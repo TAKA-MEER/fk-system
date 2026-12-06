@@ -174,6 +174,7 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
         have_flow_ = true;
         tip_baseline_steps_ = in.tip_steps;  // 下げた歩数を測る戻し先（tip_clear の基準）
         saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
+        touched_ = 0;  // 受けた流れでは、まだ当てていない（当てずに止めたら false のまま。§14.1）
         phase_ = MeasPhase::LOWER;
         push_cmd(&out, LiftCmdKind::HOLD_DOWN, cfg_.meas_lower_speed, 0);
       }
@@ -199,7 +200,13 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
         push_cmd(&out, LiftCmdKind::RELEASE, 0, 0);
         contact_start_steps_ = in.tip_steps;
         contact_tip_steps_ = 0;
-        phase_ = MeasPhase::CONTACT;
+        // WAIVER(demo): W-3 meas_touch が false なら contact・tip_up を通らず saved → raise_back（§14.1。先端に指示を出さない）
+        if (in.meas_touch) {
+          touched_ = 1;  // 当てる流れへ入った
+          phase_ = MeasPhase::CONTACT;
+        } else {
+          phase_ = MeasPhase::SAVED;
+        }
       } else {
         push_cmd(&out, LiftCmdKind::HOLD_DOWN, cfg_.meas_lower_speed, 0);
       }
@@ -233,7 +240,16 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
   } else if (phase_ == MeasPhase::SAVED) {
     // --- saved: 「値を保存しました」を状態に 1 周期出す（値は持たない。モックアップ）---
     out.phase = MeasPhase::SAVED;
-    phase_ = MeasPhase::TIP_UP;  // 次の周期から tip_up へ
+    // WAIVER(demo): W-3 当てずに止めた流れは tip_up を通らず raise_back へ（§14.1）
+    if (in.meas_touch) {
+      phase_ = MeasPhase::TIP_UP;  // 次の周期から tip_up へ
+    } else {
+      // 先端には指示を出さない（下げていないので戻すものも無い。tip_clear は true のまま）
+      ++press_;
+      saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
+      phase_ = MeasPhase::RAISE_BACK;
+      push_cmd(&out, LiftCmdKind::GOTO, cfg_.meas_raise_speed, start_height_mm_);
+    }
   } else if (phase_ == MeasPhase::TIP_UP) {
     // --- tip_up: contact で下げた歩数だけ先端を上げる（§13.2）---
     // contact_tip_steps_ は下げた歩数の合計（表示用）。残りは今の歩数から数える
@@ -283,6 +299,7 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
   out.start_height_mm = start_height_mm_;
   out.lowered_mm = lowered_mm_;
   out.id = last_measure_id_;
+  out.touched = touched_;
   // tip_clear（§13.1）: 一度も流していない、または下げた歩数をすべて戻している
   // （上げすぎても true）。やめたあと先端が下がったままなら false のまま
   out.tip_clear = !have_flow_ || in.tip_steps <= tip_baseline_steps_;

@@ -278,6 +278,24 @@ test('測定の流れの工程と結果の文言', () => {
   assert.equal(app.reasonText('PC_LINK'), '本システムとの通信が切れた');
 });
 
+/* --- 中間発表までの特例（DetailedDesign-arm §14） --- */
+
+test('meas_touch が false なら当てずに止める表示（W-3）', () => {
+  assert.equal(app.measTouchText(true), '先端で当てる');
+  assert.equal(app.measTouchText(false), '当てずに止めます（中間発表までの特例）');
+  assert.equal(app.measTouchedText(null), '—');
+  assert.equal(app.measTouchedText(false), '当てていません');
+  assert.equal(app.measTouchedText(true), '当てました');
+});
+
+test('格納の確かめの表示（W-4）', () => {
+  assert.equal(app.stowConfirmedText({stow_confirmed: true}), '格納は人が確かめた（中間発表までの特例）');
+  assert.equal(app.stowConfirmedText({stow_confirmed: false, stow_confirm_wait: true}),
+               '格納の確かめ待ち（本システムの仮の画面で人が「格納を確かめた」を押すと格納したことになります）');
+  assert.equal(app.stowConfirmedText({stow_confirmed: false, stow_confirm_wait: false}), '—');
+  assert.equal(app.stowConfirmedText({}), '—');
+});
+
 /* --- 既定のタイマ（ブラウザの Illegal invocation） --- */
 
 test('タイマを渡さないときも、setInterval を大域の関数として呼ぶ（HoldSender・PingSender）', () => {

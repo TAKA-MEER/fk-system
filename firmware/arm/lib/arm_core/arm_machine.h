@@ -55,7 +55,11 @@ struct ArmOutput {
   bool stowed = false;    // 格納し終えているか（§13.1）
   bool deployed = false;  // HOLD で目標が展開位置（90°）か（§13.1）
   bool pc_link = false;   // 本システムと繋がっているか（§13.1）
-  bool meas_ready = false;// 測定の流れを受けられる機器がそろっているか（§13.1）
+  bool meas_ready = false;// 測定の流れを受けられる機器がそろっているか（§14.1 で tip_range だけに緩めた）
+  bool meas_touch = false;// 先端で当てる機器がそろっているか（tip_drive && tip_contact。§14.1）
+  bool stow_confirm_wait = false;    // 格納の確かめを受けられる状態で、まだ立っていない（§14.2）
+  bool stow_confirmed = false;       // 格納を人が確かめた（NVS に書かない）
+  bool stow_confirm_rejected = false;// stow_confirm を受けなかった（1 秒間）
   ArmEquip equip;                 // 付いている機器（§11.4。常に現在の構成）
   bool equip_full = true;         // 全部付いているか
   bool equip_rejected = false;    // 動いている間の equip 指示を受けなかった（1 秒間）
@@ -109,6 +113,9 @@ class ArmMachine {
   bool pc_hello_ = false;      // 本システムの hello を受けたか（来るまでほかの指示は捨てる §13.1）
   uint32_t last_pc_ping_ms_ = 0;
   bool have_pc_ping_ = false;
+  bool stow_confirmed_ = false;  // 格納を人が確かめた（§14.2。NVS に書かない。起動したら消えている）
+  bool stow_confirm_rejected_ = false;
+  uint32_t stow_confirm_rejected_ms_ = 0;  // stow_confirm_rejected を 1 秒間 true にする始点
   // STALL の窓: 窓の始点の角度と時刻
   double stall_ref_angle_ = 0.0;
   uint32_t stall_ref_ms_ = 0;

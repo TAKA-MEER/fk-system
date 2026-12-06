@@ -109,6 +109,24 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     have_hold_ = true;
   }
 
+  // --- 格納の確かめの受け付け（§14.2。/ws/pc だけ。判定はここ arm_core）---
+  // WAIVER(demo): W-4 人が目で確かめたら「格納位置にある」と送る（§5.1。起動したら消えている）
+  bool cal_changed = false;
+  bool equip_changed = false;
+  // stow_confirm を受けられる状態か（ドラムの出力 0・IDLE・基準合わせ有り・角度が窓の中・測定の流れの途中ではない）
+  const bool can_stow_confirm = !equip_.stow_sw && state_ == ArmState::IDLE && calibrated &&
+                                angle_valid &&
+                                angle <= cal_.stow_angle_deg + cfg_.deadband_deg &&
+                                prev_duty_ == 0.0 && !in.measure_active;
+  if (in.pc.kind == PcKind::STOW_CONFIRM && pc_hello_) {
+    if (can_stow_confirm) {
+      stow_confirmed_ = true;
+    } else {
+      stow_confirm_rejected_ = true;
+      stow_confirm_rejected_ms_ = now;
+    }
+  }
+
   // --- 基準合わせ（§5）。cal はどの状態でも受けるが、格納位置の点は
   //     格納位置のスイッチが押されているときだけ受ける。スイッチがオフ（付いていない）
   //     なら見ずに受ける（§11.3。人が目で確かめて押す）---
@@ -118,6 +136,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       if (stow_sw || !equip_.stow_sw) {
         cal_.has_stow = true;
         cal_.stow_adc = raw;
+        cal_changed = true;  // 基準合わせの変更で stow_confirmed を消す（§14.2）
         if (in.ui.has_stow_angle) {
           cal_.stow_angle_deg = in.ui.stow_angle_deg;
         }
@@ -125,6 +144,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     } else {
       cal_.has_level = true;
       cal_.level_adc = raw;
+      cal_changed = true;  // 基準合わせの変更で stow_confirmed を消す（§14.2）
       if (in.ui.has_stow_angle) {
         cal_.stow_angle_deg = in.ui.stow_angle_deg;
       }
@@ -198,6 +218,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
           equip_rejected_ms_ = now;
         } else {
           equip_ = in.ui.equip;  // 受けたら次の周期から効かせる（保存は呼び出し側）
+          equip_changed = true;  // equip の変更で stow_confirmed を消す（§14.2）
         }
         break;
       case UiKind::GOTO:
@@ -273,6 +294,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         equip_rejected_ms_ = now;
       } else {
         equip_ = in.ui.equip;
+        equip_changed = true;  // equip の変更で stow_confirmed を消す（§14.2）
       }
     }
   }
@@ -443,6 +465,14 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   }
   // IDLE / FAULT / ESTOP は duty = 0
 
+  // --- 格納の確かめを消す条件（§14.2。どれか 1 つで）---
+  // WAIVER(demo): W-4 消す条件（ドラムが動き出す・IDLE を出る・窓を出る・読めない・基準合わせ・equip・FAULT/ESTOP）
+  if (stow_confirmed_ &&
+      (duty != 0.0 || state_ != ArmState::IDLE || !angle_valid || !calibrated ||
+       angle > cal_.stow_angle_deg + cfg_.deadband_deg || cal_changed || equip_changed)) {
+    stow_confirmed_ = false;
+  }
+
   prev_duty_ = duty;
   last_angle_ = angle;
   last_angle_valid_ = angle_valid;
@@ -454,9 +484,12 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
                         ((stow_sw && angle > cal_.stow_angle_deg + cfg_.sw_tol_deg) ||
                          (!stow_sw && angle < cal_.stow_angle_deg - cfg_.sw_tol_deg));
   // §11.3: 格納位置のスイッチが無いときは out を false にしない（IDLE でも null）。
-  // 「格納位置にある」とは言わない（昇降機の制御器の守りを弱めない）
+  // 「格納位置にある」とは言わない（昇降機の制御器の守りを弱めない）。
+  // WAIVER(demo): W-4 例外。人が確かめた間（stow_confirmed）だけ false を送る（§14.2）
   if (mismatch || was_boot || (!equip_.stow_sw && state_ == ArmState::IDLE)) {
-    lift_out = ArmTri::NUL;
+    lift_out = (!equip_.stow_sw && state_ == ArmState::IDLE && stow_confirmed_)
+                   ? ArmTri::NO
+                   : ArmTri::NUL;
   } else if (state_ == ArmState::IDLE && stow_sw) {
     lift_out = ArmTri::NO;
   } else {
@@ -476,13 +509,24 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   out.equip = equip_;
   out.equip_full = equip_.all_on();
   // --- stowed・deployed・pc_link・meas_ready（§13.1）---
+  // WAIVER(demo): W-4 stow_sw オフで stow_confirmed が無いときは stowed を false（§14.2。§13.1 を改める）
   out.stowed = state_ == ArmState::IDLE && calibrated && angle_valid &&
-               (equip_.stow_sw ? stow_sw
-                              : angle <= cal_.stow_angle_deg + cfg_.deadband_deg);
+               (equip_.stow_sw ? stow_sw : stow_confirmed_);
   out.deployed = state_ == ArmState::HOLD && move_kind_ == MoveKind::NORMAL &&
                  target_deg_ == cfg_.deploy_angle_deg;
   out.pc_link = pc_link_now;
-  out.meas_ready = equip_.tip_drive && equip_.tip_contact && equip_.tip_range;
+  // WAIVER(demo): W-3 meas_ready を tip_range だけに緩める（§14.1）。meas_touch が false なら当てずに止める
+  out.meas_ready = equip_.tip_range;
+  out.meas_touch = equip_.tip_drive && equip_.tip_contact;
+  out.stow_confirmed = stow_confirmed_;
+  out.stow_confirm_wait = !stow_confirmed_ && !equip_.stow_sw && state_ == ArmState::IDLE &&
+                          calibrated && angle_valid &&
+                          angle <= cal_.stow_angle_deg + cfg_.deadband_deg && duty == 0.0 &&
+                          !in.measure_active;
+  if (stow_confirm_rejected_ && elapsed(now, stow_confirm_rejected_ms_, 1000)) {
+    stow_confirm_rejected_ = false;
+  }
+  out.stow_confirm_rejected = stow_confirm_rejected_;
   // equip_rejected は 1 秒間 true にする（§11.2）
   if (equip_rejected_ && elapsed(now, equip_rejected_ms_, 1000)) {
     equip_rejected_ = false;

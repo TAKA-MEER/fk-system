@@ -1883,6 +1883,7 @@ struct MeasRig {
     min.arm_state = rig.out.state;
     min.deployed = rig.out.deployed;
     min.meas_ready = rig.out.meas_ready;
+    min.meas_touch = rig.out.meas_touch;  // §14.1（本番と同じ受け渡し）
     min.tip_moving = tout.moving;
     min.tip_steps = tout.steps;
     min.tip_range_valid = range_valid;
@@ -2033,12 +2034,12 @@ void test_stowed_two_forms_and_deployed_and_meas_ready() {
   TEST_ASSERT_TRUE(rig.out.stowed);
   TEST_ASSERT_FALSE(rig.out.deployed);
   TEST_ASSERT_TRUE(rig.out.meas_ready);  // 既定は全部オン
-  // stow_sw オフ: 角度が stow_angle + deadband 以下なら stowed
+  // stow_sw オフ: §14.2（W-4）で改めた。人が確かめるまで stowed は false（角度で格納したことにならない）
   ArmEquip e;
   e.stow_sw = false;
   rig.machine.set_equip(e);
   rig.settle(30.0, false);
-  TEST_ASSERT_TRUE(rig.out.stowed);
+  TEST_ASSERT_FALSE(rig.out.stowed);
   rig.settle(35.0, false);  // stow_angle(30) + deadband(1) の上
   TEST_ASSERT_FALSE(rig.out.stowed);
   // meas_ready は tip の 3 つが全部オンのときだけ
@@ -2102,11 +2103,11 @@ void test_measure_rejected_conditions() {
     TEST_ASSERT_EQUAL_STRING("not_deployed", o.reason);
     TEST_ASSERT_EQUAL_INT(0, o.cmd_count);
   }
-  // meas_ready でない（tip_drive オフ）
+  // meas_ready でない（tip_range オフ。§14.1 で tip_range だけに緩めた）
   {
     MeasRig r;
     ArmEquip e;
-    e.tip_drive = false;
+    e.tip_range = false;
     r.rig.machine.set_equip(e);
     r.deploy();
     MeasureOutput o = r.start();
@@ -2703,6 +2704,243 @@ void test_measure_tip_clear_stop_mid_contact_then_manual_up() {
   TEST_ASSERT_TRUE(r.tout.steps <= lowered_steps);  // 下げた歩数（それ以上）に戻している
 }
 
+// --- 中間発表までの特例（§14・§14.3。W-3・W-4）---
+
+void test_waiver_meas_touch_false_no_tip_command() {
+  // meas_touch が false なら lower → saved → raise_back で done。先端に一度も指示が出ない
+  MeasRig r;
+  ArmEquip e;
+  e.tip_drive = false;
+  e.tip_contact = false;
+  r.rig.machine.set_equip(e);
+  r.deploy();
+  TEST_ASSERT_TRUE(r.rig.out.meas_ready);   // §14.1: tip_range だけ見ている
+  TEST_ASSERT_FALSE(r.rig.out.meas_touch);
+  bool any_tip_dir = false;
+  bool saw_contact = false;
+  bool saw_saved = false;
+  r.range_mm = 180;
+  MeasureOutput o = r.start();
+  assert_phase(MeasPhase::LOWER, o);
+  for (int i = 0; i < 60 && o.phase != MeasPhase::IDLE; ++i) {
+    if (r.mout.phase == MeasPhase::RAISE_BACK) r.goto_status = "ARRIVED";
+    o = r.tick();
+    if (r.tout.dir != 0 || o.tip_dir != 0) any_tip_dir = true;
+    if (o.phase == MeasPhase::CONTACT) saw_contact = true;
+    if (o.phase == MeasPhase::SAVED) saw_saved = true;
+  }
+  TEST_ASSERT_FALSE(any_tip_dir);  // 先端の出力が一度も出ない
+  TEST_ASSERT_FALSE(saw_contact);  // contact を通らない
+  TEST_ASSERT_TRUE(saw_saved);
+  assert_result(MeasResult::DONE, o);
+  TEST_ASSERT_EQUAL_INT(0, o.touched);  // 当てずに止めた
+  TEST_ASSERT_TRUE(o.tip_clear);
+  TEST_ASSERT_EQUAL_INT(0, r.tout.steps);
+}
+
+void test_waiver_meas_touch_true_flow_touched() {
+  // meas_touch が true なら §13 のまま（当てる）。touched は最後の流れで当てたか
+  MeasRig r;
+  MeasureOutput o;
+  for (int i = 0; i < 3; ++i) o = r.tick();
+  TEST_ASSERT_EQUAL_INT(-1, o.touched);  // 流していなければ null
+  r.deploy();
+  TEST_ASSERT_TRUE(r.rig.out.meas_touch);
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  TEST_ASSERT_EQUAL_INT(1, r.mout.touched);
+  for (int i = 0; i < 6; ++i) r.tick();
+  r.contact = true;
+  r.tick();
+  r.contact = false;
+  for (int i = 0; i < 60 && r.mout.phase != MeasPhase::IDLE; ++i) r.tick();
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_result(MeasResult::DONE, o);
+  TEST_ASSERT_EQUAL_INT(1, o.touched);
+}
+
+void test_waiver_decode_stow_confirm_pc_only() {
+  PcMsg pc;
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"stow_confirm\"}", &pc));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::STOW_CONFIRM), static_cast<int>(pc.kind));
+  UiMsg ui;
+  TEST_ASSERT_FALSE(decode_ui("{\"t\":\"stow_confirm\"}", &ui));  // 腕の画面からは受けない
+}
+
+void make_confirmed(Rig& rig) {
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  rig.settle(30.0, false);
+  PcMsg h;
+  h.kind = PcKind::HELLO;
+  rig.next_pc = h;
+  rig.tick(adc_for_angle(30.0), false, false);
+  TEST_ASSERT_FALSE(rig.out.stow_confirmed);  // 起動直後は立っていない
+  TEST_ASSERT_TRUE(rig.out.stow_confirm_wait);
+  TEST_ASSERT_FALSE(rig.out.stowed);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  PcMsg sc;
+  sc.kind = PcKind::STOW_CONFIRM;
+  rig.next_pc = sc;
+  rig.tick(adc_for_angle(30.0), false, false);
+  TEST_ASSERT_TRUE(rig.out.stow_confirmed);
+  TEST_ASSERT_TRUE(rig.out.stowed);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NO), static_cast<int>(rig.out.lift_out));
+  TEST_ASSERT_FALSE(rig.out.stow_confirm_wait);
+  TEST_ASSERT_FALSE(rig.out.stow_confirm_rejected);
+}
+
+void test_waiver_stow_confirm_accept_outputs() {
+  Rig rig;
+  make_confirmed(rig);
+}
+
+void test_waiver_stow_confirm_rejected_conditions() {
+  // stow_sw がオン
+  {
+    Rig rig;
+    rig.settle(30.0, true);
+    PcMsg h; h.kind = PcKind::HELLO; rig.next_pc = h;
+    rig.tick(adc_for_angle(30.0), true, false);
+    PcMsg sc; sc.kind = PcKind::STOW_CONFIRM; rig.next_pc = sc;
+    rig.tick(adc_for_angle(30.0), true, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_TRUE(rig.out.stow_confirm_rejected);
+  }
+  // 窓の外（角度が stow_angle + deadband より上）
+  {
+    Rig rig;
+    ArmEquip e; e.stow_sw = false; rig.machine.set_equip(e);
+    rig.settle(35.0, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirm_wait);
+    PcMsg h; h.kind = PcKind::HELLO; rig.next_pc = h;
+    rig.tick(adc_for_angle(35.0), false, false);
+    PcMsg sc; sc.kind = PcKind::STOW_CONFIRM; rig.next_pc = sc;
+    rig.tick(adc_for_angle(35.0), false, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_TRUE(rig.out.stow_confirm_rejected);
+  }
+  // IDLE でない（PRECHECK）
+  {
+    Rig rig;
+    ArmEquip e; e.stow_sw = false; rig.machine.set_equip(e);
+    rig.settle(30.0, false);
+    PcMsg h; h.kind = PcKind::HELLO; rig.next_pc = h;
+    rig.tick(adc_for_angle(30.0), false, false);
+    PcMsg g; g.kind = PcKind::GOTO; g.to_deploy = true; rig.next_pc = g;
+    rig.tick(adc_for_angle(30.0), false, false);
+    assert_state(ArmState::PRECHECK, rig.out);
+    PcMsg sc; sc.kind = PcKind::STOW_CONFIRM; rig.next_pc = sc;
+    rig.tick(adc_for_angle(30.0), false, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_TRUE(rig.out.stow_confirm_rejected);
+  }
+  // 基準合わせが無い
+  {
+    Rig rig;
+    ArmEquip e; e.stow_sw = false; rig.machine.set_equip(e);
+    rig.machine.set_cal_points(CalPoints());
+    for (int i = 0; i < 50; ++i) rig.tick(adc_for_angle(30.0), false, false);
+    TEST_ASSERT_FALSE(rig.out.calibrated);
+    PcMsg h; h.kind = PcKind::HELLO; rig.next_pc = h;
+    rig.tick(adc_for_angle(30.0), false, false);
+    PcMsg sc; sc.kind = PcKind::STOW_CONFIRM; rig.next_pc = sc;
+    rig.tick(adc_for_angle(30.0), false, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_TRUE(rig.out.stow_confirm_rejected);
+  }
+}
+
+void test_waiver_stow_confirm_cleared_by_each_condition() {
+  // ドラムが動き出す（PRECHECK に入る）
+  {
+    Rig rig;
+    make_confirmed(rig);
+    UiMsg go = ui_msg(UiKind::GOTO, true);  // 画面の展開
+    rig.tick(adc_for_angle(30.0), false, false, &go);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(rig.out.lift_out));
+  }
+  // 角度が窓を出る
+  {
+    Rig rig;
+    make_confirmed(rig);
+    rig.settle(35.0, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  }
+  // 角度が読めない（レールの外の生の値）
+  {
+    Rig rig;
+    make_confirmed(rig);
+    rig.tick(5000, false, false);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_TRUE(rig.out.lift_out != ArmTri::NO);
+  }
+  // 基準合わせの変更
+  {
+    Rig rig;
+    make_confirmed(rig);
+    UiMsg cal = ui_msg(UiKind::CAL, false);
+    cal.cal_stow_point = false;
+    rig.tick(adc_for_angle(30.0), false, false, &cal);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  }
+  // equip の変更
+  {
+    Rig rig;
+    make_confirmed(rig);
+    ArmEquip e;  // stow_sw はオフのまま、ほかを切り替える
+    e.stow_sw = false;
+    UiMsg eq = equip_msg(e);
+    rig.tick(adc_for_angle(30.0), false, false, &eq);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(rig.out.lift_out));
+  }
+  // FAULT/ESTOP（非常停止）
+  {
+    Rig rig;
+    make_confirmed(rig);
+    UiMsg estop = ui_msg(UiKind::ESTOP);
+    rig.tick(adc_for_angle(30.0), false, false, &estop);
+    assert_state(ArmState::ESTOP, rig.out);
+    TEST_ASSERT_FALSE(rig.out.stow_confirmed);
+    TEST_ASSERT_FALSE(rig.out.stowed);
+    TEST_ASSERT_TRUE(rig.out.lift_out != ArmTri::NO);
+  }
+}
+
+void test_waiver_encode_ui_state_fields() {
+  char buf[1024];
+  UiState st;
+  st.meas_touch = false;
+  st.stow_confirmed = true;
+  st.stow_confirm_wait = false;
+  st.stow_confirm_rejected = false;
+  st.meas_touched_valid = true;
+  st.meas_touched = false;
+  TEST_ASSERT_TRUE(encode_ui_state(st, buf, sizeof(buf)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"meas_touch\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stow_confirmed\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stow_confirm_wait\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stow_confirm_rejected\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"touched\":false"));
+  UiState st2;  // 流していなければ touched は null
+  TEST_ASSERT_TRUE(encode_ui_state(st2, buf, sizeof(buf)) > 0);
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"touched\":null"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -2811,6 +3049,13 @@ int main() {
   RUN_TEST(test_measure_id_in_state_accepted_and_rejected);
   RUN_TEST(test_measure_tip_clear_flow);
   RUN_TEST(test_measure_tip_clear_stop_mid_contact_then_manual_up);
+  RUN_TEST(test_waiver_meas_touch_false_no_tip_command);
+  RUN_TEST(test_waiver_meas_touch_true_flow_touched);
+  RUN_TEST(test_waiver_decode_stow_confirm_pc_only);
+  RUN_TEST(test_waiver_stow_confirm_accept_outputs);
+  RUN_TEST(test_waiver_stow_confirm_rejected_conditions);
+  RUN_TEST(test_waiver_stow_confirm_cleared_by_each_condition);
+  RUN_TEST(test_waiver_encode_ui_state_fields);
   RUN_TEST(test_gp2y0e03_basic);
   RUN_TEST(test_gp2y0e03_near_lower_boundary);
   RUN_TEST(test_gp2y0e03_upper_boundary);
