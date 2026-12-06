@@ -43,7 +43,7 @@ constexpr uint8_t ARM_PWM_RESOLUTION = 10;
 // --- 値（DetailedDesign-arm.md §8。すべて仮。実機で決める）---
 
 constexpr double ARM_DUTY_MAX = 0.50;            // 24 V → 12 V。上げない
-constexpr double ARM_DUTY_MIN = 0.15;            // 動き出す最小（実機で合わせる）
+constexpr double ARM_DUTY_MIN = 0.30;            // 動き出す最小（実機で合わせる）
 constexpr double ARM_DUTY_RAMP_PER_S = 1.0;      // 0 → 50 % を 0.5 s
 constexpr double ARM_SLOW_ZONE_DEG = 15.0;       // 減速を始める誤差
 constexpr double ARM_DEADBAND_DEG = 1.0;         // 到着

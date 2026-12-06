@@ -151,7 +151,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | 名前 | 値 | 意味 |
 | --- | --- | --- |
 | `ARM_DUTY_MAX` | 0.50 | 24 V → 12 V。**上げない** |
-| `ARM_DUTY_MIN` | 0.15 | 動き出す最小（実機で合わせる） |
+| `ARM_DUTY_MIN` | 0.30 | 動き出す最小（実機で合わせる。2026-12-06 に 0.15 では寸動で腕が動かなかったので上げた） |
 | `ARM_DUTY_RAMP_PER_S` | 1.0 | 0 → 50 % を 0.5 s |
 | `ARM_SLOW_ZONE_DEG` | 15 | 減速を始める誤差 |
 | `ARM_DEADBAND_DEG` | 1.0 | 到着 |

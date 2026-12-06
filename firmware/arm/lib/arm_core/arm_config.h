@@ -8,7 +8,7 @@ struct ArmConfig {
   constexpr ArmConfig() = default;
 
   double duty_max = 0.50;           // 24 V → 12 V。上げない
-  double duty_min = 0.15;           // 動き出す最小（実機で合わせる）
+  double duty_min = 0.30;           // 動き出す最小（実機で合わせる）
   double duty_ramp_per_s = 1.0;     // 0 → 50 % を 0.5 s
   double slow_zone_deg = 15.0;      // 減速を始める誤差
   double deadband_deg = 1.0;        // 到着

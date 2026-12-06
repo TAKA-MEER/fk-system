@@ -197,7 +197,7 @@ void test_drum_slows_near_target_and_caps_at_max() {
   in.target_deg = 90.0;
   in.angle_deg = 82.5;  // 誤差 7.5 = slow_zone の半分
   in.prev_duty = 0.5;   // ramp の邪魔をしないため前回は大きく
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.15 + 0.35 * 0.5, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.30 + 0.20 * 0.5, 0.001));
   in.angle_deg = 0.0;   // 誤差 90 → 上限
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.50, 0.001));
   in.angle_deg = 89.0 + 20.0 - 20.0;  // 誤差 1.0 ちょうどは 0（不感帯）
@@ -214,7 +214,7 @@ void test_drum_ramp_limits_rise_but_not_fall() {
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.01, 0.001));
   in.prev_duty = 0.5;  // 減らすのは即時（比例の値へ）
   in.angle_deg = 82.5;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.325, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.40, 0.001));
 }
 
 void test_drum_switch_ahead_is_zero_and_stow_creep() {
@@ -232,7 +232,7 @@ void test_drum_switch_ahead_is_zero_and_stow_creep() {
   st.prev_duty = -0.5;
   st.kind = MoveKind::STOW;
   st.stow_angle_deg = 30.0;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.15, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.30, 0.001));
 }
 
 // --- goto 展開・格納（§5・§9）---
@@ -461,9 +461,9 @@ void test_timeout_boundary() {
   rig.tick(adc_for_angle(50.0), false, false, &go);
   const uint32_t move_t = rig.t;
   ArmOutput o;
-  // 角度は少しずつ変える（STALL は起こさない）けれど目標には届かない
+  // 角度は少しずつ上げる（STALL は起こさない）けれど目標には届かない
   for (int i = 0; i < 2200; ++i) {
-    const double deg = 50.0 + (i % 60) * 0.04;
+    const double deg = 50.0 + i * 0.01;  // 窓（150 周期）ごとに 1.5° 上がる。2200 周期でも 72° で目標に届かない
     o = rig.tick(adc_for_angle(deg), false, false);
     if (o.state == ArmState::FAULT) {
       break;
@@ -645,7 +645,7 @@ void test_uncalibrated_goto_does_not_move_but_jog_does() {
   rig.tick(1500, false, false, &jog);
   assert_state(ArmState::MOVING, rig.out);
   rig.tick(1500, false, false, &jog);  // MOVING の周期で最小のデューティが出る
-  TEST_ASSERT_TRUE(near(rig.out.duty, 0.15, 0.001));
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.30, 0.001));
   UiMsg stop = ui_msg(UiKind::STOP);
   rig.tick(1500, false, false, &stop);  // 止めるは FAULT にしない
   assert_state(ArmState::IDLE, rig.out);
@@ -1052,10 +1052,10 @@ void test_drum_ramp_both_directions_and_zero_crossing() {
   in.target_deg = 30.0;
   in.angle_deg = 29.5;
   in.kind = MoveKind::STOW;
-  in.prev_duty = -0.15;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.15, 0.001));
+  in.prev_duty = -0.30;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
   in.angle_deg = 25.0;  // 行き過ぎても下向きのまま（上へ戻さない）
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.15, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
 }
 
 // --- 差し戻し（4）起こす前はどこからでも lift.out == YES を PRECHECK で確かめる ---
