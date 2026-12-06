@@ -63,6 +63,19 @@ class SsCleanup:
 
 
 @dataclass(frozen=True)
+class ClearanceResult:
+    """腕が振れる範囲の問い合わせの結果（th CheckArmClearance。DetailedDesign-witness.md §1.1）。
+
+    side は LEFT / RIGHT / CURRENT。result は CLEAR / BLOCKED / UNKNOWN（UNKNOWN は
+    塞がっているのと同じに扱う）。
+    """
+    request_id: str
+    side: str
+    result: str
+    unknown_reason: str = ""
+
+
+@dataclass(frozen=True)
 class ArmResult:
     """盤前の作業の結果。result は DONE / SKIPPED（reason は arm_space_blocked）/ HALT（reason は
     arm_stuck）/ CANCELLED（Runner が中止を渡し、腕を格納し終えた）。"""
@@ -98,6 +111,19 @@ class ThPort(ABC):
     @abstractmethod
     def poll_results(self) -> List[ThResult]: ...
 
+    def check_clearance(self, request_id: str, sides: Tuple[str, ...],
+                        region: Tuple[float, float, float, float]) -> None:
+        """腕が振れる範囲の問い合わせを出す（WP-WIT-02 の本物。既定は何もしない）。
+
+        sides は LEFT / RIGHT / CURRENT のいくつか。region は (x0, x1, y0, y1)。
+        結果は poll_clearances() で取り出す。
+        """
+        pass
+
+    def poll_clearances(self) -> List[ClearanceResult]:
+        """問い合わせの結果。既定は何も返さない（WP-WIT-02 の本物が置く）。"""
+        return []
+
 
 class LiftPort(ABC):
     @abstractmethod
@@ -111,6 +137,17 @@ class LiftPort(ABC):
     @abstractmethod
     def stop(self) -> None:
         """昇降機を止める（Runner は今のところ使わない。口の抽象として持つ）。"""
+
+    def goto(self, target_mm: float) -> None:
+        """昇降機を目標の高さへ動かす指示を出す（WP-WIT-02 の本物。既定は何もしない）。
+
+        呼ばれている間、送り続け、着いたら呼ばない（Runner が下げるのと同じ作り）。
+        """
+        pass
+
+    def goto_status(self) -> Optional[str]:
+        """goto の状態（ARRIVED / NOT_ARRIVED / PREEMPTED / None）。既定は None。"""
+        return None
 
 
 class SsPort(ABC):
@@ -169,6 +206,30 @@ class ArmPort(ABC):
 
     @abstractmethod
     def poll_results(self) -> List[ArmResult]: ...
+
+
+class ArmCtlPort(ABC):
+    """腕の制御器の口（DetailedDesign-witness.md §1.1。新しい）。"""
+
+    @abstractmethod
+    def status(self) -> Optional[core.ArmCtlStatus]:
+        """繋がっているか・状態の最後の値（読めた時刻付き）。繋がっていなければ None。"""
+
+    @abstractmethod
+    def goto(self, pos: str) -> None:
+        """腕を起こす（deploy）か格納する（stow）。"""
+
+    @abstractmethod
+    def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
+        """測定の流れを始める（大まかに下げる → 当てる → 保存 → 先端を上げる → 上げ戻す）。
+
+        measure_id は指示ごとに増やす正の整数（{"t":"measure","id":…} で渡る）。
+        状態の meas_id がこの id のときだけ result を読む（前の結果と取り違えないため）。
+        """
+
+    @abstractmethod
+    def stop(self) -> None:
+        """腕と先端を止める。"""
 
 
 class NoMechanism(ArmPort):

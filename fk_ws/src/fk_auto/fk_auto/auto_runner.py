@@ -162,6 +162,13 @@ class RosThPort(ThPort):
         out, self._results = self._results, []
         return out
 
+    # WP-WIT-02 の仮の実装（基底の既定のまま。何も出さない・何も返さない）
+    def check_clearance(self, request_id, sides, region) -> None:
+        pass
+
+    def poll_clearances(self):
+        return []
+
 
 class AutoRunner(Node):
     def __init__(self, lift=None, ss=None, arm=None, pre_step=(), ros_ss=False, ros_lift=False,

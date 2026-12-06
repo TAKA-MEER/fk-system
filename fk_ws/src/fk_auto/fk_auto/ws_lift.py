@@ -274,6 +274,13 @@ class WsLiftPort(LiftPort):
         with self._lock:
             self._lowering = False
 
+    # WP-WIT-02 の仮の実装（何もしない・状態は出さない）
+    def goto(self, target_mm: float) -> None:
+        pass
+
+    def goto_status(self):
+        return None
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
