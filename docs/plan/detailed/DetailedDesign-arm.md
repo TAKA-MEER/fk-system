@@ -379,3 +379,34 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 - **試験**（`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で呼ぶ形で）: 受けない条件（`deployed` でない・`meas_ready` でない・高さが読めない）・`lower` で距離の確かめの回数の境界・下げる量の上限で `not_reached` と上げ戻し・`contact` で接触して下げた歩数だけ上げる・歩数の上限で `no_contact`・`raise_back` の `ARRIVED`／`PREEMPTED`・**やめる条件のそれぞれで昇降部へ `stop` → `release` を出して先端が止まり、上げ戻さない**・`PC_LINK` の直前と直後・測定の流れの間にドラムと `equip` を受けない・`stowed` の 2 つの作り（`stow_sw` オン／オフ）・`/ws/pc` の読み（`hello` の前を捨てる・数の範囲）。
 - **実装管理担当の変異チェック**: 持ち主が取って代わられたらやめる条件を外す・下げる量の上限の比較を外す・やめたときの `stop` を外す・`PC_LINK` の判定を外す、で落ちること。
 - **`WP-ARM-05`**（依存 `WP-ARM-04`）: §13 の全部（`arm_core`・`src`・画面に `pc_link` と測定の流れの表示・`docs/使い方.md`）。昇降部への `hold`・`goto` は hve [-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md) §2.1・§2.2 の形のまま。
+
+---
+
+## 14. 中間発表までの特例（spec §5.1。`W-3`・`W-4`。2026-12-06）
+
+spec [Spec-arm.md](../spec/Spec-arm.md) §5.1 のうち、アームの制御器が持つもの。本システムの側は [-witness.md](DetailedDesign-witness.md) §8。
+**台帳 [EXCEPTION-LEDGER.md](../EXCEPTION-LEDGER.md) `W-3`・`W-4`。コードの該当箇所に `WAIVER(demo): W-3`／`W-4` を置く。中間発表が済んだらこの節ごと消す。**
+
+### 14.1 当てずに止める（`W-3`）
+
+- **`meas_ready` を「`tip_range` がオン」に緩める。**新しい欄 **`meas_touch`** = `tip_drive && tip_contact`（状態の配信に足す。画面にも出す）。
+- `meas_touch` が `true` なら §13.2 のまま（当てる）。
+- **`meas_touch` が `false` なら**: `lower` で `range_target_mm` に届いたら止めて `saved`（「値を保存しました」）→ **`contact`・`tip_up` を通らずに `raise_back`** → `ARRIVED` で結果 `done`。先端には指示を出さない（`tip_clear` は `true` のまま）。下げる量の上限で `not_reached`・やめる条件は §13.2 のまま。
+- `meas` に **`touched`**（最後の流れで当てたか。当てずに止めたら `false`、流していなければ `null`）を足す。
+- 受けるときの条件（§13.2）の `meas_ready` は上の緩めたもの。
+
+### 14.2 格納の確かめ（`W-4`）
+
+- 新しい指示 **`{"t":"stow_confirm"}`**（`/ws/pc` だけ。腕の画面からは受けない）。
+- **受けるのは**: `stow_sw` がオフ・`IDLE`・基準合わせ有り・角度が読めて `stow_angle_deg + ARM_DEADBAND_DEG` 以下・ドラムの出力が 0・測定の流れの途中でない。受けなければ状態の `stow_confirm_rejected` を 1 秒間 `true` にする。
+- 受けたら **`stow_confirmed`** を立てる（**NVS に書かない**。起動したら消えている）。
+- **立っている間だけ**: `stowed` を `true`、**昇降部へ送る `out` を `false`**（§6。`stow_sw` オフで `false` を送るのはここだけ）。
+- **`stow_sw` がオフで `stow_confirmed` が無いときは `stowed` を `false`、`out` を `null`**（§13.1 の「`stow_sw` オフなら角度で `stowed`」を改める。人が確かめるまで格納位置にないものとして扱う。spec §5.1）。
+- **消す**（どれか 1 つで）: ドラムの出力が 0 でなくなる・`IDLE` を出る（`PRECHECK` を含む）・角度が上の窓を出る・角度が読めない・基準合わせの変更・`equip` の変更・`FAULT`／`ESTOP`。
+- 状態の配信に **`stow_confirm_wait`**（受ける条件がそろっていて、まだ立っていない）と `stow_confirmed` を足す。腕の画面には「格納は人が確かめた（中間発表までの特例）」を出す。
+
+### 14.3 試験と作業パケット
+
+- **試験**（`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で呼ぶ形で）: `meas_touch` が `false` で先端に一度も指示が出ず `lower` → `saved` → `raise_back` → `done`（`touched: false`）・`tip_range` オフで受けない・`meas_touch` が `true` の流れが §13 のまま・`stow_confirm` を受けない条件のそれぞれ（`stow_sw` オン・窓の外・`IDLE` でない・基準合わせ無し）・受けたら `out: false` と `stowed: true`・消す条件のそれぞれで `out` が `null`、`stowed` が `false` に戻る・起動直後に立っていない・腕の画面からの `stow_confirm` を受けない。
+- **実装管理担当の変異チェック**: ドラムが動いたら消す条件を外す・受けるときの窓の条件を外す・`meas_touch` が `false` でも `contact` へ進む、で落ちること。
+- **`WP-ARM-06`**（依存 `WP-ARM-05`）: §14 の全部（`arm_core`・`/ws/pc` の読み・画面の表示・`docs/使い方.md`）。

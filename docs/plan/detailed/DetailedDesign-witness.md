@@ -137,3 +137,31 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | --- | --- | --- |
 | `WP-WIT-01` | 口の足し（`ThPort.check_clearance`・`LiftPort.goto`・`ArmCtlPort` の抽象）・偽物（`FakeTh` の停止命令と旋回と範囲の問い合わせ・`FakeLift` の `goto`・`FakeArmCtl`）・関門の足し（§3）・`WitnessRunner`（§2）・ホストの試験 | — |
 | `WP-WIT-02` | 本物の口（`RosThPort` の問い合わせ・`WsLiftPort.goto` と高さ・`WsArmPort`）・`auto_runner` への組み込み（§1.2）・仮の画面（§4）・`params.yaml`・`fake_th` の対応とコンテナの試験・`docs/使い方.md` に「お立会試験の仮の流れ」 | `WIT-01`・（結合は `WP-ARM-05` の形） |
+
+---
+
+## 8. 中間発表までの特例（spec Spec-arm §5.1。`W-3`・`W-4`。2026-12-06）
+
+アームの制御器の側は [-arm.md](DetailedDesign-arm.md) §14。**コードの該当箇所に `WAIVER(demo): W-3`／`W-4` を置き、中間発表が済んだらこの節ごと消す。**
+
+### 8.1 当てずに止める（`W-3`）
+
+- 腕の制御器の `meas_ready` は「距離計が付いている」に緩まる（[-arm.md](DetailedDesign-arm.md) §14.1）。`TURN_FRONT` で飛ばす条件は今のまま（`meas_ready` でなければ飛ばす）。
+- 腕の制御器の **`meas_touch`** を口で読む（`ArmCtlPort` の状態に足す）。
+- 仮の画面: `meas_touch` が `false` なら、押す前から「**当てずに天面から 180 mm で止めます（中間発表までの特例）**」（数は `witness_range_target_mm`）。結果 `done` で `meas.touched` が `false` なら「値を保存しました（当てていません）」。
+
+### 8.2 格納の確かめ（`W-4`）
+
+- 段 **`STOW_CONFIRM`** を足す: `STOW` のあと、腕の制御器の `equip.stow_sw` がオフなら、`stowed` を待たずに `STOW_CONFIRM` へ。
+  - 腕の制御器の `stow_confirm_wait` が `true` になったら、画面に「**腕が格納位置にあることを目で確かめて『格納を確かめた』を押してください**」とボタンを出す。**人を待つ間は締め切りを設けない**（「止める」「中止」は効く）。
+  - 押されたら関門（下）を通して `stow_confirm` を出し、`stowed` で `TURN_HOME`。出してから `witness_arm_move_timeout_ms` のうちに `stowed` にならなければ止まる（§2.3）。
+  - 腕の制御器の `stow_confirm_rejected` を受けたら止まる。
+- **`IDLE` でも同じボタンを出す**（`stow_sw` オフで起動したあとは `stowed` が `false` なので、「測定」の始める前の確かめが通らない。人が確かめて押せば通る）。
+- 関門 **`stow_confirm`**: 腕の制御器と繋がっている／`stow_confirm_wait` が `true`／段が `IDLE` か `STOW_CONFIRM`／昇降機が動いていない。
+- 口: `ArmCtlPort.stow_confirm()`。`ArmCtlPort` の状態に `stow_confirm_wait`・`stow_confirmed`・`stow_confirm_rejected` を足す。
+
+### 8.3 試験と作業パケット
+
+- **ホスト**: `stow_sw` オフで `STOW` → `STOW_CONFIRM` → ボタンまで `TURN_HOME` へ進まない（**旋回の指示を出さない**）→ 押して `stowed` で `TURN_HOME`・`stow_sw` オンなら `STOW_CONFIRM` を通らない・関門の各行（通る直前と通らない側）・`IDLE` で押して始められるようになる・`STOW_CONFIRM` の待ちで締め切らない・押したあとの締め切り・`stow_confirm_rejected` で止まる・`meas_touch` が `false` の結果の出し分け。
+- **実装管理担当の変異チェック**: `stow_sw` オフでも `STOW_CONFIRM` を飛ばして `TURN_HOME` へ進む・関門の `stow_confirm_wait` を外す、で落ちること。
+- **`WP-WIT-03`**（依存 `WP-WIT-01`）: §8 の判定（口の足し・`FakeArmCtl` の対応・関門・`WitnessRunner` の段・ホストの試験）。**仮の画面のボタンと `POST /api/witness/stow_confirm`・表示は `WP-WIT-02` に含める**（`WP-WIT-02` は `WP-WIT-03` のあと）。
