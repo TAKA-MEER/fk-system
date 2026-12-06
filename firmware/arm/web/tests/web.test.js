@@ -241,3 +241,39 @@ test('状態の文言（3 値・スイッチ・理由）', () => {
   assert.equal(app.reasonText('STALL'), '回しているのに角度が変わらない');
   assert.equal(app.reasonText('LIFT_LINK'), '昇降部との通信が切れた');
 });
+
+/* --- 本システムからの指示と測定の流れ（DetailedDesign-arm §13） --- */
+
+test('測定の流れの間はドラムと先端のボタンを押せない（§13.2）', () => {
+  assert.equal(app.isMeasuring({meas: {phase: 'idle'}}), false);
+  assert.equal(app.isMeasuring({meas: {phase: 'lower'}}), true);
+  assert.equal(app.isMeasuring({meas: {phase: 'contact'}}), true);
+  assert.equal(app.isMeasuring({meas: {phase: 'saved'}}), true);
+  assert.equal(app.isMeasuring({meas: {phase: 'tip_up'}}), true);
+  assert.equal(app.isMeasuring({meas: {phase: 'raise_back'}}), true);
+  assert.equal(app.isMeasuring({}), false);
+  assert.equal(app.isMeasuring(null), false);
+  assert.equal(app.canSendDrum({meas: {phase: 'idle'}}), true);
+  assert.equal(app.canSendDrum({meas: {phase: 'lower'}}), false);
+  assert.equal(app.canSendDrum({meas: {phase: 'raise_back'}}), false);
+});
+
+test('測定の流れの間は切り替えも押せない（§13.2）', () => {
+  assert.equal(app.canSendEquip({state: 'HOLD', meas: {phase: 'idle'}}), true);
+  assert.equal(app.canSendEquip({state: 'HOLD', meas: {phase: 'contact'}}), false);
+});
+
+test('測定の流れの工程と結果の文言', () => {
+  assert.equal(app.measPhaseText('idle'), '待機');
+  assert.equal(app.measPhaseText('lower'), '大まかに下げる');
+  assert.equal(app.measPhaseText('contact'), '先端で当てる');
+  assert.equal(app.measPhaseText('saved'), '値の保存');
+  assert.equal(app.measPhaseText('tip_up'), '先端を上げる');
+  assert.equal(app.measPhaseText('raise_back'), '昇降機を上げ戻す');
+  assert.equal(app.measResultText(null), '—');
+  assert.equal(app.measResultText('done'), '測れました');
+  assert.equal(app.measResultText('not_reached'), '届かず（下げる量の上限）');
+  assert.equal(app.measResultText('no_contact'), '当たらず（先端の上限）');
+  assert.equal(app.measResultText('stopped'), '止めました');
+  assert.equal(app.reasonText('PC_LINK'), '本システムとの通信が切れた');
+});

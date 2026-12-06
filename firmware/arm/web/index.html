@@ -11,6 +11,7 @@
   <span class="title">腕（アーム）</span>
   <span class="badge" id="bWs"><span class="dot"></span><span>接続 —</span></span>
   <span class="badge" id="bLift"><span>昇降部 —</span></span>
+  <span class="badge" id="bPc"><span>本システム —</span></span>
 </header>
 <main>
   <div class="equipbar" id="equipBanner" hidden></div>
@@ -51,6 +52,20 @@
       <div><dt>歩数</dt><dd id="stTipSteps">—</dd></div>
     </dl>
     <div class="stopbar" id="tipNote"></div>
+  </section>
+
+  <section class="card">
+    <h2><span>本システムからの指示と測定の流れ</span></h2>
+    <div class="sub">本システムが測定の流れを行っているときは、ドラムと先端のボタンは押せなくなります。止める・非常停止は受け付けます。</div>
+    <dl class="stat">
+      <div><dt>工程</dt><dd id="measPhase">—</dd></div>
+      <div><dt>結果</dt><dd id="measResult">—</dd></div>
+      <div><dt>理由</dt><dd id="measReason">—</dd></div>
+      <div><dt>始めの高さ</dt><dd id="measStart">—</dd></div>
+      <div><dt>下げた量</dt><dd id="measLowered">—</dd></div>
+      <div><dt>接触で下げた歩数</dt><dd id="measTipSteps">—</dd></div>
+    </dl>
+    <div class="stopbar" id="measNote"></div>
   </section>
 
   <section class="card">
@@ -95,6 +110,8 @@
       <div><dt>基準合わせ</dt><dd id="stCal">—</dd></div>
       <div><dt>昇降部 link</dt><dd id="stLiftLink">—</dd></div>
       <div><dt>昇降部 out</dt><dd id="stLiftOut">—</dd></div>
+      <div><dt>格納</dt><dd id="stStowed">—</dd></div>
+      <div><dt>展開</dt><dd id="stDeployed">—</dd></div>
     </dl>
     <div class="stopbar" id="precheckNote"></div>
   </section>
