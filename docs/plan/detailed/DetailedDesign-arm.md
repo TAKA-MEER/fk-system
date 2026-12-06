@@ -4,6 +4,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 **状態: 2026-12-04 初版。同日、画面の操作・電源・展開位置のスイッチ・使えるピンをユーザーの決定で直した。最初の版は「腕の画面から手動で腕を起こす・格納する」まで**（2026-12-04 ユーザー決定）。
 測定（大まかに下げる・先端で当てる）・本システムからの指示・非常停止の無線は後の版。
 **2026-12-05: 付いている機器の切り替え（§11）と先端の手動操作（§12）を足した**（spec §4。ハードウェアが段階的に組み上がるので先回りして作る。ユーザー決定）。
+**2026-12-06: 本システムからの指示と測定の流れ（§13）を足した**（spec §5。ss が無い間のお立会試験の仮の流れ。ユーザー決定）。
 
 - **`FD-6`: 機器名に依存しない。**ドライバ・センサの違いは `hal` に閉じ込め、判定（`arm_core`）は機器を知らない。
 - 昇降部との取り決めは hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-arm.md)（確かめ済み。hve `WP-LIFT-18` で昇降部に入った）。ここでは写さず、アームの制御器が守ることだけ書く。
@@ -23,6 +24,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 | 画面 | **基本は「展開」「格納」の切り替え**（押すと目標まで動く。「止める」で止まる）。**予備に押している間だけ動くボタン**（`hold` を 100 ms ごとに送り、300 ms 来なければ止める）。画面との接続が切れたら（`ping` が 1000 ms 来ない）どちらでも止める。基準合わせ・非常停止・解除（§5） |
 | 付いている機器 | **腕の画面で機器ごとにオン／オフ**（NVS に保存。初めては全部オン）。付いていない機器の判定は外し、代わりの守りを入れる（§11） |
 | 先端 | 28BYJ-48＋ULN2003 を押している間だけの寸動で上下。下げる向きは接触で止める。距離計 GP2Y0E03 は表示だけ（§12） |
+| 本システム（2026-12-06） | `/ws/pc` で本システムの指示（展開・格納・測定・止める）を受ける。**測定の流れ**: 距離計で決めた距離まで昇降機を大まかに下げる → 先端を接触まで下げる → 下げた分だけ上げる → 昇降機を上げ戻す（§13） |
 | 昇降部 | `/ws/module` に `role: arm` で繋ぎ、`arm` を 100 ms ごとに送る。**格納位置から起こす前に `state.arm` が `link: true`・`out: true` になるのを待つ**（§6） |
 
 ---
@@ -128,7 +130,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 - **`{"t":"arm","out":…}` を 100 ms ごとに送り続ける。**`out: false` は「格納位置のスイッチが押されていて、`IDLE` にいる」ときだけ。`PRECHECK` に入った時点で `true`。スイッチと角度が食い違う・起動直後は `null`。
 - **起こす向きの動きは、どこから始めても、昇降部の `state.arm.out` が `true` でなければ `PRECHECK` を通す**（格納位置からに限らない。途中で止まったあと・起き直したあとに起こすときも、昇降部が覚えたことを確かめてから。2026-12-04 実装の確かめで足した）。**起こしている間は `link` に加えて `out == true` も見る**（`false`／`null` なら `LIFT_LINK`）。
 - **`PRECHECK`**: `out: true` を送り始め、`state.arm.link == true && state.arm.out == true` を受けたら `MOVING` へ。`ARM_PRECHECK_TIMEOUT_MS` のうちに来なければ動かさず `IDLE` に戻し、画面に「昇降部が腕を覚えていない」と出す（`FAULT` にはしない）。
-- **この版では昇降機を動かす命令（`hold`・`goto`）は送らない**（測定の版で足す）。
+- 昇降機を動かす命令（`hold`・`goto`）は、測定の流れ（§13.2）の中でだけ送る（2026-12-06）。
 
 ## 7. ファイル
 
@@ -192,6 +194,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `WP-ARM-02` | ESP32 の部分（`hal_esp32`・`main.cpp`・Wi-Fi・`/ws/ui`・`/ws/module`）と画面（`web/`・埋め込み）。`pio run -e esp32dev` が通ること。`docs/使い方.md`（腕の節: 最初の通電で向きを確かめる・基準合わせ・押している間だけ動く・解除）を作る | 01 |
 | `WP-ARM-03` | 付いている機器の切り替え（§11）: `arm_core` の構成と判定の切り替え・NVS・画面の欄・`docs/使い方.md`。試験は §11.4 | 02 |
 | `WP-ARM-04` | 先端（§12）: `arm_core` の先端の判定と励磁の順・ステッピングの HAL（タイマ）・接触のスイッチ・距離計（I2C）・画面の欄・`docs/使い方.md`。試験は §12.5 | 03 |
+| `WP-ARM-05` | 本システムとの口 `/ws/pc` と測定の流れ（§13）: `arm_core` の `MeasureMachine`・昇降部への `hold`・`goto`・`PC_LINK`・状態の欄・画面の表示・試験・`docs/使い方.md` | 04 |
 | 実機の確かめ | 配線のあと、向きの確認 → 基準合わせ → 寸動 → 起こす・格納（偽の昇降部、次に実機の昇降部）。値（§8）を合わせる。**付いている機器を、いまのハードウェアに合わせて切り替えてから** | 02・配線 |
 
 ---
@@ -300,3 +303,76 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 - **試験**（`TipMachine` と `ArmMachine` を本番と同じ順で呼ぶ形で）: 押している間だけ動き途切れで止まる・`ping` の途切れで止まる・接触で下げる向きが止まり上げる向きは動く・`tip_contact` オフなら接触を見ない・`tip_drive` オフで動かない・`ESTOP` で動かない・`FAULT` で上げるだけ動く・ドラムが動いている間は動かない・先端が動いている間はドラムの `goto`／`hold`／`jog` を受けない・`tip_coils` の 8 相が正しく隣の相と 1 本ずつ違う。
 - **実装管理担当の変異チェック**: 接触で下げる向きを 0 にする行を外す・ドラムとの排他の条件を外す、で落ちること。
 
+
+---
+
+## 13. 本システムからの指示と測定の流れ（spec §5。2026-12-06）
+
+**ss-system が無い間のお立会試験の仮の流れ**（spec §5）のうち、アームの制御器が持つもの。本システムの側は [-witness.md](DetailedDesign-witness.md)。
+**この節で「測定の版」（§0・§6 の「後の版」）のうち、本システムからの指示・昇降機を動かす命令・大まかに下げる・当てるを入れる。**本システムの非常停止の無線・排気口のカバーの判断はまだ入れない。
+
+### 13.1 本システムとの口 `/ws/pc`
+
+- 腕の制御器が `/ws/pc`（`ARM_WS_PC_PATH`）を配信する。**1 本だけ**（2 本目は繋いだ時点で閉じる）。本システムは `ws://fk-arm.local/ws/pc` に繋ぐ。
+- 本システムから:
+
+| 送るもの | 振る舞い |
+| --- | --- |
+| `{"t":"hello","name":"fk"}` | 最初に 1 回。来るまでほかの指示は捨てる |
+| `{"t":"ping"}` を 200 ms ごと | **本システムとの接続の確かめ**。`ARM_PC_LINK_TIMEOUT_MS`（1000）来なければ「本システムと切れた」 |
+| `{"t":"goto","pos":"deploy"\|"stow"}` | 画面の展開・格納と同じ（§5。`PRECHECK` の確かめも同じ）。**本システムが指示した動きの間は、画面の `ping` ではなく本システムの `ping` で `UI_LINK` を見る**（名前は `PC_LINK`。§13.3） |
+| `{"t":"measure","range_target_mm":100,"lower_max_mm":400}` | 測定の流れを始める（§13.2）。数は範囲の外なら受けない（`range_target_mm` は `ARM_MEAS_RANGE_TARGET_MIN`〜`MAX`、`lower_max_mm` は 1〜`ARM_MEAS_LOWER_MAX_MM`） |
+| `{"t":"stop"}` | 画面の「止める」と同じ。測定の流れの途中なら §13.2 の「やめる」 |
+| `{"t":"estop"}` | 画面の非常停止と同じ（`ESTOP`） |
+
+- 腕の制御器から: **画面と同じ状態の配信**（§5・§11.4・§12.5）を 100 ms ごと。これに次を足す（画面にも同じものを送る）:
+
+| 欄 | 中身 |
+| --- | --- |
+| `stowed` | **格納し終えているか**。`IDLE` で、格納位置のスイッチが押されている（`stow_sw` オン）／角度が `stow_angle_deg + ARM_DEADBAND_DEG` 以下（`stow_sw` オフ）なら `true`。基準合わせが無い・食い違いは `false` |
+| `deployed` | `HOLD` で目標が展開位置（90°）なら `true` |
+| `pc_link` | 本システムと繋がっているか（`hello` を受けて `ping` が途切れていない） |
+| `meas` | 測定の流れ: `phase`（`idle`／`lower`／`contact`／`saved`／`tip_up`／`raise_back`）・`result`（最後の結果。`null`／`done`／`not_reached`／`no_contact`／`stopped`／`fault`。理由 `reason` つき）・`start_height_mm`・`lowered_mm`・`tip_steps` |
+| `meas_ready` | 測定の流れを受けられる機器がそろっているか（`tip_drive`・`tip_contact`・`tip_range` が全部オン） |
+
+### 13.2 測定の流れ（`arm_core` の `MeasureMachine`）
+
+**受けるとき**: `deployed` が `true`・`meas_ready`・先端が止まっている・測定の流れの途中でない・昇降部の `state` が読めて高さが読める（`height_ok`）。受けなければ `meas.result` を `rejected`（理由つき）にして何もしない。
+
+| phase | すること | 次へ |
+| --- | --- | --- |
+| `lower` | 始めの高さを覚え（`start_height_mm`）、**昇降部へ `hold` `dir: "down"`（`speed` は `ARM_MEAS_LOWER_SPEED`）を `ARM_LIFT_CMD_PERIOD_MS` ごとに送る**（新しい `press` で始める。`ceiling` は載せない） | 距離計が `range_target_mm` 以下を `ARM_MEAS_RANGE_CONFIRM` 回続けて読んだら、`hold` `dir: "stop"` → `release` で止めて `contact` へ。**下げた量が `lower_max_mm` に届いたら止めて、当てずに `raise_back` へ（結果 `not_reached`）**。距離計が「無し」の間は下げ続ける（50 cm より遠い） |
+| `contact` | 先端を下げる向きに動かす（§12 の `TipMachine` を、本システムの指示として使う。画面の押している間だけの指示と同じ判定を通る） | 接触のスイッチが押されたら止めて `saved` へ。**`ARM_MEAS_TIP_MAX_STEPS` 下げても当たらなければ止めて `tip_up` へ（結果 `no_contact`）** |
+| `saved` | 「値を保存しました」を状態に出す（値は持たない。モックアップ） | すぐ `tip_up` へ |
+| `tip_up` | **`contact` で下げた歩数だけ**先端を上げる | 戻したら `raise_back` へ |
+| `raise_back` | 昇降部へ `goto`（`target_mm` は `start_height_mm`。`speed` は `ARM_MEAS_RAISE_SPEED`）を送り続ける | `state.goto.status` が `ARRIVED` で `idle`、結果 `done`（または上の `not_reached`・`no_contact`）。`NOT_ARRIVED`・`PREEMPTED` なら止めて結果 `fault`（理由は昇降部の理由） |
+
+**やめる**（どの phase でも。結果 `stopped` か `fault`）: 本システムの `stop`／画面の「止める」・非常停止・腕の `FAULT`・**本システムと切れた（`PC_LINK`）・昇降部の `state` が `ARM_LIFT_STATE_TIMEOUT_MS` 届かない・昇降部の持ち主が自分（`owner: "arm"`）でなくなった（人などに取って代わられた。spec §1）**。やめたら昇降機へは `hold` `dir: "stop"` → `release`、先端は止める。**自分からは上げ戻さない・続きをしない**（spec §1「自分から再開しない」）。
+**測定の流れの間は、ドラムを動かす指示（`goto`・`hold`・`jog`）と `equip` を受けない**（`stop`・`estop` は受ける）。先端の画面からの寸動も受けない。
+
+### 13.3 止める条件の足し
+
+| 理由 | 条件 |
+| --- | --- |
+| `PC_LINK` | 本システムが指示した動き（`goto`・測定の流れ）の間に、本システムの `ping` が `ARM_PC_LINK_TIMEOUT_MS` 届かない。**`UI_LINK` と同じく `FAULT` にしない**（止めて `IDLE`／`HOLD`。測定の流れはやめる） |
+
+- 画面が開いていなくても、本システムが指示した動きは画面の `ping` を見ない（逆も同じ。指示した側の `ping` だけを見る）。
+- **画面の操作と本システムの指示は、後から来た方が勝つ**（画面の「止める」・非常停止はいつでも効く）。
+
+### 13.4 値（仮）
+
+| 名前 | 値 | 意味 |
+| --- | --- | --- |
+| `ARM_PC_LINK_TIMEOUT_MS` | 1000 | 本システムの `ping` の途切れ |
+| `ARM_LIFT_CMD_PERIOD_MS` | 100 | 昇降部へ `hold`・`goto` を送る周期（hve `LIFT_CMD_TIMEOUT_MS` より短く） |
+| `ARM_MEAS_LOWER_SPEED`／`ARM_MEAS_RAISE_SPEED` | 30／50 | 大まかに下げる・上げ戻す速さ [mm/s] |
+| `ARM_MEAS_RANGE_TARGET_MIN`／`MAX` | 60／400 | 本システムが渡す距離の範囲 [mm]（距離計は 40〜500） |
+| `ARM_MEAS_RANGE_CONFIRM` | 3 | 距離を続けて読む回数（100 ms ごと） |
+| `ARM_MEAS_LOWER_MAX_MM` | 600 | 本システムが渡す下げる量の上限の上限 |
+| `ARM_MEAS_TIP_MAX_STEPS` | 4096 | 先端を下げる歩数の上限（ハーフステップ。ストロークは未定 `FK-V1`。実機で決める） |
+
+### 13.5 試験と作業パケット
+
+- **試験**（`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で呼ぶ形で）: 受けない条件（`deployed` でない・`meas_ready` でない・高さが読めない）・`lower` で距離の確かめの回数の境界・下げる量の上限で `not_reached` と上げ戻し・`contact` で接触して下げた歩数だけ上げる・歩数の上限で `no_contact`・`raise_back` の `ARRIVED`／`PREEMPTED`・**やめる条件のそれぞれで昇降部へ `stop` → `release` を出して先端が止まり、上げ戻さない**・`PC_LINK` の直前と直後・測定の流れの間にドラムと `equip` を受けない・`stowed` の 2 つの作り（`stow_sw` オン／オフ）・`/ws/pc` の読み（`hello` の前を捨てる・数の範囲）。
+- **実装管理担当の変異チェック**: 持ち主が取って代わられたらやめる条件を外す・下げる量の上限の比較を外す・やめたときの `stop` を外す・`PC_LINK` の判定を外す、で落ちること。
+- **`WP-ARM-05`**（依存 `WP-ARM-04`）: §13 の全部（`arm_core`・`src`・画面に `pc_link` と測定の流れの表示・`docs/使い方.md`）。昇降部への `hold`・`goto` は hve [-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md) §2.1・§2.2 の形のまま。

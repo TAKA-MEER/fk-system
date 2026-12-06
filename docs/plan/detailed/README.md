@@ -37,7 +37,8 @@
 | [DetailedDesign-names.md](DetailedDesign-names.md) | **名前辞書。**この文書に無い名前を実装で作ってはいけない | 自律測定の移動の分（案。2026-11-04） |
 | [DetailedDesign-open.md](DetailedDesign-open.md) | 未確定・申し送り・レビュー指摘管理表 | 初版 |
 | [DetailedDesign-auto.md](DetailedDesign-auto.md) | 自律測定の移動（構成・状態機械・純関数・関門・試験・作業パケット） | 確定（2026-11-11 ユーザー） |
-| [DetailedDesign-arm.md](DetailedDesign-arm.md) | アームの制御器のファーム（腕を起こす・格納する。ドラムの制御・止める条件・腕の画面・昇降部の確かめ・試験・作業パケット） | 案（2026-12-04） |
+| [DetailedDesign-arm.md](DetailedDesign-arm.md) | アームの制御器のファーム（腕を起こす・格納する。ドラムの制御・止める条件・腕の画面・昇降部の確かめ・試験・作業パケット。§11 付いている機器・§12 先端・§13 本システムからの指示と測定の流れ） | 案（2026-12-04） |
+| [DetailedDesign-witness.md](DetailedDesign-witness.md) | ss が無い間のお立会試験の仮の流れ（本システムの側。状態機械・関門・腕の制御器の口・仮の画面。`W-2`） | 案（2026-12-06） |
 | [DetailedDesign-sim.md](DetailedDesign-sim.md) | 自律測定のシミュレーション環境（シーンの記述・生成器・描画サービス・模擬の昇降機とカメラ・起動・現場再現版の守り・作業パケット） | 案（2026-11-22） |
 | [DetailedDesign-web.md](DetailedDesign-web.md) | 測定機能の画面（自律測定。th から取り込む部品・配置・段ごとの表示・配置図・帯とウィンドウ・文言・試験）。見た目の正は [mockup/index.html](mockup/index.html) | 案（2026-11-12） |
 
