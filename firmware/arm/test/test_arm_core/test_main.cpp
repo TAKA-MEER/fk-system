@@ -668,6 +668,24 @@ void test_cal_requires_stow_switch_for_stow_point() {
   TEST_ASSERT_EQUAL_INT(1000, rig.machine.cal_points().stow_adc);
 }
 
+void test_cal_stow_point_without_switch_when_stow_sw_off() {
+  // §11.3: 格納位置のスイッチがオフ（付いていない）なら、押されていなくても受ける
+  Rig rig;
+  rig.machine.set_cal_points(CalPoints());
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  rig.tick(1200, false, false);
+  UiMsg cal;
+  cal.kind = UiKind::CAL;
+  cal.cal_stow_point = true;
+  cal.has_stow_angle = true;
+  cal.stow_angle_deg = 30.0;
+  rig.tick(1200, false, false, &cal);
+  TEST_ASSERT_TRUE(rig.machine.cal_points().has_stow);
+  TEST_ASSERT_EQUAL_INT(1200, rig.machine.cal_points().stow_adc);
+}
+
 // --- arm の out（§6・§9）---
 
 void test_lift_out_three_values() {
@@ -2713,6 +2731,7 @@ int main() {
   RUN_TEST(test_ping_loss_stops_hold_too);
   RUN_TEST(test_uncalibrated_goto_does_not_move_but_jog_does);
   RUN_TEST(test_cal_requires_stow_switch_for_stow_point);
+  RUN_TEST(test_cal_stow_point_without_switch_when_stow_sw_off);
   RUN_TEST(test_lift_out_three_values);
   RUN_TEST(test_decode_ui_kinds);
   RUN_TEST(test_decode_lift_state_arm);

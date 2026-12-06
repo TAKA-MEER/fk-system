@@ -110,11 +110,12 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   }
 
   // --- 基準合わせ（§5）。cal はどの状態でも受けるが、格納位置の点は
-  //     格納位置のスイッチが押されているときだけ受ける ---
+  //     格納位置のスイッチが押されているときだけ受ける。スイッチがオフ（付いていない）
+  //     なら見ずに受ける（§11.3。人が目で確かめて押す）---
   if (in.ui.kind == UiKind::CAL) {
     const int raw = reader_.median_raw();
     if (in.ui.cal_stow_point) {
-      if (stow_sw) {
+      if (stow_sw || !equip_.stow_sw) {
         cal_.has_stow = true;
         cal_.stow_adc = raw;
         if (in.ui.has_stow_angle) {
