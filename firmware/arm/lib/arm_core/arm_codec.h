@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "arm_equip.h"  // ArmEquip（付いている機器の切り替え §11）
 
@@ -44,6 +45,29 @@ struct UiMsg {
 // 画面の指示を読む。読めなければ false。知らない t も false。
 bool decode_ui(const char* text, UiMsg* out);
 
+// 本システムの指示（§13.1 の /ws/pc）。t で区別する。
+// hello の前に来たものは呼び出し側（ArmMachine・MeasureMachine）で捨てる。
+enum class PcKind : int {
+  NONE = 0,
+  HELLO,   // {"t":"hello","name":"fk"}（最初に 1 回。来るまでほかの指示は捨てる）
+  PING,    // {"t":"ping"}（200 ms ごと。接続の確かめ）
+  GOTO,    // {"t":"goto","pos":"deploy"|"stow"}（画面の展開・格納と同じ §5）
+  MEASURE, // {"t":"measure","range_target_mm":100,"lower_max_mm":400}（測定の流れを始める §13.2）
+  STOP,    // {"t":"stop"}（測定の流れの途中なら「やめる」）
+  ESTOP,   // {"t":"estop"}（画面の非常停止と同じ）
+};
+
+struct PcMsg {
+  PcKind kind = PcKind::NONE;
+  bool to_deploy = false;  // goto: true=deploy（90°）、false=stow
+  int range_target_mm = 0; // measure の距離の目標（ARM_MEAS_RANGE_TARGET_MIN〜MAX の範囲のときだけ読む）
+  int lower_max_mm = 0;    // measure の下げる量の上限（1〜ARM_MEAS_LOWER_MAX_MM の範囲のときだけ読む）
+};
+
+// 本システムの指示を読む。読めなければ false。知らない t も false。
+// 数が範囲の外の measure は読めない扱い（受けない §13.1）。
+bool decode_pc(const char* text, PcMsg* out);
+
 // 昇降部の state の arm の欄（§6・protocol-arm §7）。
 // t == "state" で読む。arm が無い・欄が欠けたときは NUL（分からないに倒す）。
 struct LiftArmState {
@@ -55,11 +79,32 @@ struct LiftArmState {
 
 bool decode_lift_state_arm(const char* text, LiftArmState* out);
 
+// 昇降部の state の測定の流れに要る欄（§13.2。hve protocol-modules §3）。
+// t == "state" で読む。高さ・持ち主・goto の結果が無いときは既定（"" は無し）。
+struct LiftFullState {
+  bool has_height = false;
+  int height_mm = 0;
+  bool height_ok = false;
+  std::string owner;        // ui / module / arm / button。無ければ ""（無し）
+  std::string owner_name;   // module・arm のときの接続の name。それ以外は ""
+  std::string goto_status;  // MOVING / ARRIVED / NOT_ARRIVED。無ければ ""
+  std::string goto_reason;  // NONE / PREEMPTED など。無ければ ""
+};
+
+bool decode_lift_state_full(const char* text, LiftFullState* out);
+
 // hello（protocol-arm §2.1）。書き込んだバイト数を返す（足りなければ 0）
 size_t encode_hello(char* out, size_t out_size);
 
 // arm（protocol-arm §4）。書き込んだバイト数を返す（足りなければ 0）
 size_t encode_arm(ArmTri value, char* out, size_t out_size);
+
+// 昇降部への昇降の命令（§13.2。hve protocol-modules §2.1・§2.2 と protocol-arm §3
+// の形のまま。press は新しく始めるたびに増やす。ceiling は載せない）。
+// *_dir は "down"（下げ）／"stop"（止め）。書き込んだバイト数を返す（足りなければ 0）。
+size_t encode_lift_hold(int press, const char* dir, int speed, char* out, size_t out_size);
+size_t encode_lift_goto(int press, int target_mm, int speed, char* out, size_t out_size);
+size_t encode_lift_release(int press, char* out, size_t out_size);
 
 // 状態の配信（/ws/ui へ 100 ms ごと。§5）。書き込んだバイト数を返す（足りなければ 0）
 struct UiState {
@@ -85,6 +130,17 @@ struct UiState {
   bool tip_contact = false;       // 接触のスイッチが押されている
   bool tip_range_valid = false;   // 距離計の読みが有るか（オフ・読めなければ null §12.5）
   int tip_range_mm = 0;           // 先端から天面までの距離（mm）
+  // 本システムとの口（§13.1）。画面にも同じものを送る
+  bool stowed = false;     // 格納し終えているか
+  bool deployed = false;   // HOLD で目標が展開位置（90°）か
+  bool pc_link = false;    // 本システムと繋がっているか（hello を受けて ping が途切れていない）
+  bool meas_ready = false; // 測定の流れを受けられる機器がそろっているか（tip_drive・tip_contact・tip_range が全部オン）
+  const char* meas_phase = "idle";    // idle／lower／contact／saved／tip_up／raise_back
+  const char* meas_result = nullptr;  // nullptr＝null。done／not_reached／no_contact／stopped／fault／rejected
+  const char* meas_reason = nullptr;  // 結果の理由（無ければ nullptr＝null）
+  int meas_start_height_mm = 0;       // 測定の流れを始めたときの高さ（mm）
+  int meas_lowered_mm = 0;            // 下げた量（mm。始めの高さから今の高さを引いたもの）
+  int meas_tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
 };
 
 size_t encode_ui_state(const UiState& state, char* out, size_t out_size);

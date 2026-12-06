@@ -163,6 +163,88 @@ bool decode_ui(const char* text, UiMsg* out) {
   return true;
 }
 
+bool decode_pc(const char* text, PcMsg* out) {
+  *out = PcMsg();
+  JsonDocument doc;
+  JsonObject obj;
+  if (!read_object(text, &doc, &obj)) {
+    return false;
+  }
+  PcMsg msg;
+  if (has_type(obj, "hello")) {
+    // §13.1: {"t":"hello","name":"fk"}。name が来ても形は問わない（名乗りは表示だけ）
+    msg.kind = PcKind::HELLO;
+  } else if (has_type(obj, "ping")) {
+    msg.kind = PcKind::PING;
+  } else if (has_type(obj, "goto")) {
+    if (!obj["pos"].is<const char*>()) {
+      return false;
+    }
+    const char* pos = obj["pos"].as<const char*>();
+    if (std::strcmp(pos, "deploy") == 0) {
+      msg.kind = PcKind::GOTO;
+      msg.to_deploy = true;
+    } else if (std::strcmp(pos, "stow") == 0) {
+      msg.kind = PcKind::GOTO;
+      msg.to_deploy = false;
+    } else {
+      return false;
+    }
+  } else if (has_type(obj, "measure")) {
+    // §13.1: 数は範囲の外なら受けない（読めない扱いにし、捨てる）
+    if (!obj["range_target_mm"].is<int>() || !obj["lower_max_mm"].is<int>()) {
+      return false;
+    }
+    msg.range_target_mm = obj["range_target_mm"].as<int>();
+    msg.lower_max_mm = obj["lower_max_mm"].as<int>();
+    if (msg.range_target_mm < 60 || msg.range_target_mm > 400 || msg.lower_max_mm < 1 ||
+        msg.lower_max_mm > 600) {
+      return false;
+    }
+    msg.kind = PcKind::MEASURE;
+  } else if (has_type(obj, "stop")) {
+    msg.kind = PcKind::STOP;
+  } else if (has_type(obj, "estop")) {
+    msg.kind = PcKind::ESTOP;
+  } else {
+    return false;
+  }
+  *out = msg;
+  return true;
+}
+
+bool decode_lift_state_full(const char* text, LiftFullState* out) {
+  *out = LiftFullState();
+  JsonDocument doc;
+  JsonObject obj;
+  if (!read_object(text, &doc, &obj) || !has_type(obj, "state")) {
+    return false;
+  }
+  LiftFullState full;
+  if (obj["height_mm"].is<int>() && obj["height_ok"].is<bool>()) {
+    full.has_height = true;
+    full.height_mm = obj["height_mm"].as<int>();
+    full.height_ok = obj["height_ok"].as<bool>();
+  }
+  if (obj["owner"].is<const char*>()) {
+    full.owner = obj["owner"].as<const char*>();
+  }
+  if (obj["owner_name"].is<const char*>()) {
+    full.owner_name = obj["owner_name"].as<const char*>();
+  }
+  if (obj["goto"].is<JsonObject>()) {
+    JsonObject go = obj["goto"].as<JsonObject>();
+    if (go["status"].is<const char*>()) {
+      full.goto_status = go["status"].as<const char*>();
+    }
+    if (go["reason"].is<const char*>()) {
+      full.goto_reason = go["reason"].as<const char*>();
+    }
+  }
+  *out = full;
+  return true;
+}
+
 bool decode_lift_state_arm(const char* text, LiftArmState* out) {
   *out = LiftArmState();
   JsonDocument doc;
@@ -197,6 +279,34 @@ size_t encode_hello(char* out, size_t out_size) {
   obj["ceiling_sensor"] = false;
   obj["busy_label"] = "測定操作中";  // protocol-arm §2.1（UTF-8 で 48 バイト以内。15 バイト）
   obj["fw"] = "0.1.0";
+  return finish(doc, out, out_size);
+}
+
+size_t encode_lift_hold(int press, const char* dir, int speed, char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "hold";
+  obj["press"] = press;
+  obj["dir"] = dir;
+  obj["speed"] = speed;
+  return finish(doc, out, out_size);
+}
+
+size_t encode_lift_goto(int press, int target_mm, int speed, char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "goto";
+  obj["press"] = press;
+  obj["target_mm"] = target_mm;
+  obj["speed"] = speed;
+  return finish(doc, out, out_size);
+}
+
+size_t encode_lift_release(int press, char* out, size_t out_size) {
+  JsonDocument doc;
+  JsonObject obj = doc.to<JsonObject>();
+  obj["t"] = "release";
+  obj["press"] = press;
   return finish(doc, out, out_size);
 }
 
@@ -252,5 +362,25 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   } else {
     tip["range_mm"] = nullptr;
   }
+  // 本システムとの口（§13.1）。画面にも同じものを送る
+  obj["stowed"] = state.stowed;
+  obj["deployed"] = state.deployed;
+  obj["pc_link"] = state.pc_link;
+  obj["meas_ready"] = state.meas_ready;
+  JsonObject meas = doc.createNestedObject("meas");
+  meas["phase"] = state.meas_phase;
+  if (state.meas_result == nullptr) {
+    meas["result"] = nullptr;
+  } else {
+    meas["result"] = state.meas_result;
+  }
+  if (state.meas_reason == nullptr) {
+    meas["reason"] = nullptr;
+  } else {
+    meas["reason"] = state.meas_reason;
+  }
+  meas["start_height_mm"] = state.meas_start_height_mm;
+  meas["lowered_mm"] = state.meas_lowered_mm;
+  meas["tip_steps"] = state.meas_tip_steps;
   return finish(doc, out, out_size);
 }

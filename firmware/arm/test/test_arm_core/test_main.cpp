@@ -158,6 +158,16 @@ void test_config_defaults_match_config_h() {
   TEST_ASSERT_EQUAL_INT(ARM_TIP_DIR_DOWN, cfg.tip_dir_down);
   TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_PERIOD_MS, cfg.tip_range_period_ms);
   TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_TIMEOUT_MS, cfg.tip_range_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_PC_LINK_TIMEOUT_MS, cfg.pc_link_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_LIFT_CMD_PERIOD_MS, cfg.lift_cmd_period_ms);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_LOWER_SPEED, cfg.meas_lower_speed);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RAISE_SPEED, cfg.meas_raise_speed);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_TARGET_MIN, cfg.meas_range_target_min);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_TARGET_MAX, cfg.meas_range_target_max);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_CONFIRM, cfg.meas_range_confirm);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_LOWER_MAX_MM, cfg.meas_lower_max_mm);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_TIP_MAX_STEPS, cfg.meas_tip_max_steps);
+  TEST_ASSERT_EQUAL_STRING("/ws/pc", ARM_WS_PC_PATH);
   TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
   TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
 }
@@ -714,6 +724,128 @@ void test_decode_lift_state_arm() {
   TEST_ASSERT_FALSE(decode_lift_state_arm("{\"t\":\"hold\"}", &s));
 }
 
+void test_decode_pc_kinds_and_measure_range() {
+  PcMsg m;
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"hello\",\"name\":\"fk\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::HELLO), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"ping\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::PING), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"goto\",\"pos\":\"deploy\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::GOTO), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"goto\",\"pos\":\"stow\"}", &m));
+  TEST_ASSERT_FALSE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::MEASURE), static_cast<int>(m.kind));
+  TEST_ASSERT_EQUAL_INT(180, m.range_target_mm);
+  TEST_ASSERT_EQUAL_INT(400, m.lower_max_mm);
+  // 数の範囲の境界（§13.4。手で書いた期待値）
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":60,\"lower_max_mm\":1}", &m));
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":400,\"lower_max_mm\":600}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":59,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":401,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":0}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":601}", &m));
+  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"measure\",\"range_target_mm\":180}", &m));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"stop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::STOP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"estop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::ESTOP), static_cast<int>(m.kind));
+  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"tip\",\"dir\":\"down\"}", &m));
+  TEST_ASSERT_FALSE(decode_pc("not json", &m));
+}
+
+void test_decode_lift_state_full() {
+  LiftFullState s;
+  TEST_ASSERT_TRUE(decode_lift_state_full(
+      "{\"t\":\"state\",\"height_mm\":812,\"height_ok\":true,\"owner\":\"arm\","
+      "\"owner_name\":\"fk-arm\",\"goto\":{\"by\":\"fk-arm\",\"press\":2,\"target_mm\":1000,"
+      "\"status\":\"MOVING\",\"reason\":\"NONE\"}}",
+      &s));
+  TEST_ASSERT_TRUE(s.has_height);
+  TEST_ASSERT_EQUAL_INT(812, s.height_mm);
+  TEST_ASSERT_TRUE(s.height_ok);
+  TEST_ASSERT_EQUAL_STRING("arm", s.owner.c_str());
+  TEST_ASSERT_EQUAL_STRING("fk-arm", s.owner_name.c_str());
+  TEST_ASSERT_EQUAL_STRING("MOVING", s.goto_status.c_str());
+  TEST_ASSERT_EQUAL_STRING("NONE", s.goto_reason.c_str());
+  // 高さが読めない・owner が null のときは無し（""）
+  TEST_ASSERT_TRUE(decode_lift_state_full(
+      "{\"t\":\"state\",\"height_mm\":0,\"height_ok\":false,\"owner\":null,\"goto\":null}",
+      &s));
+  TEST_ASSERT_TRUE(s.has_height);
+  TEST_ASSERT_FALSE(s.height_ok);
+  TEST_ASSERT_TRUE(s.owner.empty());
+  TEST_ASSERT_TRUE(s.goto_status.empty());
+  TEST_ASSERT_FALSE(decode_lift_state_full("{\"t\":\"hold\"}", &s));
+}
+
+void test_encode_lift_commands() {
+  char buf[256];
+  size_t n = encode_lift_hold(7, "down", 30, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"hold\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":7"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":\"down\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"speed\":30"));
+  n = encode_lift_hold(7, "stop", 0, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":\"stop\""));
+  n = encode_lift_goto(8, 1200, 50, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"goto\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":8"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"target_mm\":1200"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"speed\":50"));
+  n = encode_lift_release(8, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"release\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":8"));
+}
+
+void test_encode_ui_state_includes_pc_and_meas() {
+  UiState st;
+  st.state = "HOLD";
+  st.stowed = false;
+  st.deployed = true;
+  st.pc_link = true;
+  st.meas_ready = true;
+  st.meas_phase = "lower";
+  st.meas_result = nullptr;
+  st.meas_reason = nullptr;
+  st.meas_start_height_mm = 1500;
+  st.meas_lowered_mm = 120;
+  st.meas_tip_steps = 0;
+  char buf[1024];
+  size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stowed\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"deployed\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"pc_link\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"meas_ready\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"phase\":\"lower\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"result\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"reason\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"start_height_mm\":1500"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"lowered_mm\":120"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_steps\":0"));
+  st.meas_result = "done";
+  st.meas_reason = "NONE";
+  n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"result\":\"done\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"reason\":\"NONE\""));
+}
+
 void test_encode_hello_and_arm() {
   char buf[256];
   const size_t n = encode_hello(buf, sizeof(buf));
@@ -746,7 +878,7 @@ void test_encode_ui_state() {
   st.calibrated = true;
   st.lift_link = ArmTri::YES;
   st.lift_out = ArmTri::YES;
-  char buf[512];
+  char buf[1024];
   const size_t n = encode_ui_state(st, buf, sizeof(buf));
   TEST_ASSERT_TRUE(n > 0);
   buf[n] = '\0';
@@ -1201,7 +1333,7 @@ void test_encode_ui_state_includes_equip() {
   st.equip.tip_range = false;
   st.equip_full = false;
   st.equip_rejected = true;
-  char buf[512];
+  char buf[1024];
   const size_t n = encode_ui_state(st, buf, sizeof(buf));
   TEST_ASSERT_TRUE(n > 0);
   buf[n] = '\0';
@@ -1659,6 +1791,10 @@ int main() {
   RUN_TEST(test_lift_out_three_values);
   RUN_TEST(test_decode_ui_kinds);
   RUN_TEST(test_decode_lift_state_arm);
+  RUN_TEST(test_decode_pc_kinds_and_measure_range);
+  RUN_TEST(test_decode_lift_state_full);
+  RUN_TEST(test_encode_lift_commands);
+  RUN_TEST(test_encode_ui_state_includes_pc_and_meas);
   RUN_TEST(test_encode_hello_and_arm);
   RUN_TEST(test_encode_ui_state);
   RUN_TEST(test_angle_median_rejects_spike);

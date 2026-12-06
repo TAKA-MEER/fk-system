@@ -36,6 +36,16 @@ struct ArmConfig {
   int tip_dir_down = +1;            // 下げる向き（向きが逆なら -1 にする。実機で確かめる §12.1）
   uint32_t tip_range_period_ms = 100;   // 距離計を読む周期（§12.3）
   uint32_t tip_range_timeout_ms = 30;   // 距離計の読みの上限（§12.3）
+  // --- 本システムからの指示と測定の流れ（§13.4。すべて仮。実機で決める）---
+  uint32_t pc_link_timeout_ms = 1000;  // 本システムの ping の途切れ（§13.1）
+  uint32_t lift_cmd_period_ms = 100;   // 昇降部へ hold・goto を送る周期（§13.2。hve LIFT_CMD_TIMEOUT_MS より短い）
+  int meas_lower_speed = 30;           // 大まかに下げる速さ [mm/s]
+  int meas_raise_speed = 50;           // 上げ戻す速さ [mm/s]
+  int meas_range_target_min = 60;      // 本システムが渡す距離の範囲 [mm]（§13.4）
+  int meas_range_target_max = 400;
+  int meas_range_confirm = 3;          // 距離を続けて読む回数（100 ms ごと）
+  int meas_lower_max_mm = 600;         // 本システムが渡す下げる量の上限の上限 [mm]
+  int meas_tip_max_steps = 4096;       // 先端を下げる歩数の上限（ハーフステップ。ストロークは未定 FK-V1。実機で決める）
 };
 
 // §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く
