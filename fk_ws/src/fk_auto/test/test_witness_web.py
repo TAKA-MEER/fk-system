@@ -1,0 +1,134 @@
+"""仮の画面の HTTP の試験（WP-WIT-02）。
+
+HTTP の受け箱と範囲の外の値を受けないこと（DetailedDesign-witness.md §4）。ROS なし。
+"""
+import json
+import queue
+import urllib.error
+import urllib.request
+
+from fk_auto.witness import WitnessView
+from fk_auto.witness_web import start_witness_web, validate_start_payload
+
+LIMITS = {'raise_max_mm': 2500.0, 'range_min_mm': 60.0, 'range_max_mm': 400.0,
+          'lower_min_mm': 1.0, 'lower_max_mm': 600.0}
+DEFAULTS = {'witness_raise_height_mm': 1000.0, 'witness_range_target_mm': 180.0,
+            'witness_lower_max_mm': 400.0, 'th_rosbridge_port': 9090}
+
+
+def _post(url, body):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+
+def _get(url):
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return r.status, r.read()
+
+
+def _start_server(view=None):
+    inbox = queue.Queue()
+    v = view or WitnessView(phase="IDLE", th_mode="AT_PANEL", th_state="WORKING")
+    srv = start_witness_web("127.0.0.1", 0, inbox, lambda: v, DEFAULTS, LIMITS)
+    return srv, inbox
+
+
+def test_validate_start_payload_ranges():
+    ok, _, vals = validate_start_payload(
+        {"raise_height_mm": 1000, "range_target_mm": 180, "lower_max_mm": 400}, LIMITS)
+    assert ok and vals == (1000.0, 180.0, 400.0)
+    for bad in ({"raise_height_mm": 0, "range_target_mm": 180, "lower_max_mm": 400},
+                {"raise_height_mm": 2501, "range_target_mm": 180, "lower_max_mm": 400},
+                {"raise_height_mm": 1000, "range_target_mm": 59, "lower_max_mm": 400},
+                {"raise_height_mm": 1000, "range_target_mm": 401, "lower_max_mm": 400},
+                {"raise_height_mm": 1000, "range_target_mm": 180, "lower_max_mm": 0},
+                {"raise_height_mm": 1000, "range_target_mm": 180, "lower_max_mm": 601},
+                {"raise_height_mm": "x", "range_target_mm": 180, "lower_max_mm": 400},
+                {}, None, {"raise_height_mm": 1000}):
+        ok, reason, _ = validate_start_payload(bad, LIMITS)
+        assert not ok and reason == "bad_argument"
+    ok, _, _ = validate_start_payload(
+        {"raise_height_mm": 2500, "range_target_mm": 60, "lower_max_mm": 1}, LIMITS)
+    assert ok
+    ok, _, _ = validate_start_payload(
+        {"raise_height_mm": 2500, "range_target_mm": 400, "lower_max_mm": 600}, LIMITS)
+    assert ok
+
+
+def test_api_witness_returns_view_and_defaults():
+    srv, _ = _start_server()
+    try:
+        status, body = _get(f"http://127.0.0.1:{srv.port}/api/witness")
+        assert status == 200
+        data = json.loads(body.decode())
+        assert data["view"]["phase"] == "IDLE"
+        assert data["view"]["th_mode"] == "AT_PANEL"
+        assert data["defaults"]["witness_range_target_mm"] == 180.0
+        assert data["defaults"]["th_rosbridge_port"] == 9090
+    finally:
+        srv.close()
+
+
+def test_index_and_app_js_are_served():
+    srv, _ = _start_server()
+    try:
+        status, body = _get(f"http://127.0.0.1:{srv.port}/")
+        assert status == 200 and "測定".encode() in body
+        assert "格納を確かめた".encode() in body
+        assert b"S-21" in body
+        status, body = _get(f"http://127.0.0.1:{srv.port}/app.js")
+        assert status == 200 and b"stowConfirmVisible" in body
+    finally:
+        srv.close()
+
+
+def test_start_out_of_range_is_not_queued():
+    srv, inbox = _start_server()
+    try:
+        code, _ = _post(f"http://127.0.0.1:{srv.port}/api/witness/start",
+                        {"raise_height_mm": 0, "range_target_mm": 180, "lower_max_mm": 400})
+        assert code == 400
+        assert inbox.empty()
+        code, _ = _post(f"http://127.0.0.1:{srv.port}/api/witness/start",
+                        {"raise_height_mm": 1000, "range_target_mm": 9999, "lower_max_mm": 400})
+        assert code == 400
+        assert inbox.empty()
+        code, _ = _post(f"http://127.0.0.1:{srv.port}/api/witness/start",
+                        {"raise_height_mm": 1000, "range_target_mm": 180, "lower_max_mm": 400})
+        assert code == 202
+        assert inbox.get_nowait() == ("start", 1000.0, 180.0, 400.0)
+    finally:
+        srv.close()
+
+
+def test_stop_continue_abort_stow_confirm_are_queued_only():
+    srv, inbox = _start_server()
+    try:
+        for name, expected in (("stop", ("stop",)), ("continue", ("continue",)),
+                               ("abort", ("abort",)),
+                               ("stow_confirm", ("stow_confirm",))):
+            code, _ = _post(f"http://127.0.0.1:{srv.port}/api/witness/{name}", {})
+            assert code == 202
+            assert inbox.get_nowait() == expected
+    finally:
+        srv.close()
+
+
+def test_unknown_paths_are_404():
+    srv, _ = _start_server()
+    try:
+        try:
+            _get(f"http://127.0.0.1:{srv.port}/nope")
+            assert False
+        except urllib.error.HTTPError as e:
+            assert e.code == 404
+        code, data = _post(f"http://127.0.0.1:{srv.port}/api/witness/nope", {})
+        assert code == 404
+    finally:
+        srv.close()

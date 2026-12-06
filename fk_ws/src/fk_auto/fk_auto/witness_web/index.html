@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>お立会試験の仮の流れ</title>
+<style>
+  body { font-family: sans-serif; margin: 2em; }
+  #lines { white-space: pre-line; }
+  button { margin: 0.3em; padding: 0.5em 1.2em; font-size: 1.1em; }
+  input { width: 6em; }
+  label { margin-right: 1em; }
+</style>
+</head>
+<body>
+<h1>お立会試験の仮の流れ</h1>
+<div id="lines"></div>
+<h2>測定</h2>
+<div>
+  <label>昇降機を上げる高さ (mm) <input id="raiseHeight" type="number" min="1"></label>
+  <label>天面までの距離 (mm) <input id="rangeTarget" type="number" min="60" max="400"></label>
+  <label>下げる量の上限 (mm) <input id="lowerMax" type="number" min="1" max="600"></label>
+</div>
+<button id="startBtn">測定</button>
+<button id="stopBtn">止める</button>
+<button id="continueBtn">続ける</button>
+<button id="abortBtn">中止</button>
+<!-- WAIVER(demo): W-4 格納の確かめ（DetailedDesign-witness.md §8.2）。stow_confirm_wait のときだけ出す。 -->
+<div id="stowConfirmBox" style="display:none">
+  <p>腕が格納位置にあることを目で確かめて「格納を確かめた」を押してください</p>
+  <button id="stowConfirmBtn">格納を確かめた</button>
+</div>
+<script src="/app.js"></script>
+<script>
+(function () {
+  var box = document.getElementById('lines');
+  var defaults = {};
+
+  function post(path, body) {
+    return fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function refresh() {
+    fetch('/api/witness').then(function (r) { return r.json(); }).then(function (data) {
+      var v = data.view;
+      defaults = data.defaults || {};
+      if (document.getElementById('raiseHeight').value === '') {
+        document.getElementById('raiseHeight').value =
+          defaults.witness_raise_height_mm || '';
+      }
+      document.getElementById('rangeTarget').value =
+        defaults.witness_range_target_mm;
+      document.getElementById('lowerMax').value = defaults.witness_lower_max_mm;
+      var html = witnessLines(v).join('\n');
+      box.textContent = html;
+      document.getElementById('stowConfirmBox').style.display =
+        stowConfirmVisible(v) ? 'block' : 'none';
+    });
+  }
+
+  document.getElementById('startBtn').addEventListener('click', function () {
+    post('/api/witness/start', {
+      raise_height_mm: parseFloat(document.getElementById('raiseHeight').value),
+      range_target_mm: parseFloat(document.getElementById('rangeTarget').value),
+      lower_max_mm: parseFloat(document.getElementById('lowerMax').value)
+    }).then(refresh);
+  });
+  document.getElementById('stopBtn').addEventListener('click', function () {
+    post('/api/witness/stop').then(refresh);
+  });
+  document.getElementById('continueBtn').addEventListener('click', function () {
+    post('/api/witness/continue').then(refresh);
+  });
+  document.getElementById('abortBtn').addEventListener('click', function () {
+    post('/api/witness/abort').then(refresh);
+  });
+  document.getElementById('stowConfirmBtn').addEventListener('click', function () {
+    post('/api/witness/stow_confirm').then(refresh);
+  });
+
+  // 在席（DetailedDesign-witness.md §4、th §4）：前面にある間 /ui/active_screen を 2 Hz で送る。
+  // 送らないと th は使用中 0 台で速度上限が停止になり、旋回が動かない。
+  var clientId = 'fk-' + Math.random().toString(36).slice(2, 10);
+  var rosbridgePort = 9090;
+  var ws = new WebSocket('ws://' + window.location.hostname + ':' + rosbridgePort);
+  ws.onopen = function () {
+    ws.send(JSON.stringify({
+      op: 'advertise', topic: '/ui/active_screen', type: 'th_system_msgs/ActiveScreen'
+    }));
+    setInterval(function () {
+      var now = Date.now();
+      ws.send(JSON.stringify({
+        op: 'publish', topic: '/ui/active_screen',
+        msg: {
+          header: {stamp: {sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1000000}},
+          screen_id: 'S-21', client_id: clientId, interacting: true,
+          last_input: {sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1000000}
+        }
+      }));
+    }, 500);
+  };
+
+  refresh();
+  setInterval(refresh, 500);
+})();
+</script>
+</body>
+</html>

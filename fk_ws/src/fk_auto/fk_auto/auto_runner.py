@@ -7,17 +7,22 @@ RosThPort（th の口の ROS 2 の実装）と、Runner（fk_auto.runner。ROS �
 出してはいけない。
 
 th への指示は Runner の送り口（Runner._emit）からだけ。このファイルのどこからも
-RosThPort.send を直接呼ばない。
+RosThPort.send を直接呼ばない。お立会試験の仮の流れ（WitnessRunner。WP-WIT-02）は
+同じノードで動く。WitnessRunner が IDLE でない間は Runner に自律測定を始めさせない
+（WS の口との住み分けは DetailedDesign-witness.md §1.2）。
 ss の口は、ros_ss=True のとき本物 (RosSsPort) を作る。渡されなければ None で、関門が何も通さない。
 昇降機の口は、ros_lift=True のとき本物 (WsLiftPort) を作る。渡されなければ None で、関門が何も通さない。
+腕の制御器の口（WsArmPort）は、ros_arm=True のとき作る（渡されなければ None で、関門が何も通さない）。
 """
 import dataclasses
 import math
+import queue
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
 import rclpy
+from geometry_msgs.msg import Point32, Polygon
 from nav_msgs.msg import OccupancyGrid
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
@@ -28,11 +33,14 @@ from fk_auto.diag import make_diag
 from fk_auto.ports import NoMechanism, ThPort, ThReply, ThResult
 from fk_auto.ros_ss import RosSsPort
 from fk_auto.runner import Runner, _startup_prefix
+from fk_auto.witness import WitnessRunner
+from fk_auto.witness_web import start_witness_web
+from fk_auto.ws_arm import WsArmPort
 from fk_auto.ws_lift import WsLiftPort
 from fk_msgs.msg import AutoState, Layout, Panel, PanelResult, PanelResults
 from fk_msgs.srv import AutoCommand
 from th_system_msgs.msg import MeasureHeartbeat, MeasureResult, MeasureStatus
-from th_system_msgs.srv import MeasureCommand
+from th_system_msgs.srv import CheckArmClearance, MeasureCommand
 
 TH_INTERFACE_VERSION = core.TH_INTERFACE_VERSION
 SENDER = 'fk-system'
@@ -54,6 +62,9 @@ _NODE_PARAMS = {
     'heartbeat_period_ms': 200, 'runner_stall_ms': 500, 'runner_period_ms': 100,
     'state_period_ms': 500, 'lift_cmd_period_ms': 100, 'lift_host': 'hve-lift.local',
     'lift_port': 80, 'lift_lower_speed_mmps': 100, 'no_lower_move_max_m': 0.0,
+    # お立会試験の仮の流れ（DetailedDesign-witness.md §5。WAIVER(demo): W-2）
+    'arm_ctl_host': 'fk-arm.local', 'arm_ctl_port': 80, 'lift_goto_speed_mmps': 40,
+    'fk_web_host': '0.0.0.0', 'fk_web_port': 8091, 'th_rosbridge_port': 9090,
 }
 
 
@@ -96,10 +107,12 @@ class RosThPort(ThPort):
         self._grid: Optional[core.Grid] = None
         self._replies: List[ThReply] = []
         self._results: List[ThResult] = []
+        self._clearances: List["ClearanceResult"] = []
         node.create_subscription(MeasureStatus, '/measure/status', self._on_status, QOS_STATUS)
         node.create_subscription(MeasureResult, '/measure/result', self._on_result, QOS_RESULT)
         node.create_subscription(OccupancyGrid, '/map', self._on_map, QOS_MAP)
         self._cli = node.create_client(MeasureCommand, '/measure/command')
+        self._clear_cli = node.create_client(CheckArmClearance, '/measure/check_arm_clearance')
 
     # --- 購読 ---
     def _on_status(self, m: MeasureStatus) -> None:
@@ -162,21 +175,59 @@ class RosThPort(ThPort):
         out, self._results = self._results, []
         return out
 
-    # WP-WIT-02 の仮の実装（基底の既定のまま。何も出さない・何も返さない）
     def check_clearance(self, request_id, sides, region) -> None:
-        pass
+        """腕が振れる範囲の問い合わせ（WP-WIT-02。非同期のサービス呼び出し）。
+
+        th §3.5: region は回ったあとの base_link 基準の Polygon（x 前・y 左）。
+        結果は poll_clearances() で取り出す。サービスが見えなければ何も出さない
+        （問い合わせの側は待つ。締め切りで止まる）。
+        """
+        if not self._clear_cli.service_is_ready():
+            return
+        req = CheckArmClearance.Request()
+        poly = Polygon()
+        x0, x1, y0, y1 = (float(v) for v in region)
+        for px, py in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            pt = Point32()
+            pt.x, pt.y, pt.z = px, py, 0.0
+            poly.points.append(pt)
+        req.region = poly
+        req.sides = list(sides)
+        try:
+            fut = self._clear_cli.call_async(req)
+        except Exception:
+            return
+        fut.add_done_callback(lambda f, rid=request_id, sd=tuple(sides):
+                              self._on_clearance(rid, sd, f))
+
+    def _on_clearance(self, request_id, sides, fut) -> None:
+        try:
+            r = fut.result()
+        except Exception:
+            return
+        if r is None or not r.accepted:
+            return   # 拒否のときは結果を出さない（問い合わせの側は待つ）
+        from fk_auto.ports import ClearanceResult
+        reasons = list(r.unknown_reasons) if r.unknown_reasons else []
+        if len(reasons) < len(r.sides):
+            reasons += [""] * (len(r.sides) - len(reasons))
+        for side, result, unknown_reason in zip(r.sides, r.results, reasons):
+            self._clearances.append(ClearanceResult(request_id, side, result, unknown_reason))
 
     def poll_clearances(self):
-        return []
+        out, self._clearances = self._clearances, []
+        return out
 
 
 class AutoRunner(Node):
     def __init__(self, lift=None, ss=None, arm=None, pre_step=(), ros_ss=False, ros_lift=False,
-                 estimate_proxy=None, **kwargs):
+                 ros_arm=False, arm_ctl=None, estimate_proxy=None, **kwargs):
         """lift・ss: 昇降機・ss の口（渡されなければ None）。pre_step: step の前に now_ms を渡して
         呼ぶ関数（試験で偽の口の時刻を進める）。ros_ss=True なら本物の ss の口 (RosSsPort) を
         作る（ss= が渡されたときはそちらが勝つ。既存の試験は ss=FakeSs(...) のまま使える）。
         ros_lift=True なら本物の昇降機の口 (WsLiftPort) を作る（lift= が渡されたときはそちらが勝つ）。
+        ros_arm=True なら本物の腕の制御器の口 (WsArmPort) を作る。
+        arm_ctl: 腕の制御器の口（ArmCtlPort。お立会試験の仮の流れ用。渡されなければ None）。
         kwargs: parameter_overrides など。"""
         super().__init__('auto_runner', **kwargs)
         defaults = core.Params()
@@ -204,8 +255,16 @@ class AutoRunner(Node):
                 port=int(self.get_parameter('lift_port').value),
                 cmd_period_ms=self.get_parameter('lift_cmd_period_ms').value,
                 state_stale_ms=self.get_parameter('lift_state_stale_ms').value,
-                lower_speed_mmps=int(self.get_parameter('lift_lower_speed_mmps').value))
+                lower_speed_mmps=int(self.get_parameter('lift_lower_speed_mmps').value),
+                goto_speed_mmps=int(self.get_parameter('lift_goto_speed_mmps').value))
             self._lift_port = lift
+        self._arm_ctl = None
+        if ros_arm and arm_ctl is None:
+            arm_ctl = WsArmPort(
+                host=str(self.get_parameter('arm_ctl_host').value),
+                port=int(self.get_parameter('arm_ctl_port').value),
+                state_stale_ms=self.get_parameter('witness_arm_stale_ms').value)
+            self._arm_ctl = arm_ctl
         self._cp = self._params()
         # WAIVER(demo): W-1 起動時にバイパスの値をログに出す（DetailedDesign-auto.md §2.3）。
         self.get_logger().info(f"mechanism_bypass={self._cp.mechanism_bypass}")
@@ -219,6 +278,16 @@ class AutoRunner(Node):
         self.runner = Runner(self._th, lift, ss, arm if arm is not None else NoMechanism(self._cp),
                              self._cp, command_id_prefix=_startup_prefix(),
                              estimate_proxy=self._estimate_proxy, diag=self._diag)
+        # WAIVER(demo): W-2 ss が無い間のお立会試験の仮の流れ。同じノードで WitnessRunner を回す。
+        # 腕の口が無いときは None のまま（関門が何も通さず、仮の流れは動かない）。
+        # th の口は WitnessRunner 専用に もう 1 本持つ。返事・結果を取る口は使い分けが
+        # 必要で、同じ口を Runner と分けると Runner の drain が先に結果を吸ってしまう。
+        self._th_witness = RosThPort(self)
+        self._inbox: "queue.Queue" = queue.Queue()
+        self.witness = WitnessRunner(self._th_witness, lift, arm_ctl, runner=self.runner, params=self._cp,
+                                     command_id_prefix=_startup_prefix())
+        self._web = None
+        self._start_witness_web()
 
         self._hb_pub = self.create_publisher(MeasureHeartbeat, '/measure/heartbeat', QOS_HEARTBEAT)
         self._state_pub = self.create_publisher(AutoState, '/fk/auto/state', QOS_LATCHED)
@@ -229,6 +298,47 @@ class AutoRunner(Node):
         self._runner_timer = self.create_timer(self._ms('runner_period_ms'), self._run_state_machine)
         self._hb_timer = self.create_timer(self._ms('heartbeat_period_ms'), self._on_heartbeat_timer)
         self._state_timer = self.create_timer(self._ms('state_period_ms'), self._publish_state)
+
+    def _start_witness_web(self):
+        """仮の画面の HTTP を立てる（§4）。HTTP のスレッドは受け箱に積むだけ。"""
+        port = int(self.get_parameter('fk_web_port').value)
+        if port <= 0:
+            return
+        host = str(self.get_parameter('fk_web_host').value)
+        defaults = {
+            'witness_raise_height_mm': 1000.0,
+            'witness_range_target_mm': float(self._cp.witness_range_target_mm),
+            'witness_lower_max_mm': float(self._cp.witness_lower_max_mm),
+            'th_rosbridge_port': int(self.get_parameter('th_rosbridge_port').value),
+        }
+        limits = {
+            'raise_max_mm': float(self._cp.witness_raise_height_max_mm),
+            'range_min_mm': 60.0, 'range_max_mm': 400.0,
+            'lower_min_mm': 1.0, 'lower_max_mm': 600.0,
+        }
+        # WAIVER(demo): W-2 本来の画面（fk_web）の代わりの仮の画面
+        self._web = start_witness_web(
+            host, port, self._inbox, lambda: self.witness.view(), defaults, limits)
+        self.get_logger().info(f"witness web: http://{host}:{self._web.port}/")
+
+    def _drain_inbox(self):
+        """受け箱の指示を、ROS の実行器の周期で WitnessRunner へ渡す。"""
+        while True:
+            try:
+                item = self._inbox.get_nowait()
+            except queue.Empty:
+                return
+            kind = item[0]
+            if kind == "start":
+                self.witness.start(item[1], item[2], item[3])
+            elif kind == "stop":
+                self.witness.stop()
+            elif kind == "continue":
+                self.witness.continue_()
+            elif kind == "abort":
+                self.witness.abort()
+            elif kind == "stow_confirm":
+                self.witness.stow_confirm()
 
     def _ms(self, name):
         return self.get_parameter(name).value / 1000.0
@@ -246,6 +356,8 @@ class AutoRunner(Node):
                 kw[f.name] = bool(v)
             elif isinstance(default, str):
                 kw[f.name] = str(v)
+            elif isinstance(default, tuple):
+                kw[f.name] = tuple(float(x) for x in v)
             elif isinstance(default, int):
                 kw[f.name] = int(v)
             else:
@@ -264,11 +376,17 @@ class AutoRunner(Node):
         t = now_ms()
         for fn in self._pre_step:
             fn(t)
+        self._drain_inbox()
         self.runner.step(t)             # 例外は握りつぶさない
+        self.witness.step(t)
         self._last_run = time.monotonic()   # step を呼び終えてから記録する
         self._publish_if_changed()
 
     def _on_command(self, request, response):
+        # §1.2: WitnessRunner が IDLE でない間は Runner に自律測定を始めさせない
+        if request.command == "auto.start" and self.witness.phase != "IDLE":
+            response.accepted, response.reject_reason = False, "phase_not_accepting"
+            return response
         r = self.runner.command(request.command, list(request.panel_ids), request.arm_confirmed)
         response.accepted, response.reject_reason = r.accepted, r.reject_reason
         self._publish_if_changed()
@@ -361,7 +479,7 @@ class AutoRunner(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = AutoRunner(ros_ss=True, ros_lift=True)   # 本番の起動は本物の ss・昇降機の口を使う
+    node = AutoRunner(ros_ss=True, ros_lift=True, ros_arm=True)   # 本番の起動は本物の ss・昇降機・腕の口を使う
     try:
         rclpy.spin(node)   # シングルスレッドの実行器
     except KeyboardInterrupt:
@@ -372,6 +490,10 @@ def main(args=None):
             node._diag.close()
         if node._lift_port is not None:
             node._lift_port.close()   # 受信スレッドを止める（auto_runner を止めたら止まる）
+        if node._arm_ctl is not None:
+            node._arm_ctl.close()
+        if node._web is not None:
+            node._web.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

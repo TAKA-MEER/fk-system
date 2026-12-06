@@ -9,6 +9,9 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        # 仮の画面の資源（WP-WIT-02。witness_web.py はパッケージ内から読む）
+        ('share/' + package_name + '/witness_web',
+         ['fk_auto/witness_web/index.html', 'fk_auto/witness_web/app.js']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
