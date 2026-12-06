@@ -321,7 +321,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `{"t":"hello","name":"fk"}` | 最初に 1 回。来るまでほかの指示は捨てる |
 | `{"t":"ping"}` を 200 ms ごと | **本システムとの接続の確かめ**。`ARM_PC_LINK_TIMEOUT_MS`（1000）来なければ「本システムと切れた」 |
 | `{"t":"goto","pos":"deploy"\|"stow"}` | 画面の展開・格納と同じ（§5。`PRECHECK` の確かめも同じ）。**本システムが指示した動きの間は、画面の `ping` ではなく本システムの `ping` で `UI_LINK` を見る**（名前は `PC_LINK`。§13.3） |
-| `{"t":"measure","range_target_mm":100,"lower_max_mm":400}` | 測定の流れを始める（§13.2）。数は範囲の外なら受けない（`range_target_mm` は `ARM_MEAS_RANGE_TARGET_MIN`〜`MAX`、`lower_max_mm` は 1〜`ARM_MEAS_LOWER_MAX_MM`） |
+| `{"t":"measure","id":7,"range_target_mm":180,"lower_max_mm":400}` | 測定の流れを始める（§13.2）。**`id` は本システムが指示ごとに増やす正の整数**で、状態の `meas.id` に返す（受けなかったときも。2026-12-06 確認で足した: 前の結果と取り違えないため）。数は範囲の外なら受けない（`range_target_mm` は `ARM_MEAS_RANGE_TARGET_MIN`〜`MAX`、`lower_max_mm` は 1〜`ARM_MEAS_LOWER_MAX_MM`） |
 | `{"t":"stop"}` | 画面の「止める」と同じ。測定の流れの途中なら §13.2 の「やめる」 |
 | `{"t":"estop"}` | 画面の非常停止と同じ（`ESTOP`） |
 
@@ -332,7 +332,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `stowed` | **格納し終えているか**。`IDLE` で、格納位置のスイッチが押されている（`stow_sw` オン）／角度が `stow_angle_deg + ARM_DEADBAND_DEG` 以下（`stow_sw` オフ）なら `true`。基準合わせが無い・食い違いは `false` |
 | `deployed` | `HOLD` で目標が展開位置（90°）なら `true` |
 | `pc_link` | 本システムと繋がっているか（`hello` を受けて `ping` が途切れていない） |
-| `meas` | 測定の流れ: `phase`（`idle`／`lower`／`contact`／`saved`／`tip_up`／`raise_back`）・`result`（最後の結果。`null`／`done`／`not_reached`／`no_contact`／`stopped`／`fault`。理由 `reason` つき）・`start_height_mm`・`lowered_mm`・`tip_steps` |
+| `meas` | 測定の流れ: `phase`（`idle`／`lower`／`contact`／`saved`／`tip_up`／`raise_back`）・`result`（最後の結果。`null`／`done`／`not_reached`／`no_contact`／`stopped`／`fault`。理由 `reason` つき）・`start_height_mm`・`lowered_mm`・`tip_steps`・**`id`**（最後に受けた・拒んだ `measure` の `id`。まだ無ければ `null`）・**`tip_clear`**（先端が上がっているか: 測定の流れで下げた歩数をすべて戻している、または一度も流していない。2026-12-06 確認で足した） |
 | `meas_ready` | 測定の流れを受けられる機器がそろっているか（`tip_drive`・`tip_contact`・`tip_range` が全部オン） |
 
 ### 13.2 測定の流れ（`arm_core` の `MeasureMachine`）
@@ -347,7 +347,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `tip_up` | **`contact` で下げた歩数だけ**先端を上げる | 戻したら `raise_back` へ |
 | `raise_back` | 昇降部へ `goto`（`target_mm` は `start_height_mm`。`speed` は `ARM_MEAS_RAISE_SPEED`）を送り続ける | `state.goto.status` が `ARRIVED` で `idle`、結果 `done`（または上の `not_reached`・`no_contact`）。`NOT_ARRIVED`・`PREEMPTED` なら止めて結果 `fault`（理由は昇降部の理由） |
 
-**やめる**（どの phase でも。結果 `stopped` か `fault`）: 本システムの `stop`／画面の「止める」・非常停止・腕の `FAULT`・**本システムと切れた（`PC_LINK`）・昇降部の `state` が `ARM_LIFT_STATE_TIMEOUT_MS` 届かない・昇降部の持ち主が自分（`owner: "arm"`）でなくなった（人などに取って代わられた。spec §1）**。やめたら昇降機へは `hold` `dir: "stop"` → `release`、先端は止める。**自分からは上げ戻さない・続きをしない**（spec §1「自分から再開しない」）。
+**やめる**（どの phase でも。結果 `stopped` か `fault`）: 本システムの `stop`／画面の「止める」・非常停止・腕の `FAULT`・**本システムと切れた（`PC_LINK`）・昇降部の `state` が `ARM_LIFT_STATE_TIMEOUT_MS` 届かない・昇降部の持ち主が自分（`owner: "arm"`）でなくなった（人などに取って代わられた。spec §1）**。やめたら昇降機へは `hold` `dir: "stop"` → `release`、先端は止める（**下がったままなら `tip_clear` は `false` のまま**。人が腕の画面で先端を上げると、下げた歩数を戻した時点で `true`）。**自分からは上げ戻さない・続きをしない**（spec §1「自分から再開しない」）。
 **測定の流れの間は、ドラムを動かす指示（`goto`・`hold`・`jog`）と `equip` を受けない**（`stop`・`estop` は受ける）。先端の画面からの寸動も受けない。
 
 ### 13.3 止める条件の足し
