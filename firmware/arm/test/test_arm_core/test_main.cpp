@@ -782,6 +782,8 @@ void test_decode_lift_state_full() {
   TEST_ASSERT_EQUAL_STRING("fk-arm", s.owner_name.c_str());
   TEST_ASSERT_EQUAL_STRING("MOVING", s.goto_status.c_str());
   TEST_ASSERT_EQUAL_STRING("NONE", s.goto_reason.c_str());
+  TEST_ASSERT_EQUAL_STRING("fk-arm", s.goto_by.c_str());  // 自分の goto かを見分ける（§13.2）
+  TEST_ASSERT_EQUAL_INT(2, s.goto_press);
   // 高さが読めない・owner が null のときは無し（""）
   TEST_ASSERT_TRUE(decode_lift_state_full(
       "{\"t\":\"state\",\"height_mm\":0,\"height_ok\":false,\"owner\":null,\"goto\":null}",
@@ -1783,9 +1785,11 @@ struct MeasRig {
   bool hello_sent = false;
   int height_mm = 2000;
   bool height_ok = true;
-  std::string owner = "arm";
+  std::string owner = "arm";  // 昇降部の持ち主。hve の偽の昇降部と同じ動きで自動で変わる（差し戻し）
   std::string goto_status = "MOVING";
   std::string goto_reason = "NONE";
+  std::string goto_by = "fk-arm";  // 昇降部が覚えた goto の送り主（自分の goto かを見分ける）
+  int goto_press = 0;
   bool range_valid = true;
   int range_mm = 500;
   bool contact = false;
@@ -1855,18 +1859,36 @@ struct MeasRig {
     min.lift.owner_name = "fk-arm";
     min.lift.goto_status = goto_status;
     min.lift.goto_reason = goto_reason;
+    min.lift.goto_by = goto_by;
+    min.lift.goto_press = goto_press;
     min.lift_state_at_ms = rig.lift_ready ? rig.t : rig.lift_at;
     mout = meas.step(min);
     prev_meas_dir = mout.tip_dir;
     prev_meas_active = (mout.phase != MeasPhase::IDLE);
-    // 昇降部の動きの合成（送られた命令で高さを動かす）
+    // 昇降部の動きの合成（hve の偽の昇降部と同じ動き。差し戻し）
+    // hold・goto を受けたら持ち主は arm（goto は by・press つきで覚える）。
+    // stop・release を受けたら持ち主を離す（owner が null になる）
     for (int i = 0; i < mout.cmd_count; ++i) {
       const LiftCmd& c = mout.cmds[i];
-      if (c.kind == LiftCmdKind::HOLD_DOWN) height_mm -= 10;
-      if (c.kind == LiftCmdKind::GOTO && goto_status == "MOVING") {
+      if (c.kind == LiftCmdKind::HOLD_DOWN) {
+        height_mm -= 10;
+        owner = "arm";
+      }
+      if (c.kind == LiftCmdKind::GOTO) {
+        owner = "arm";
+        goto_by = "fk-arm";
+        goto_press = c.press;
+        goto_status = "MOVING";
+        goto_reason = "NONE";
         if (height_mm < c.target_mm) height_mm = std::min(c.target_mm, height_mm + 20);
         if (height_mm > c.target_mm) height_mm = std::max(c.target_mm, height_mm - 20);
       }
+      if (c.kind == LiftCmdKind::HOLD_STOP || c.kind == LiftCmdKind::RELEASE) {
+        owner = "";
+      }
+    }
+    if (goto_status == "ARRIVED") {
+      owner = "";  // goto の ARRIVED の周期で持ち主を離す（hve と同じ）
     }
     return mout;
   }
@@ -1877,6 +1899,22 @@ struct MeasRig {
 
   // 展開位置（HOLD・90°）まで起こす（本システムの goto で起こす）
   void deploy() {
+    if (rig.out.state == ArmState::HOLD) {
+      // 前の流れのあと（HOLD のまま）。格納まで下ろしてから起こし直す
+      PcMsg gs;
+      gs.kind = PcKind::GOTO;
+      gs.to_deploy = false;
+      tick(nullptr, &gs);
+      double deg = 90.0;
+      stow_ = false;
+      for (int i = 0; i < 400 && rig.out.state != ArmState::IDLE; ++i) {
+        deg = std::max(30.0, deg - 0.5);
+        cur_deg_ = deg;
+        if (deg <= 31.0) stow_ = true;  // 格納位置のスイッチが押された（到着）
+        tick();
+      }
+      assert_state(ArmState::IDLE, rig.out);
+    }
     cur_deg_ = 30.0;
     stow_ = true;
     for (int i = 0; i < 50; ++i) tick();  // IDLE で格納位置に落着ける（pc の hello・ping を送る）
@@ -2355,6 +2393,7 @@ void test_measure_abort_owner_lost() {
   r.deploy();
   r.range_mm = 500;
   r.start();
+  r.tick();  // LOWER のまま owner が arm になったのを見る（見た印が付く）
   // 持ち主が arm でなくなる（人などに取って代わられた）
   r.owner = "ui";
   MeasureOutput o = r.tick();
@@ -2421,6 +2460,115 @@ void test_measure_rejects_drum_equip_tip_during() {
     assert_phase(MeasPhase::IDLE, o);
     assert_result(MeasResult::STOPPED, o);
   }
+}
+
+// --- 差し戻し（hve と同じ動きの偽の昇降部で通す）---
+
+void run_full_flow(MeasRig& r) {
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  for (int i = 0; i < 6; ++i) r.tick();
+  r.contact = true;
+  r.tick();
+  r.contact = false;
+  for (int i = 0; i < 60 && r.mout.phase != MeasPhase::IDLE; ++i) r.tick();
+  // hve の偽の昇降部と同じ動き: ARRIVED の周期で持ち主を離す（owner が null になる）
+  r.goto_status = "ARRIVED";
+  r.tick();
+}
+
+void test_measure_hve_like_fake_full_flow() {
+  // release のあと owner が null になる hve と同じ動きで一通りの流れを通す（差し戻し）
+  MeasRig r;
+  // raise_back に入る時点で，他の接続の goto（by "fk"・ARRIVED）が残っている場面
+  // （本システムが腕を起こす前に昇降機を上げた goto）
+  r.deploy();
+  r.range_mm = 500;
+  r.start(180, 400);
+  for (int i = 0; i < 45; ++i) r.tick();  // not_reached → raise_back
+  assert_phase(MeasPhase::RAISE_BACK, r.mout);
+  // 他の接続の goto の結果が残っている。自分の press でないので「まだ」として続ける
+  r.goto_by = "fk";
+  r.goto_press = 99;
+  r.goto_status = "ARRIVED";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::RAISE_BACK, o);  // 上げ戻さずに done にならない
+  assert_result(MeasResult::NOT_REACHED, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::GOTO));  // goto を送り続ける
+  // 自分の goto が ARRIVED になって初めて done（結果は not_reached のまま）
+  // （直前の周期で送った goto を偽の昇降部が by・press つきで覚えている）
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::NOT_REACHED, o);
+}
+
+void test_measure_contact_owner_null_continues() {
+  // contact の間に owner が null のままでも続ける（自分で release したあと。差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  TEST_ASSERT_TRUE(r.owner.empty());  // stop → release のあとで null
+  for (int i = 0; i < 10; ++i) {
+    MeasureOutput o = r.tick();
+    assert_phase(MeasPhase::CONTACT, o);  // null でもやめない
+  }
+}
+
+void test_measure_contact_owner_other_aborts() {
+  // contact の間に owner が他（人など）になったらやめる（差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  r.owner = "human";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_EQUAL_STRING("owner", o.reason);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_lower_owner_other_aborts() {
+  // lower の間に他の持ち主に取って代わられたらやめる（差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.tick();  // LOWER のまま owner が arm になったのを見る（見た印が付く）
+  assert_phase(MeasPhase::LOWER, r.mout);
+  // 自分の命令を出したあと owner が arm になったのを見たあとで，他になったらやめる
+  r.owner = "ui";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_two_flows_in_a_row() {
+  // 前の流れの印が次の流れに持ち越されない（2 回続けて流す。差し戻し）
+  MeasRig r;
+  r.height_mm = 2000;
+  run_full_flow(r);
+  assert_phase(MeasPhase::IDLE, r.mout);
+  assert_result(MeasResult::DONE, r.mout);
+  TEST_ASSERT_TRUE(r.owner.empty());  // ARRIVED のあとで持ち主は離れている
+  // 2 回目も同じ一通りで完走する
+  r.height_mm = 2000;
+  run_full_flow(r);
+  assert_phase(MeasPhase::IDLE, r.mout);
+  assert_result(MeasResult::DONE, r.mout);
 }
 
 int main() {
@@ -2522,6 +2670,11 @@ int main() {
   RUN_TEST(test_measure_abort_lift_state_stale);
   RUN_TEST(test_measure_abort_owner_lost);
   RUN_TEST(test_measure_rejects_drum_equip_tip_during);
+  RUN_TEST(test_measure_hve_like_fake_full_flow);
+  RUN_TEST(test_measure_contact_owner_null_continues);
+  RUN_TEST(test_measure_contact_owner_other_aborts);
+  RUN_TEST(test_measure_lower_owner_other_aborts);
+  RUN_TEST(test_measure_two_flows_in_a_row);
   RUN_TEST(test_gp2y0e03_basic);
   RUN_TEST(test_gp2y0e03_near_lower_boundary);
   RUN_TEST(test_gp2y0e03_upper_boundary);

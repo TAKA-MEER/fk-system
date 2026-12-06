@@ -79,6 +79,7 @@ void MeasureMachine::abort(MeasResult result, const char* reason, MeasureOutput*
   result_ = result;
   set_reason(reason);
   confirm_count_ = 0;
+  saw_owner_arm_ = false;  // 前の流れの印を次の流れへ持ち越さない（差し戻し）
   push_cmd(out, LiftCmdKind::HOLD_STOP, 0, 0);
   push_cmd(out, LiftCmdKind::RELEASE, 0, 0);
   out->tip_dir = 0;
@@ -94,10 +95,25 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
   // state が ARM_LIFT_STATE_TIMEOUT_MS 届かない間は「昇降部の state が途切れた」。
   const bool lift_stale =
       !in.have_lift_state || elapsed(now, in.lift_state_at_ms, cfg_.lift_state_timeout_ms);
-  if (in.have_lift_state && in.lift.owner == "arm") {
-    saw_owner_arm_ = true;
+  // 持ち主が arm でなくなった（取って代わられた）の見方（差し戻し）。
+  // - 自分が昇降機を命じている phase（lower・raise_back）: 自分の今の press の
+  //   命令を出したあと owner が arm になったのを見てから、arm でなくなったらやめる
+  //   （自分で release したあとの null は正常）
+  // - 自分が離している phase（contact・saved・tip_up）: owner が null は正常。
+  //   null でも arm でもない（人など）ならやめる
+  const bool commanding =
+      (phase_ == MeasPhase::LOWER || phase_ == MeasPhase::RAISE_BACK);
+  bool owner_lost = false;
+  if (!lift_stale) {
+    if (commanding) {
+      if (in.lift.owner == "arm") {
+        saw_owner_arm_ = true;
+      }
+      owner_lost = saw_owner_arm_ && in.lift.owner != "arm";
+    } else {
+      owner_lost = !in.lift.owner.empty() && in.lift.owner != "arm";
+    }
   }
-  const bool owner_lost = !lift_stale && saw_owner_arm_ && in.lift.owner != "arm";
 
   // 下げた量（始めの高さから今の高さを引いたもの。上がれば負になるが、表示だけ）
   if (phase_ != MeasPhase::IDLE && in.have_lift_state && in.lift.has_height) {
@@ -153,6 +169,7 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
         lowered_mm_ = 0;
         confirm_count_ = 0;
         ++press_;
+        saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
         phase_ = MeasPhase::LOWER;
         push_cmd(&out, LiftCmdKind::HOLD_DOWN, cfg_.meas_lower_speed, 0);
       }
@@ -167,6 +184,7 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
       push_cmd(&out, LiftCmdKind::HOLD_STOP, 0, 0);
       push_cmd(&out, LiftCmdKind::RELEASE, 0, 0);
       ++press_;
+      saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
       phase_ = MeasPhase::RAISE_BACK;
       push_cmd(&out, LiftCmdKind::GOTO, cfg_.meas_raise_speed, start_height_mm_);
     } else if (in.tip_range_valid && in.tip_range_mm <= range_target_mm_) {
@@ -220,6 +238,7 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
       out.tip_dir = 0;
       out.tip_moving = false;
       ++press_;
+      saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
       phase_ = MeasPhase::RAISE_BACK;
       push_cmd(&out, LiftCmdKind::GOTO, cfg_.meas_raise_speed, start_height_mm_);
     } else {
@@ -229,7 +248,11 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
     out.phase = phase_;
   } else if (phase_ == MeasPhase::RAISE_BACK) {
     // --- raise_back: 昇降部へ goto を送り続ける（§13.2）---
-    if (in.lift.goto_status == "ARRIVED") {
+    // state.goto は最後の goto を by・press つきで残す（hve protocol-modules §2.2）。
+    // by が自分の名前（hello の name。"fk-arm"）で press が今の press のときだけ
+    // ARRIVED・NOT_ARRIVED・PREEMPTED を読む（差し戻し。それ以外は「まだ」）
+    const bool own_goto = in.lift.goto_by == "fk-arm" && in.lift.goto_press == press_;
+    if (own_goto && in.lift.goto_status == "ARRIVED") {
       phase_ = MeasPhase::IDLE;
       if (result_ == MeasResult::NOT_REACHED || result_ == MeasResult::NO_CONTACT) {
         // 上の not_reached・no_contact を残す
@@ -237,8 +260,8 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
         result_ = MeasResult::DONE;
         set_reason("NONE");
       }
-    } else if (in.lift.goto_status == "NOT_ARRIVED" ||
-               in.lift.goto_status == "PREEMPTED") {
+    } else if (own_goto && (in.lift.goto_status == "NOT_ARRIVED" ||
+                            in.lift.goto_status == "PREEMPTED")) {
       // 着く前に止まった。止めて結果 fault（理由は昇降部の理由）
       phase_ = MeasPhase::IDLE;
       result_ = MeasResult::FAULT;

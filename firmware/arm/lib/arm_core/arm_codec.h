@@ -89,6 +89,8 @@ struct LiftFullState {
   std::string owner_name;   // module・arm のときの接続の name。それ以外は ""
   std::string goto_status;  // MOVING / ARRIVED / NOT_ARRIVED。無ければ ""
   std::string goto_reason;  // NONE / PREEMPTED など。無ければ ""
+  std::string goto_by;      // goto を送った接続の name（自分の goto かを見分ける §13.2）。無ければ ""
+  int goto_press = 0;       // goto を送った press（自分の goto かを見分ける §13.2）
 };
 
 bool decode_lift_state_full(const char* text, LiftFullState* out);

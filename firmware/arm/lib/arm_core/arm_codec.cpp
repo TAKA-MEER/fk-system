@@ -240,6 +240,12 @@ bool decode_lift_state_full(const char* text, LiftFullState* out) {
     if (go["reason"].is<const char*>()) {
       full.goto_reason = go["reason"].as<const char*>();
     }
+    if (go["by"].is<const char*>()) {
+      full.goto_by = go["by"].as<const char*>();
+    }
+    if (go["press"].is<int>()) {
+      full.goto_press = go["press"].as<int>();
+    }
   }
   *out = full;
   return true;
