@@ -340,6 +340,8 @@ def test_turn_retry_max_halt():
         w._tick()
     assert w.wit.phase == "HALT"
     assert w.wit.view().halt_reason == "turn_not_aligned"
+    # 初回 + 出し直し retry_max(1) 回で止まる（境界の直後）
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == 2
 
 
 def test_turn_timeout():
@@ -629,6 +631,77 @@ def test_abort_no_done():
     assert w.wit.abort().accepted
     assert w.wit.phase == "IDLE"
     assert "meas.done" not in w.th.commands()
+
+
+def test_th_leaves_at_panel_halts_and_stops_everything():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    # MEASURE を送ったあとの待ちの段（送るものが無いので、途中の段の見張りだけで止まる）
+    assert w.run_until(lambda: w.wit.phase == "MEASURE")
+    w._tick(1)
+    w.arm.never_measure = True   # 測定を終わらせず、待ちの段に留める
+    stops_before = (len([c for c in w.lift.commands if c[0] == "stop"]), w.arm.stops)
+    ngotos, nth = len(w.lift.gotos), len(w.th.sent)
+    # 人が「停止を解く」を押した（AT_PANEL を抜けた）
+    w.th.model.mode = "IDLE"
+    w.th.model.state = "IDLE_P"
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().halt_reason == "th_not_at_panel"
+    assert (len([c for c in w.lift.commands if c[0] == "stop"]), w.arm.stops) > stops_before
+    n = (len(w.lift.gotos), len(w.th.sent), w.arm.stops)
+    w._tick(10)
+    assert (len(w.lift.gotos), len(w.th.sent), w.arm.stops) == n   # 新しく何も出さない
+    assert (ngotos, nth) <= n[:2]
+
+
+def test_th_other_mode_halts_in_lift_up():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "LIFT_UP")
+    w.th.model.mode = "AUTO_MEASURE"
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().halt_reason == "th_not_at_panel"
+
+
+@pytest.mark.parametrize("v", ["BLOCKED", "UNKNOWN"])
+def test_check_deploy_not_clear_halts_without_goto(v):
+    w = Wit()
+    w.th.clearance["CURRENT"] = v
+    w.enter()
+    assert w.start().accepted
+    # DEPLOY 段に入らずに HALT する（_do_check の分岐で止まる。関門だけでは DEPLOY に入る）
+    seen = []
+    for _ in range(800):
+        seen.append(w.wit.phase)
+        if w.wit.phase == "HALT":
+            break
+        w._tick()
+    assert w.wit.phase == "HALT"
+    assert "DEPLOY" not in seen
+    assert w.wit.view().halt_reason == "clearance_not_clear"
+    assert w.arm.gotos == []   # 腕へ goto を出さない
+
+
+@pytest.mark.parametrize("v", ["BLOCKED", "UNKNOWN"])
+def test_check_stow_not_clear_halts_without_goto(v):
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "CHECK_STOW")
+    gotos_before = len(w.arm.gotos)
+    w.th.clearance["CURRENT"] = v   # 格納する側は塞がっている
+    seen = []
+    for _ in range(800):
+        seen.append(w.wit.phase)
+        if w.wit.phase == "HALT":
+            break
+        w._tick()
+    assert w.wit.phase == "HALT"
+    assert "STOW" not in seen
+    assert w.wit.view().halt_reason == "clearance_not_clear"
+    assert len(w.arm.gotos) == gotos_before   # stow の goto を出さない
 
 
 def test_abort_from_halt_no_done():
