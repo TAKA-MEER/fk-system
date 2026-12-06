@@ -112,7 +112,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | `witness_arm_region` | x 0〜1.0 m・y −0.275〜+0.275 m | 腕が振れる範囲（th §3.5 の暫定と同じ） |
 | `witness_turn_tol_rad` | 0.035（約 2°） | 向きが合ったとみなす |
 | `witness_turn_retry_max` | 2 | 残りを出し直す回数 |
-| `witness_raise_height_mm` | 既定なし（画面で毎回入れる。0 < 値 ≤ `witness_raise_height_max_mm`） | 腕を起こす前に上げる高さ |
+| `witness_raise_height_mm` | 既定なし（画面で毎回入れる。0 < 値 ≤ `witness_raise_height_max_mm`） | 腕を起こす前に上げる高さ。**昇降機の下端からの位置**（昇降部の `goto` の `target_mm` そのもの）。画面の欄名と昇降機の高さの表示に「下端から」と書く（hve の画面の「カメラの高さ（床から）」と取り違えないため。spec Spec-arm §5。2026-12-07） |
 | `witness_raise_height_max_mm` | 2500 | 上の上限（仮。昇降機の上端に合わせて実機で決める） |
 | `witness_range_target_mm` | **180**（60〜400。2026-12-06 ユーザー決定） | 大まかに下げて止める天面までの距離（腕の制御器へ渡す） |
 | `witness_lower_max_mm` | 400（1〜600） | 大まかに下げる量の上限（同上） |
@@ -165,3 +165,14 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 - **ホスト**: `stow_sw` オフで `STOW` → `STOW_CONFIRM` → ボタンまで `TURN_HOME` へ進まない（**旋回の指示を出さない**）→ 押して `stowed` で `TURN_HOME`・`stow_sw` オンなら `STOW_CONFIRM` を通らない・関門の各行（通る直前と通らない側）・`IDLE` で押して始められるようになる・`STOW_CONFIRM` の待ちで締め切らない・押したあとの締め切り・`stow_confirm_rejected` で止まる・`meas_touch` が `false` の結果の出し分け。
 - **実装管理担当の変異チェック**: `stow_sw` オフでも `STOW_CONFIRM` を飛ばして `TURN_HOME` へ進む・関門の `stow_confirm_wait` を外す、で落ちること。
 - **`WP-WIT-03`**（依存 `WP-WIT-01`）: §8 の判定（口の足し・`FakeArmCtl` の対応・関門・`WitnessRunner` の段・ホストの試験）。**仮の画面のボタンと `POST /api/witness/stow_confirm`・表示は `WP-WIT-02` に含める**（`WP-WIT-02` は `WP-WIT-03` のあと）。
+
+### 8.4 仮の画面の直し（`WP-WIT-04`。2026-12-07）
+
+`WP-WIT-02` のマージのあと、画面を開いて見つかったもの:
+
+| 直すもの | 中身 |
+| --- | --- |
+| ページのスクリプトが動かない | `index.html` の `<script>` の中に `#` のコメントがあり、文法の誤りでスクリプトが丸ごと動かない。**ページのスクリプトは `index.html` に書かず、別のファイル（`page.js`）に移し、試験で文法を確かめる** |
+| 入れた値が戻る | 0.5 秒ごとの更新で「天面までの距離」「下げる量の上限」を既定値で上書きしている。**既定値を入れるのは最初の 1 回だけ** |
+| 在席 | §4 のとおり**前面にある間だけ**送る（`document.visibilityState`）。rosbridge のポートは `defaults.th_rosbridge_port` を使う。切れたら 1 秒後につなぎ直す |
+| 「下端から」 | 欄名を「昇降機を上げる高さ（下端から mm）」、表示を「昇降機の高さ（下端から）」にする。`docs/使い方.md` にも、hve の画面の高さ（カメラの高さ・床から）とは違うことを書く |
