@@ -548,6 +548,7 @@ def test_continue_after_measure_raises_lift_first():
     assert w.start().accepted
     assert w.run_until(lambda: w.wit.phase == "HALT")
     n_measures = len(w.arm.measures)
+    w.arm.tip_clear = True   # 人が腕の画面で先端を上げた
     assert w.wit.continue_().accepted
     assert w.run_all()
     assert len(w.arm.measures) == n_measures   # 測定を出し直さない
@@ -564,6 +565,60 @@ def test_continue_rechecks_gate():
     r = w.wit.continue_()
     assert not r.accepted
     assert w.wit.phase == "HALT"
+
+
+def test_gate_turn_tip_clear():
+    # deployed で先端が下がったままでは旋回の関門で通らない（spec §1「先端を上げていれば」）
+    arm = _arm(stowed=False, deployed=True, tip=False)
+    arm = core.ArmCtlStatus(**{**arm.__dict__, "tip_clear": False})
+    assert not _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift())).allowed
+    arm = core.ArmCtlStatus(**{**arm.__dict__, "tip_clear": True})
+    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift())).allowed
+
+
+def test_measure_twice_does_not_read_previous_result():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all()
+    assert w.arm.meas_id == 1 and w.arm.meas_result == "done"
+    # 腕の制御器は前回の done を残したまま。th を WORKING に戻して 2 回目を始める
+    w.th.model.state = "WORKING"
+    w.th.model.yaw = 0.2
+    w.arm.measure_outcome = "done"
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "MEASURE")
+    n = len(w.arm.measures)
+    w._tick(1)   # measure を送る
+    assert len(w.arm.measures) == n + 1
+    assert w.arm.measures[-1][:2] == (180.0, 400.0)
+    # 送ったあと腕の制御器が受ける前に前の結果が見えていても、MEASURE に留まる
+    w.arm.meas_id = 1   # まだ受けていない（前の id のまま）
+    w.arm.meas_result = "done"
+    w._tick(1)
+    assert w.wit.phase == "MEASURE"
+    w.arm.meas_id = 2   # 受けた（新しい id）。結果は新しいものが来るまで読まない
+    assert w.run_until(lambda: w.wit.phase == "TURN_BACK")
+    assert w.run_all()
+    assert w.arm.meas_id == 2
+
+
+def test_measure_halt_tip_not_clear_blocks_continue():
+    w = Wit()
+    w.arm.measure_outcome = "fault"
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.arm.tip_clear is False
+    assert "腕の画面で先端を上げてから「続ける」" in w.wit.view().message
+    r = w.wit.continue_()
+    assert not r.accepted and w.wit.phase == "HALT"
+    # 人が腕の画面で先端を上げたら通る。昇降機を上げてから TURN_BACK へ
+    w.arm.tip_clear = True
+    assert w.wit.continue_().accepted
+    assert w.run_until(lambda: w.wit.phase == "TURN_BACK")   # 昇降機を上げてから旋回へ
+    assert w.lift.height_mm == 1000.0
+    assert w.run_all()
 
 
 def test_abort_no_done():
