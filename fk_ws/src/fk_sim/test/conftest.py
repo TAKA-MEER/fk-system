@@ -26,7 +26,7 @@ from th_system_msgs.srv import MeasureCommand
 # fake_th の発進前の確認 0.689 m の内側に止まらないため。WP-AUTO-17）
 RUNNER_PARAMS = dict(heartbeat_period_ms=100, runner_stall_ms=300, runner_period_ms=50,
                      state_period_ms=200, th_status_stale_ms=300, panel_depth_min_m=0.3,
-                     stand_margin_m=0.5)
+                     stand_margin_m=0.5, fk_web_port=0)
 FAKE_PARAMS = dict(measure_link_timeout_ms=600, status_period_ms=50)
 MARGIN_S = 1.5   # DDS の発見・スケジューラのゆらぎ用の余裕
 ALLOWED_CMDS = {'meas.goal', 'meas.start', 'meas.reroute', 'meas.stop', 'meas.abort', 'meas.finish'}
@@ -45,6 +45,10 @@ def begin(h, timeout_s=30.0):
     """auto.begin を、受け付けられるまで出し直す（SUT が th の状態を読むまで待つ）。
     fake_th が状態を 10 Hz の周期でしか出さないため、入った直後に出すと拒否される。"""
     assert wait_until(lambda: h.command('auto.begin')[0], timeout_s)
+
+
+def ids_of(h):
+    return [p.panel_id for p in h.layouts[-1].panels] if h.layouts else []
 
 
 def _overrides(params):
@@ -102,13 +106,15 @@ class Harness:
     """
 
     def __init__(self, fake_version='1', ports=False, panels=((3.0, 0.0), (3.0, 4.0)),
-                 fake_params=None, runner_params=None, estimate_proxy=None):
+                 fake_params=None, runner_params=None, estimate_proxy=None,
+                 arm=None, web_port=0):
         self.panels = list(panels)
         self.errors = []
         self.break_step = False        # pre_step の段階で例外を出す
         self.break_runner_step = False  # Runner.step 自身が例外を出す
         self.th_commands = []
         self.lift = self.ss = None
+        self.arm = arm
         pre = []
         if ports:
             self.lift = FakeLift(mechanism_attached=True)
@@ -116,10 +122,14 @@ class Harness:
             pre = [self.lift.advance, self.ss.advance, self._maybe_break]
         else:
             pre = [self._maybe_break]
-        self.runner = AutoRunner(lift=self.lift, ss=self.ss, pre_step=pre,
+        if self.arm is not None:
+            pre.append(self.arm.advance)
+        runner_params = dict(RUNNER_PARAMS, **(runner_params or {}))
+        if web_port is not None:
+            runner_params['fk_web_port'] = web_port
+        self.runner = AutoRunner(lift=self.lift, ss=self.ss, arm_ctl=self.arm, pre_step=pre,
                                  estimate_proxy=estimate_proxy,
-                                 parameter_overrides=_overrides(dict(RUNNER_PARAMS,
-                                                                     **(runner_params or {}))))
+                                 parameter_overrides=_overrides(runner_params))
         fp = dict(FAKE_PARAMS, interface_version=fake_version, **(fake_params or {}))
         real_step = self.runner.runner.step
 
@@ -168,6 +178,8 @@ class Harness:
         self._runner_dead = True
         old_t.join(timeout=2.0)
         old_ex.shutdown()
+        if self.runner._web is not None:
+            self.runner._web.close()
         self.runner.destroy_node()
         self.lift = FakeLift(mechanism_attached=False)
         self.ss = FakeSs(responder=self._respond)
@@ -232,6 +244,8 @@ class Harness:
 
     def close(self):
         self._stop = True
+        if self.runner._web is not None:
+            self.runner._web.close()
         for ex, t in self.execs:
             t.join(timeout=2.0)
             ex.shutdown()
