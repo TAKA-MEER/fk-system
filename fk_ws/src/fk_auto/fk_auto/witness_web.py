@@ -90,6 +90,9 @@ class WitnessWebServer:
                 elif self.path == "/app.js":
                     self._send(200, load_resource("app.js"),
                                "application/javascript; charset=utf-8")
+                elif self.path == "/page.js":
+                    self._send(200, load_resource("page.js"),
+                               "application/javascript; charset=utf-8")
                 elif self.path == "/api/witness":
                     view = server_self._view_fn()
                     self._send(200, {"view": asdict(view),

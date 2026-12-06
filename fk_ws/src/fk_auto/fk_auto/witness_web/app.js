@@ -12,7 +12,7 @@ function witnessLines(v) {
     lines.push(v.message);
   }
   lines.push('th: ' + (v.th_mode || '') + ' ' + (v.th_state || ''));
-  lines.push('昇降機の高さ: ' + (v.lift_height_mm === null || v.lift_height_mm === undefined
+  lines.push('昇降機の高さ（下端から）: ' + (v.lift_height_mm === null || v.lift_height_mm === undefined
     ? '読めません' : v.lift_height_mm + ' mm'));
   lines.push('腕: ' + (v.arm_state || '') + (v.arm_stowed ? ' 格納位置' : '') + (v.arm_deployed ? ' 展開位置' : ''));
   lines.push('測定の結果: ' + (v.result || 'まだありません'));

@@ -3,9 +3,15 @@
 HTTP の受け箱と範囲の外の値を受けないこと（DetailedDesign-witness.md §4）。ROS なし。
 """
 import json
+import os
 import queue
+import re
+import shutil
+import subprocess
 import urllib.error
 import urllib.request
+
+import pytest
 
 from fk_auto.witness import WitnessView
 from fk_auto.witness_web import start_witness_web, validate_start_payload
@@ -80,7 +86,8 @@ def test_index_and_app_js_are_served():
         status, body = _get(f"http://127.0.0.1:{srv.port}/")
         assert status == 200 and "測定".encode() in body
         assert "格納を確かめた".encode() in body
-        assert b"S-21" in body
+        status, page_body = _get(f"http://127.0.0.1:{srv.port}/page.js")
+        assert status == 200 and b"S-21" in page_body
         status, body = _get(f"http://127.0.0.1:{srv.port}/app.js")
         assert status == 200 and b"stowConfirmVisible" in body
     finally:
@@ -117,6 +124,42 @@ def test_stop_continue_abort_stow_confirm_are_queued_only():
             assert inbox.get_nowait() == expected
     finally:
         srv.close()
+
+
+def _web_dir():
+    return os.path.join(os.path.dirname(__file__), "..", "fk_auto", "witness_web")
+
+
+def test_index_has_no_inline_script_and_scripts_are_served():
+    # WP-WIT-04: ページのスクリプトは index.html に書かない（app.js・page.js だけ）
+    with open(os.path.join(_web_dir(), "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    assert '<script src="/app.js">' in html
+    assert '<script src="/page.js">' in html
+    # src の無い <script> が無いこと
+    inline = [m for m in re.finditer(r"<script(?P<attrs>[^>]*)>", html)
+              if "src=" not in m.group("attrs")]
+    assert inline == [], inline
+    assert "昇降機を上げる高さ（下端から mm）" in html
+    # page.js も配信される
+    srv, _ = _start_server()
+    try:
+        status, body = _get(f"http://127.0.0.1:{srv.port}/page.js")
+        assert status == 200 and b"shouldSendPresence" in body
+        assert b"shouldApplyDefaults" in body
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("name", ["app.js", "page.js"])
+def test_served_js_passes_node_check(name):
+    # WP-WIT-04: 配信する JS に文法の誤りが無いこと（# のコメントのような誤り）
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node が無い環境（この試験だけスキップ。ホストでは走る）")
+    path = os.path.join(_web_dir(), name)
+    r = subprocess.run([node, "--check", path], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
 
 
 def test_unknown_paths_are_404():
