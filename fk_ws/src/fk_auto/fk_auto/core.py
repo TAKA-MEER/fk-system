@@ -257,6 +257,7 @@ class LiftStatus:
     at_bottom: Optional[bool] = None
     height_above_bottom_mm: Optional[float] = None
     height_mm: Optional[float] = None   # 下端を 0 とした高さ（DetailedDesign-witness.md §1.1）
+    moving: Optional[bool] = None       # goto の途中で動いているか（witness の関門が見る）
     arm_read_ms: Optional[float] = None      # 腕の状態を読めた時刻
     arm_stowed: Optional[bool] = None
     # 測定機構が付いているか。False のときだけ腕の条件を外す。None（分からない）は付いているとみなす
@@ -2357,6 +2358,8 @@ def _witness_clear_ok(ctx: WitnessCtx, p: Params) -> bool:
 
 def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> GateResult:
     """仮の流れの関門（DetailedDesign-witness.md §3 の表）。"""
+    if command in _ALWAYS_COMMANDS:
+        return GateResult(True)
     if command in _WITNESS_ALWAYS:
         return GateResult(True)
     if command == CMD_WITNESS_START:

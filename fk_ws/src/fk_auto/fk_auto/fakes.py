@@ -433,7 +433,7 @@ class ThModel:
         self._blocked_reason = reason
 
     def _reject_by_state(self, cmd: str, args: dict) -> Optional[str]:
-        if cmd in KNOWN_UNSUPPORTED:
+        if cmd in KNOWN_UNSUPPORTED and self.mode != "AT_PANEL":
             return "state_not_accepting"  # ADJUST が無い簡略化（meas.* の未知は bad_argument で済む）
         # reentry_required を見る行は goal（WAIT）・start（PAUSE）だけ。ESTOP の間も
         # localization_lost で拒否する（自律測定を抜けて入り直すまで）。
@@ -690,6 +690,7 @@ class FakeLift(LiftPort):
         return core.LiftStatus(
             height_read_ms=self._height_ms, at_bottom=self.height_mm <= 1e-9,
             height_above_bottom_mm=self.height_mm, height_mm=self.height_mm,
+            moving=(self._goto_target is not None and self._goto_status is None),
             arm_read_ms=self._arm_ms,
             arm_stowed=self.arm_stowed, mechanism_attached=self.mechanism_attached,
             arm_link_ok=self.arm_link_ok, origin_ok=self.origin_ok,
@@ -708,10 +709,12 @@ class FakeLift(LiftPort):
             self._goto_status = "PREEMPTED"
 
     def goto(self, target_mm: float) -> None:
-        self.gotos.append((float(target_mm), self._now))
-        if self._goto_target is not None and self._goto_status is None:
-            return      # 動いている間は同じ goto の出し直し（本物が送り続ける）
-        self._goto_target = float(target_mm)
+        target = float(target_mm)
+        if self._goto_target == target and self._goto_status in (None, "ARRIVED"):
+            # 同じ行き先の出し直し（本物が送り続ける）。着いたあとでも状態は変えない。
+            return
+        self.gotos.append((target, self._now))
+        self._goto_target = target
         self._goto_status = None
         self._goto_reason = ""
         if self.goto_refuse:
@@ -795,6 +798,13 @@ class FakeArmCtl(ArmCtlPort):
             meas_ready=self.meas_ready, tip_moving=self.tip_moving)
 
     def goto(self, pos: str) -> None:
+        # 同じ行き先の出し直し（呼ばれている間送り続ける）は動きを始め直さない。
+        if pos == "deploy" and self.deployed is True:
+            return
+        if pos == "stow" and self.stowed is True:
+            return
+        if self._move_due is not None and self._move_pos == pos:
+            return
         self.gotos.append((pos, self._now))
         self._move_pos = pos
         self._move_due = self._now + self.move_ms
