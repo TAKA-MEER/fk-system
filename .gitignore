@@ -54,5 +54,6 @@ fk_ws/sim/th_src/
 
 # アームの制御器のファーム（DetailedDesign-names.md §7）
 firmware/arm/.pio/
+firmware/arm_motor_check/.pio/
 firmware/arm/include/secrets.h
 firmware/arm/src/web_assets.h
