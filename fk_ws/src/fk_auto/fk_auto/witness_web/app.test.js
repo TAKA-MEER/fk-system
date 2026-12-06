@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { witnessLines, stowConfirmVisible } = require('./app.js');
+const { shouldApplyDefaults, shouldSendPresence, nextReconnectMs, resolveRosbridgePort } = require('./page.js');
 
 const baseView = {
   phase: 'IDLE', halt_reason: '', gate_reason: '', message: '', result: '',
@@ -45,11 +46,39 @@ test('段と th・昇降機・腕の様子を出す', () => {
   const lines = witnessLines(baseView);
   assert.ok(lines.some(l => l.includes('段: IDLE')));
   assert.ok(lines.some(l => l.includes('th: AT_PANEL WORKING')));
-  assert.ok(lines.some(l => l.includes('昇降機の高さ: 500 mm')));
+  assert.ok(lines.some(l => l.includes('昇降機の高さ（下端から）: 500 mm')));
   assert.ok(lines.some(l => l.includes('腕: IDLE 格納位置')));
 });
 
 test('高さが読めないときは読めませんと出す', () => {
   const lines = witnessLines({...baseView, lift_height_mm: null});
-  assert.ok(lines.some(l => l.includes('昇降機の高さ: 読めません')));
+  assert.ok(lines.some(l => l.includes('昇降機の高さ（下端から）: 読めません')));
+});
+
+test('既定値は最初の 1 回だけ入れ、2 回目の更新では入れ直さない', () => {
+  let applied = false;
+  // 1 回目の更新
+  assert.equal(shouldApplyDefaults(applied), true);
+  applied = true; // ページ側は入れたあと true にする
+  // 2 回目の更新: 入れ直さない（人が入れた値を消さない）
+  assert.equal(shouldApplyDefaults(applied), false);
+  assert.equal(shouldApplyDefaults(true), false);
+});
+
+test('在席は前面のときだけ送る', () => {
+  assert.equal(shouldSendPresence('visible'), true);
+  assert.equal(shouldSendPresence('hidden'), false);
+  assert.equal(shouldSendPresence('prerender'), false);
+  assert.equal(shouldSendPresence(undefined), false);
+});
+
+test('WebSocket が閉じたら 1 秒後につなぎ直す', () => {
+  assert.equal(nextReconnectMs(), 1000);
+});
+
+test('rosbridge のポートは defaults.th_rosbridge_port（無ければ 9090）', () => {
+  assert.equal(resolveRosbridgePort({th_rosbridge_port: 1234}), 1234);
+  assert.equal(resolveRosbridgePort({}), 9090);
+  assert.equal(resolveRosbridgePort(null), 9090);
+  assert.equal(resolveRosbridgePort(undefined), 9090);
 });
