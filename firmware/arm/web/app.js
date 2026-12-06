@@ -406,32 +406,39 @@ function readEquipChecks() {
   return equip;
 }
 
+const RECONNECT_MS = 1000;  // 切れたらこの間を置いてつなぎ直す（ファームの書き込み・再起動のあとも使えるように）
+
 function initDom() {
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/ui');
+  let ws = null;
   const send = (msg) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
   const pingSender = new PingSender(send);
   const holdSender = new HoldSender(send);
 
-  ws.addEventListener('open', () => {
-    const badge = document.getElementById('bWs');
-    if (badge) badge.className = 'badge ok';
-    setText('bWs', '接続中');
-    pingSender.start();
-  });
-  ws.addEventListener('close', () => {
-    pingSender.stop();
-    holdSender.stop();
-    const badge = document.getElementById('bWs');
-    if (badge) badge.className = 'badge ng';
-    setText('bWs', '接続切れ');
-  });
-  ws.addEventListener('message', (event) => {
-    try {
-      render(JSON.parse(event.data));
-    } catch (e) { /* 読めないものは捨てる */ }
-  });
+  const connect = () => {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/ui');
+    ws.addEventListener('open', () => {
+      const badge = document.getElementById('bWs');
+      if (badge) badge.className = 'badge ok';
+      setText('bWs', '接続中');
+      pingSender.start();
+    });
+    ws.addEventListener('close', () => {
+      pingSender.stop();
+      holdSender.stop();
+      const badge = document.getElementById('bWs');
+      if (badge) badge.className = 'badge ng';
+      setText('bWs', '接続切れ（つなぎ直しています）');
+      setTimeout(connect, RECONNECT_MS);
+    });
+    ws.addEventListener('message', (event) => {
+      try {
+        render(JSON.parse(event.data));
+      } catch (e) { /* 読めないものは捨てる */ }
+    });
+  };
+  connect();
 
   const on = (id, event, fn) => {
     const el = document.getElementById(id);
