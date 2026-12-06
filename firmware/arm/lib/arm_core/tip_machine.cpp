@@ -37,7 +37,15 @@ TipOutput TipMachine::step(const TipInput& in) {
     last_ping_ms_ = now;
     have_ping_ = true;
   }
-  if (in.ui.kind == UiKind::TIP) {
+  if (in.measure_active) {
+    // 測定の流れの間は画面からの寸動を受けない（§13.2）。測定の流れの指示で動く。
+    // 画面の ping・hold の途切れは見ない（指示した側は本システム。§13.3）
+    requested_dir_ = in.measure_dir;
+    last_tip_ms_ = now;
+    have_tip_ = true;
+    last_ping_ms_ = now;
+    have_ping_ = true;
+  } else if (in.ui.kind == UiKind::TIP) {
     requested_dir_ = in.ui.tip_down ? cfg_.tip_dir_down : -cfg_.tip_dir_down;
     last_tip_ms_ = now;
     have_tip_ = true;

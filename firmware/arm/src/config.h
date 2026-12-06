@@ -66,6 +66,16 @@ constexpr uint32_t ARM_TIP_STEP_HZ = 500;            // 先端の歩進の速さ
 constexpr int ARM_TIP_DIR_DOWN = +1;                 // 先端の下げる向き（逆なら -1 にする §12.4。仮）
 constexpr uint32_t ARM_TIP_RANGE_PERIOD_MS = 100;    // 距離計を読む周期（§12.4）
 constexpr uint32_t ARM_TIP_RANGE_TIMEOUT_MS = 30;    // 距離計の読みの上限（§12.4）
+// --- 本システムからの指示と測定の流れ（§13.4。すべて仮。実機で決める）---
+constexpr uint32_t ARM_PC_LINK_TIMEOUT_MS = 1000;  // 本システムの ping の途切れ（§13.1）
+constexpr uint32_t ARM_LIFT_CMD_PERIOD_MS = 100;  // 昇降部へ hold・goto を送る周期（§13.2）
+constexpr int ARM_MEAS_LOWER_SPEED = 30;          // 大まかに下げる速さ [mm/s]
+constexpr int ARM_MEAS_RAISE_SPEED = 50;          // 上げ戻す速さ [mm/s]
+constexpr int ARM_MEAS_RANGE_TARGET_MIN = 60;     // 本システムが渡す距離の範囲 [mm]（§13.4）
+constexpr int ARM_MEAS_RANGE_TARGET_MAX = 400;
+constexpr int ARM_MEAS_RANGE_CONFIRM = 3;         // 距離を続けて読む回数（100 ms ごと）
+constexpr int ARM_MEAS_LOWER_MAX_MM = 600;        // 本システムが渡す下げる量の上限の上限 [mm]
+constexpr int ARM_MEAS_TIP_MAX_STEPS = 4096;      // 先端を下げる歩数の上限（ハーフステップ。実機で決める）
 
 // 先端の歩進のタイマ（ハードウェアタイマ §12.3。80 MHz を 80 で割って 1 MHz）
 constexpr uint8_t ARM_TIP_TIMER_NUM = 1;
@@ -78,6 +88,7 @@ static_assert(ARM_OVER_RAISE_DEG < ARM_ANGLE_MAX_DEG - 90.0,
 // --- 口（§5・§6）---
 
 constexpr const char* ARM_WS_UI_PATH = "/ws/ui";           // 腕の画面
+constexpr const char* ARM_WS_PC_PATH = "/ws/pc";           // 本システム（§13.1。1 本だけ。2 本目は閉じる）
 constexpr const char* ARM_WS_MODULE_PATH = "/ws/module";   // 昇降部
 constexpr const char* ARM_LIFT_HOST = "hve-lift.local";    // 引けなければ設定で IP を与える（WP-ARM-02）
 constexpr uint16_t ARM_LIFT_PORT = 80;                 // 昇降部の口のポート（hve LIFT_HTTP_PORT と同じ）

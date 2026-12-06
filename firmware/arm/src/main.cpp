@@ -20,6 +20,7 @@
 #include "config.h"
 #include "faults.h"
 #include "hal_esp32.h"
+#include "measure_machine.h"  // 測定の流れ（§13.2）
 #include "tip_machine.h"  // 先端の手動操作（§12）
 #include "web_assets.h"  // 生成物（scripts/embed_web.py が web/ から作る）
 
@@ -66,16 +67,30 @@ ArmConfig make_cfg() {
   cfg.tip_dir_down = ARM_TIP_DIR_DOWN;
   cfg.tip_range_period_ms = ARM_TIP_RANGE_PERIOD_MS;
   cfg.tip_range_timeout_ms = ARM_TIP_RANGE_TIMEOUT_MS;
+  cfg.pc_link_timeout_ms = ARM_PC_LINK_TIMEOUT_MS;
+  cfg.lift_cmd_period_ms = ARM_LIFT_CMD_PERIOD_MS;
+  cfg.meas_lower_speed = ARM_MEAS_LOWER_SPEED;
+  cfg.meas_raise_speed = ARM_MEAS_RAISE_SPEED;
+  cfg.meas_range_target_min = ARM_MEAS_RANGE_TARGET_MIN;
+  cfg.meas_range_target_max = ARM_MEAS_RANGE_TARGET_MAX;
+  cfg.meas_range_confirm = ARM_MEAS_RANGE_CONFIRM;
+  cfg.meas_lower_max_mm = ARM_MEAS_LOWER_MAX_MM;
+  cfg.meas_tip_max_steps = ARM_MEAS_TIP_MAX_STEPS;
   return cfg;
 }
 
 ArmConfig g_cfg = make_cfg();
 ArmMachine g_machine{g_cfg};
 TipMachine g_tip{g_cfg};  // 先端の手動操作（§12。ArmMachine と同じ周期で呼ぶ）
+MeasureMachine g_meas{g_cfg};  // 測定の流れ（§13.2。TipMachine のあとに呼ぶ）
 ArmEsp32Hal g_hal;
 
 // 先端の向き（前回の TipMachine の出力。ArmMachine の tip_moving へ入れる）
 TipOutput g_last_tip;
+
+// 測定の流れの出力（前回の MeasureMachine の出力。ArmMachine の measure_active と
+// TipMachine の measure_active・measure_dir へ入れる。本番と同じ順で呼ぶ）
+MeasureOutput g_last_meas;
 
 // 先端の距離計の読み（§12.3。制御の周期とは別のタスクで読む）
 struct TipRangeShared {
@@ -127,6 +142,7 @@ void tip_range_task(void* /*arg*/) {
 
 AsyncWebServer server(ARM_HTTP_PORT);
 AsyncWebSocket ws_ui(ARM_WS_UI_PATH);
+AsyncWebSocket ws_pc(ARM_WS_PC_PATH);  // 本システムとの口（§13.1。1 本だけ。2 本目は閉じる）
 
 // --- 画面の指示（/ws/ui）と制御の周期の受け渡し ---
 // AsyncWebSocket の受信コールバックは AsyncTCP のタスクで走る（loop() とは別）。
@@ -145,22 +161,88 @@ bool take_ui(UiMsg* out) {
   return g_ui_queue != nullptr && xQueueReceive(g_ui_queue, out, 0) == pdTRUE;
 }
 
+// --- 本システムの指示（/ws/pc）と制御の周期の受け渡し ---
+// 画面の指示と同じくキューに積んでおき、制御の周期で 1 つずつ取り出す
+QueueHandle_t g_pc_queue = nullptr;
+
+void post_pc(const PcMsg& msg) {
+  if (g_pc_queue != nullptr) {
+    xQueueSend(g_pc_queue, &msg, 0);  // 溢れたら捨てる（新しい周期でまた来る）
+  }
+}
+
+bool take_pc(PcMsg* out) {
+  return g_pc_queue != nullptr && xQueueReceive(g_pc_queue, out, 0) == pdTRUE;
+}
+
 // --- 昇降部の state と arm の受け渡し（/ws/module のタスクと制御の周期） ---
 struct LiftShared {
   bool have_state = false;
   LiftArmState state;
+  LiftFullState full;  // 測定の流れに要る欄（高さ・持ち主・goto の結果 §13.2）
   uint32_t state_at_ms = 0;
   ArmTri arm_out_to_send = ArmTri::NUL;
 };
 LiftShared g_lift;
 portMUX_TYPE g_lift_mux = portMUX_INITIALIZER_UNLOCKED;
 
-void set_lift_state(const LiftArmState& state, uint32_t at_ms) {
+void set_lift_state(const LiftArmState& state, const LiftFullState& full, uint32_t at_ms) {
   portENTER_CRITICAL(&g_lift_mux);
   g_lift.have_state = true;
   g_lift.state = state;
+  g_lift.full = full;
   g_lift.state_at_ms = at_ms;
   portEXIT_CRITICAL(&g_lift_mux);
+}
+
+// --- 昇降部への昇降の命令（測定の流れ §13.2）と制御の周期の受け渡し ---
+// 制御の周期は MeasureMachine の出力をそのままキューに入れる。
+// hold・goto は lift_client_task が ARM_LIFT_CMD_PERIOD_MS ごとに送り、
+// stop・release はすぐ送る（止めるのが遅れないようにする）。
+struct LiftCmdShared {
+  bool has_continuous = false;
+  LiftCmd continuous;
+  uint32_t continuous_press = 0;
+  LiftCmd discrete[8];
+  int discrete_count = 0;
+};
+LiftCmdShared g_lift_cmd;
+portMUX_TYPE g_lift_cmd_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void post_lift_cmd(const LiftCmd& cmd) {
+  portENTER_CRITICAL(&g_lift_cmd_mux);
+  if (cmd.kind == LiftCmdKind::HOLD_DOWN || cmd.kind == LiftCmdKind::GOTO) {
+    g_lift_cmd.has_continuous = true;
+    g_lift_cmd.continuous = cmd;
+  } else if (cmd.kind == LiftCmdKind::HOLD_STOP || cmd.kind == LiftCmdKind::RELEASE) {
+    g_lift_cmd.has_continuous = false;  // 動いている命令は止める
+    if (g_lift_cmd.discrete_count < 8) {
+      g_lift_cmd.discrete[g_lift_cmd.discrete_count++] = cmd;
+    }
+  }
+  portEXIT_CRITICAL(&g_lift_cmd_mux);
+}
+
+LiftCmdShared snapshot_lift_cmd() {
+  portENTER_CRITICAL(&g_lift_cmd_mux);
+  LiftCmdShared copy = g_lift_cmd;
+  portEXIT_CRITICAL(&g_lift_cmd_mux);
+  return copy;
+}
+
+void clear_continuous() {
+  portENTER_CRITICAL(&g_lift_cmd_mux);
+  g_lift_cmd.has_continuous = false;
+  portEXIT_CRITICAL(&g_lift_cmd_mux);
+}
+
+void clear_discrete(int served) {
+  portENTER_CRITICAL(&g_lift_cmd_mux);
+  for (int i = served; i < g_lift_cmd.discrete_count; ++i) {
+    g_lift_cmd.discrete[i - served] = g_lift_cmd.discrete[i];
+  }
+  g_lift_cmd.discrete_count -= served;
+  portEXIT_CRITICAL(&g_lift_cmd_mux);
 }
 
 LiftShared snapshot_lift() {
@@ -229,6 +311,42 @@ void on_ui_ws_event(AsyncWebSocket* /*ws*/, AsyncWebSocketClient* client, AwsEve
       UiMsg msg;
       if (decode_ui(text, &msg)) {
         post_ui(msg);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void on_pc_ws_event(AsyncWebSocket* /*ws*/, AsyncWebSocketClient* client, AwsEventType type,
+                    void* arg, uint8_t* data, size_t len) {
+  switch (type) {
+    case WS_EVT_CONNECT:
+      // /ws/pc は 1 本だけ（§13.1）。2 本目は繋いだ時点で閉じる
+      if (ws_pc.count() > 1) {
+        Serial.printf("[ws] 本システム #%u は 2 本目なので閉じます\n", client->id());
+        client->close();
+        break;
+      }
+      Serial.printf("[ws] 本システム #%u が繋がりました\n", client->id());
+      break;
+    case WS_EVT_DISCONNECT:
+      Serial.printf("[ws] 本システム #%u が切れました\n", client->id());
+      break;
+    case WS_EVT_DATA: {
+      AwsFrameInfo* info = static_cast<AwsFrameInfo*>(arg);
+      if (info == nullptr || !info->final || info->index != 0 || info->len != len ||
+          info->opcode != WS_TEXT || len > kFrameMax) {
+        return;
+      }
+      // WS のフレームは NUL 終端されていない。decode_pc は C 文字列なので写す。
+      static char text[kFrameMax + 1];  // AsyncTCP の 1 タスクからしか呼ばない
+      std::memcpy(text, data, len);
+      text[len] = '\0';
+      PcMsg msg;
+      if (decode_pc(text, &msg)) {
+        post_pc(msg);
       }
       break;
     }
@@ -309,8 +427,9 @@ void on_lift_ws_event(WStype_t type, uint8_t* payload, size_t length) {
       std::memcpy(text, payload, length);
       text[length] = '\0';
       LiftArmState state;
-      if (decode_lift_state_arm(text, &state)) {
-        set_lift_state(state, millis());
+      LiftFullState full;
+      if (decode_lift_state_arm(text, &state) && decode_lift_state_full(text, &full)) {
+        set_lift_state(state, full, millis());
       }
       break;
     }
@@ -340,6 +459,7 @@ void lift_client_task(void* /*arg*/) {
   bool begun = false;               // begin() を呼んだか（Wi-Fi が切れたら false に戻す）
   uint32_t begin_ms = 0;            // begin() を呼んだ時刻（ホストを引き直す目安）
   uint32_t last_arm_ms = 0;
+  uint32_t last_cmd_ms = 0;  // 昇降部へ hold・goto を送った時刻（ARM_LIFT_CMD_PERIOD_MS ごとに送る §13.2）
   char host[64];
   char text[256];
   while (true) {
@@ -383,6 +503,40 @@ void lift_client_task(void* /*arg*/) {
           g_lift_ws.sendTXT(text, len);
         }
       }
+      // 昇降部への昇降の命令（測定の流れ §13.2）。stop・release はすぐ送り、
+      // hold・goto は ARM_LIFT_CMD_PERIOD_MS ごとに送り続ける
+      {
+        const LiftCmdShared cmds = snapshot_lift_cmd();
+        int served = 0;
+        for (int i = 0; i < cmds.discrete_count; ++i) {
+          const LiftCmd& c = cmds.discrete[i];
+          size_t len = 0;
+          if (c.kind == LiftCmdKind::HOLD_STOP) {
+            len = encode_lift_hold(c.press, "stop", 0, text, sizeof(text));
+          } else if (c.kind == LiftCmdKind::RELEASE) {
+            len = encode_lift_release(c.press, text, sizeof(text));
+          }
+          if (len > 0 && g_lift_ws.sendTXT(text, len)) {
+            ++served;
+          }
+        }
+        if (served > 0) {
+          clear_discrete(served);
+        }
+        if (cmds.has_continuous && now - last_cmd_ms >= ARM_LIFT_CMD_PERIOD_MS) {
+          last_cmd_ms = now;
+          const LiftCmd& c = cmds.continuous;
+          size_t len = 0;
+          if (c.kind == LiftCmdKind::HOLD_DOWN) {
+            len = encode_lift_hold(c.press, "down", c.speed, text, sizeof(text));
+          } else if (c.kind == LiftCmdKind::GOTO) {
+            len = encode_lift_goto(c.press, c.target_mm, c.speed, text, sizeof(text));
+          }
+          if (len > 0) {
+            g_lift_ws.sendTXT(text, len);
+          }
+        }
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(10));
   }
@@ -395,6 +549,7 @@ void setup() {
   delay(200);
 
   g_ui_queue = xQueueCreate(kUiQueueDepth, sizeof(UiMsg));
+  g_pc_queue = xQueueCreate(kUiQueueDepth, sizeof(PcMsg));
 
   g_hal.begin();  // モータは停止から始める
 
@@ -416,6 +571,8 @@ void setup() {
 
   ws_ui.onEvent(on_ui_ws_event);
   server.addHandler(&ws_ui);
+  ws_pc.onEvent(on_pc_ws_event);
+  server.addHandler(&ws_pc);
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) { serve_web(request, "/"); });
   server.on("/index.html", HTTP_GET,
             [](AsyncWebServerRequest* request) { serve_web(request, "/index.html"); });
@@ -449,6 +606,9 @@ void loop() {
   in.stow_sw_pressed = g_hal.stow_sw_pressed();
   in.deploy_sw_pressed = g_hal.deploy_sw_pressed();
   take_ui(&in.ui);  // 無ければ UiKind::NONE のまま（1 周期に 1 つずつ）
+  take_pc(&in.pc);  // 無ければ PcKind::NONE のまま（1 周期に 1 つずつ）
+  in.measure_active = g_last_meas.phase != MeasPhase::IDLE;  // 測定の流れの間は
+  // ドラムの goto・整備の指示を受けない（§13.2）
   in.have_lift_state = lift.have_state;
   in.lift = lift.state;
   in.lift_state_at_ms = lift.state_at_ms;
@@ -467,11 +627,36 @@ void loop() {
   tip_in.equip = out.equip;
   tip_in.arm_state = out.state;
   tip_in.drum_duty = out.duty;
+  // 測定の流れの間は画面からの寸動を受けず、前回の流れの指示で動く（§13.2）
+  tip_in.measure_active = g_last_meas.phase != MeasPhase::IDLE;
+  tip_in.measure_dir = g_last_meas.tip_dir;
   tip_in.steps_elapsed = g_hal.take_tip_step_delta();
   g_last_tip = g_tip.step(tip_in);
   g_hal.set_tip_dir(g_last_tip.dir);
   set_tip_range_enabled(out.equip.tip_range);
   const TipRangeShared tip_range = snapshot_tip_range();
+
+  // 測定の流れ（§13.2。TipMachine のあとに同じ周期で呼ぶ。本番と同じ順）
+  MeasureInput meas_in;
+  meas_in.now_ms = now;
+  meas_in.pc = in.pc;
+  meas_in.ui = in.ui;
+  meas_in.pc_link = out.pc_link;
+  meas_in.arm_state = out.state;
+  meas_in.deployed = out.deployed;
+  meas_in.meas_ready = out.meas_ready;
+  meas_in.tip_moving = g_last_tip.moving;
+  meas_in.tip_steps = g_last_tip.steps;
+  meas_in.tip_range_valid = tip_range.valid;
+  meas_in.tip_range_mm = tip_range.mm;
+  meas_in.contact_pressed = tip_contact;
+  meas_in.have_lift_state = lift.have_state;
+  meas_in.lift = lift.full;
+  meas_in.lift_state_at_ms = lift.state_at_ms;
+  g_last_meas = g_meas.step(meas_in);
+  for (int i = 0; i < g_last_meas.cmd_count; ++i) {
+    post_lift_cmd(g_last_meas.cmds[i]);  // 昇降部へ送る命令（判定はしない）
+  }
 
   // 基準合わせの点が変わったら NVS に保存する（保存の判定はしない）
   static CalPoints saved_cal;
@@ -505,7 +690,8 @@ void loop() {
   static uint32_t last_state_ms = 0;
   if (now - last_state_ms >= ARM_UI_STATE_PERIOD_MS) {
     last_state_ms = now;
-    if (ws_ui.count() > 0) {
+    if (ws_ui.count() > 0 || ws_pc.count() > 0) {
+      // 画面（/ws/ui）か本システム（/ws/pc）のどちらかが繋がっていれば配信する
       UiState state;
       state.state = arm_state_name(out.state);
       state.angle_deg = out.angle_deg;
@@ -530,14 +716,30 @@ void loop() {
       state.tip_contact = tip_contact;
       state.tip_range_valid = tip_range.valid;
       state.tip_range_mm = tip_range.mm;
-      char text[768];
+      // 本システムとの口（§13.1）。画面にも同じものを送る
+      state.stowed = out.stowed;
+      state.deployed = out.deployed;
+      state.pc_link = out.pc_link;
+      state.meas_ready = out.meas_ready;
+      state.meas_phase = meas_phase_name(g_last_meas.phase);
+      state.meas_result =
+          g_last_meas.result == MeasResult::NONE ? nullptr : meas_result_name(g_last_meas.result);
+      state.meas_reason = g_last_meas.reason;
+      state.meas_start_height_mm = g_last_meas.start_height_mm;
+      state.meas_lowered_mm = g_last_meas.lowered_mm;
+      state.meas_tip_steps = g_last_meas.tip_steps;
+      state.meas_id = g_last_meas.id;
+      state.meas_tip_clear = g_last_meas.tip_clear;
+      char text[1024];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {
         ws_ui.textAll(text, len);
+        ws_pc.textAll(text, len);  // 本システムにも同じ状態を送る（§13.1）
       }
     }
   }
 
   poll_wifi(now);
   ws_ui.cleanupClients();
+  ws_pc.cleanupClients();
 }

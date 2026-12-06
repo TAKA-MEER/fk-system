@@ -13,6 +13,7 @@
 #include "drum.h"
 #include "faults.h"
 #include "range_gp2y0e03.h"
+#include "measure_machine.h"
 #include "tip_machine.h"
 
 namespace {
@@ -67,6 +68,8 @@ struct Rig {
   bool ping = true;        // true なら毎周期 ping を送る
   bool lift_ready = true;  // true なら state.arm.link/out を true で送る
   bool have_lift = true;
+  PcMsg next_pc;            // 次の周期に本システムから渡す指示（無いときは PcKind::NONE）
+  bool measure_active = false;  // 測定の流れの間か（前回の MeasureMachine の出力 §13.2）
   bool tip_moving = false;  // true なら先端が動いている（前回の TipMachine の出力 §12.2）
   ArmTri lift_link = ArmTri::YES;
   ArmTri lift_out = ArmTri::YES;
@@ -102,6 +105,9 @@ struct Rig {
         lift_at = t;
       }
     }
+    in.pc = next_pc;
+    next_pc = PcMsg();  // 1 周期に最大 1 件（渡したら次の周期は無しに戻す）
+    in.measure_active = measure_active;
     in.tip_moving = tip_moving;
     out = machine.step(in);
     return out;
@@ -158,6 +164,16 @@ void test_config_defaults_match_config_h() {
   TEST_ASSERT_EQUAL_INT(ARM_TIP_DIR_DOWN, cfg.tip_dir_down);
   TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_PERIOD_MS, cfg.tip_range_period_ms);
   TEST_ASSERT_EQUAL_UINT32(ARM_TIP_RANGE_TIMEOUT_MS, cfg.tip_range_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_PC_LINK_TIMEOUT_MS, cfg.pc_link_timeout_ms);
+  TEST_ASSERT_EQUAL_UINT32(ARM_LIFT_CMD_PERIOD_MS, cfg.lift_cmd_period_ms);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_LOWER_SPEED, cfg.meas_lower_speed);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RAISE_SPEED, cfg.meas_raise_speed);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_TARGET_MIN, cfg.meas_range_target_min);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_TARGET_MAX, cfg.meas_range_target_max);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_RANGE_CONFIRM, cfg.meas_range_confirm);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_LOWER_MAX_MM, cfg.meas_lower_max_mm);
+  TEST_ASSERT_EQUAL_INT(ARM_MEAS_TIP_MAX_STEPS, cfg.meas_tip_max_steps);
+  TEST_ASSERT_EQUAL_STRING("/ws/pc", ARM_WS_PC_PATH);
   TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
   TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
 }
@@ -714,6 +730,148 @@ void test_decode_lift_state_arm() {
   TEST_ASSERT_FALSE(decode_lift_state_arm("{\"t\":\"hold\"}", &s));
 }
 
+void test_decode_pc_kinds_and_measure_range() {
+  PcMsg m;
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"hello\",\"name\":\"fk\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::HELLO), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"ping\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::PING), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"goto\",\"pos\":\"deploy\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::GOTO), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"goto\",\"pos\":\"stow\"}", &m));
+  TEST_ASSERT_FALSE(m.to_deploy);
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::MEASURE), static_cast<int>(m.kind));
+  TEST_ASSERT_EQUAL_INT(7, m.id);
+  TEST_ASSERT_EQUAL_INT(180, m.range_target_mm);
+  TEST_ASSERT_EQUAL_INT(400, m.lower_max_mm);
+  // 数の範囲の境界（§13.4。手で書いた期待値）
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":60,\"lower_max_mm\":1}", &m));
+  TEST_ASSERT_TRUE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":400,\"lower_max_mm\":600}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":59,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":401,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":0}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":601}", &m));
+  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180}", &m));
+  // id が無い・正の整数でない measure は読まない（§13.1）
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":0,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":-3,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":\"7\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"stop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::STOP), static_cast<int>(m.kind));
+  TEST_ASSERT_TRUE(decode_pc("{\"t\":\"estop\"}", &m));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::ESTOP), static_cast<int>(m.kind));
+  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"tip\",\"dir\":\"down\"}", &m));
+  TEST_ASSERT_FALSE(decode_pc("not json", &m));
+}
+
+void test_decode_lift_state_full() {
+  LiftFullState s;
+  TEST_ASSERT_TRUE(decode_lift_state_full(
+      "{\"t\":\"state\",\"height_mm\":812,\"height_ok\":true,\"owner\":\"arm\","
+      "\"owner_name\":\"fk-arm\",\"goto\":{\"by\":\"fk-arm\",\"press\":2,\"target_mm\":1000,"
+      "\"status\":\"MOVING\",\"reason\":\"NONE\"}}",
+      &s));
+  TEST_ASSERT_TRUE(s.has_height);
+  TEST_ASSERT_EQUAL_INT(812, s.height_mm);
+  TEST_ASSERT_TRUE(s.height_ok);
+  TEST_ASSERT_EQUAL_STRING("arm", s.owner.c_str());
+  TEST_ASSERT_EQUAL_STRING("fk-arm", s.owner_name.c_str());
+  TEST_ASSERT_EQUAL_STRING("MOVING", s.goto_status.c_str());
+  TEST_ASSERT_EQUAL_STRING("NONE", s.goto_reason.c_str());
+  TEST_ASSERT_EQUAL_STRING("fk-arm", s.goto_by.c_str());  // 自分の goto かを見分ける（§13.2）
+  TEST_ASSERT_EQUAL_INT(2, s.goto_press);
+  // 高さが読めない・owner が null のときは無し（""）
+  TEST_ASSERT_TRUE(decode_lift_state_full(
+      "{\"t\":\"state\",\"height_mm\":0,\"height_ok\":false,\"owner\":null,\"goto\":null}",
+      &s));
+  TEST_ASSERT_TRUE(s.has_height);
+  TEST_ASSERT_FALSE(s.height_ok);
+  TEST_ASSERT_TRUE(s.owner.empty());
+  TEST_ASSERT_TRUE(s.goto_status.empty());
+  TEST_ASSERT_FALSE(decode_lift_state_full("{\"t\":\"hold\"}", &s));
+}
+
+void test_encode_lift_commands() {
+  char buf[256];
+  size_t n = encode_lift_hold(7, "down", 30, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"hold\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":7"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":\"down\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"speed\":30"));
+  n = encode_lift_hold(7, "stop", 0, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"dir\":\"stop\""));
+  n = encode_lift_goto(8, 1200, 50, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"goto\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":8"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"target_mm\":1200"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"speed\":50"));
+  n = encode_lift_release(8, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"t\":\"release\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"press\":8"));
+}
+
+void test_encode_ui_state_includes_pc_and_meas() {
+  UiState st;
+  st.state = "HOLD";
+  st.stowed = false;
+  st.deployed = true;
+  st.pc_link = true;
+  st.meas_ready = true;
+  st.meas_phase = "lower";
+  st.meas_result = nullptr;
+  st.meas_reason = nullptr;
+  st.meas_start_height_mm = 1500;
+  st.meas_lowered_mm = 120;
+  st.meas_tip_steps = 0;
+  char buf[1024];
+  size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"stowed\":false"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"deployed\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"pc_link\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"meas_ready\":true"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"phase\":\"lower\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"result\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"reason\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"start_height_mm\":1500"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"lowered_mm\":120"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_steps\":0"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"id\":null"));  // まだ measure が無い（§13.1）
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_clear\":true"));
+  st.meas_id = 7;
+  st.meas_tip_clear = false;
+  n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"id\":7"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_clear\":false"));
+  st.meas_result = "done";
+  st.meas_reason = "NONE";
+  n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"result\":\"done\""));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"reason\":\"NONE\""));
+}
+
 void test_encode_hello_and_arm() {
   char buf[256];
   const size_t n = encode_hello(buf, sizeof(buf));
@@ -746,7 +904,7 @@ void test_encode_ui_state() {
   st.calibrated = true;
   st.lift_link = ArmTri::YES;
   st.lift_out = ArmTri::YES;
-  char buf[512];
+  char buf[1024];
   const size_t n = encode_ui_state(st, buf, sizeof(buf));
   TEST_ASSERT_TRUE(n > 0);
   buf[n] = '\0';
@@ -1201,7 +1359,7 @@ void test_encode_ui_state_includes_equip() {
   st.equip.tip_range = false;
   st.equip_full = false;
   st.equip_rejected = true;
-  char buf[512];
+  char buf[1024];
   const size_t n = encode_ui_state(st, buf, sizeof(buf));
   TEST_ASSERT_TRUE(n > 0);
   buf[n] = '\0';
@@ -1628,6 +1786,905 @@ void test_encode_ui_state_includes_tip() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"range_mm\":null"));
 }
 
+// --- 本システムからの指示と測定の流れ（§13・§13.5）---
+// ArmMachine・TipMachine・MeasureMachine を本番（main.cpp）と同じ順で呼ぶ道具。
+// 本システムの hello・ping は、pc_alive=true なら毎周期送る形で合成する。
+
+struct MeasRig {
+  Rig rig;
+  TipMachine tip{rig.cfg};
+  MeasureMachine meas{rig.cfg};
+  TipOutput tout;
+  MeasureOutput mout;
+  int prev_tip_dir = 0;
+  int prev_meas_dir = 0;
+  bool prev_meas_active = false;
+  bool pc_alive = true;
+  bool hello_sent = false;
+  int height_mm = 2000;
+  bool height_ok = true;
+  std::string owner = "arm";  // 昇降部の持ち主。hve の偽の昇降部と同じ動きで自動で変わる（差し戻し）
+  std::string goto_status = "MOVING";
+  std::string goto_reason = "NONE";
+  std::string goto_by = "fk-arm";  // 昇降部が覚えた goto の送り主（自分の goto かを見分ける）
+  int goto_press = 0;
+  bool range_valid = true;
+  int range_mm = 500;
+  bool contact = false;
+
+  PcMsg pc_msg(PcKind kind) {
+    PcMsg m;
+    m.kind = kind;
+    return m;
+  }
+  PcMsg measure_msg(int target = 180, int lower_max = 400, int id = 7) {
+    PcMsg m;
+    m.kind = PcKind::MEASURE;
+    m.id = id;
+    m.range_target_mm = target;
+    m.lower_max_mm = lower_max;
+    return m;
+  }
+
+  MeasureOutput tick(const UiMsg* ui = nullptr, const PcMsg* pc = nullptr) {
+    rig.measure_active = prev_meas_active;
+    PcMsg pc_in;
+    if (pc != nullptr) {
+      pc_in = *pc;
+      if (pc->kind == PcKind::HELLO) hello_sent = true;
+    } else if (pc_alive) {
+      pc_in = pc_msg(!hello_sent ? PcKind::HELLO : PcKind::PING);
+      hello_sent = true;
+    }
+    rig.next_pc = pc_in;
+    rig.tip_moving = (prev_tip_dir != 0);
+    rig.tick(adc_for_angle(cur_deg_), stow_, deploy_, ui);
+    // ArmMachine のあとに TipMachine（本番と同じ順）
+    TipInput tin;
+    tin.now_ms = rig.t;
+    if (ui != nullptr) {
+      tin.ui = *ui;
+    } else if (rig.ping) {
+      tin.ui = ui_msg(UiKind::PING);
+    }
+    tin.contact_pressed = contact;
+    tin.equip = rig.out.equip;
+    tin.arm_state = rig.out.state;
+    tin.drum_duty = rig.out.duty;
+    tin.measure_active = prev_meas_active;
+    tin.measure_dir = prev_meas_dir;
+    tin.steps_elapsed = (prev_tip_dir > 0) ? 1 : (prev_tip_dir < 0 ? -1 : 0);
+    tout = tip.step(tin);
+    prev_tip_dir = tout.dir;
+    // TipMachine のあとに MeasureMachine（本番と同じ順）
+    MeasureInput min;
+    min.now_ms = rig.t;
+    min.pc = pc_in;
+    if (ui != nullptr) min.ui = *ui;
+    min.pc_link = rig.out.pc_link;
+    min.arm_state = rig.out.state;
+    min.deployed = rig.out.deployed;
+    min.meas_ready = rig.out.meas_ready;
+    min.tip_moving = tout.moving;
+    min.tip_steps = tout.steps;
+    min.tip_range_valid = range_valid;
+    min.tip_range_mm = range_mm;
+    min.contact_pressed = contact;
+    min.have_lift_state = rig.have_lift;
+    min.lift.has_height = true;
+    min.lift.height_mm = height_mm;
+    min.lift.height_ok = height_ok;
+    min.lift.owner = owner;
+    min.lift.owner_name = "fk-arm";
+    min.lift.goto_status = goto_status;
+    min.lift.goto_reason = goto_reason;
+    min.lift.goto_by = goto_by;
+    min.lift.goto_press = goto_press;
+    min.lift_state_at_ms = rig.lift_ready ? rig.t : rig.lift_at;
+    mout = meas.step(min);
+    prev_meas_dir = mout.tip_dir;
+    prev_meas_active = (mout.phase != MeasPhase::IDLE);
+    // 昇降部の動きの合成（hve の偽の昇降部と同じ動き。差し戻し）
+    // hold・goto を受けたら持ち主は arm（goto は by・press つきで覚える）。
+    // stop・release を受けたら持ち主を離す（owner が null になる）
+    for (int i = 0; i < mout.cmd_count; ++i) {
+      const LiftCmd& c = mout.cmds[i];
+      if (c.kind == LiftCmdKind::HOLD_DOWN) {
+        height_mm -= 10;
+        owner = "arm";
+      }
+      if (c.kind == LiftCmdKind::GOTO) {
+        owner = "arm";
+        goto_by = "fk-arm";
+        goto_press = c.press;
+        goto_status = "MOVING";
+        goto_reason = "NONE";
+        if (height_mm < c.target_mm) height_mm = std::min(c.target_mm, height_mm + 20);
+        if (height_mm > c.target_mm) height_mm = std::max(c.target_mm, height_mm - 20);
+      }
+      if (c.kind == LiftCmdKind::HOLD_STOP || c.kind == LiftCmdKind::RELEASE) {
+        owner = "";
+      }
+    }
+    if (goto_status == "ARRIVED") {
+      owner = "";  // goto の ARRIVED の周期で持ち主を離す（hve と同じ）
+    }
+    return mout;
+  }
+
+  double cur_deg_ = 30.0;
+  bool stow_ = true;
+  bool deploy_ = false;
+
+  // 展開位置（HOLD・90°）まで起こす（本システムの goto で起こす）
+  void deploy() {
+    if (rig.out.state == ArmState::HOLD) {
+      // 前の流れのあと（HOLD のまま）。格納まで下ろしてから起こし直す
+      PcMsg gs;
+      gs.kind = PcKind::GOTO;
+      gs.to_deploy = false;
+      tick(nullptr, &gs);
+      double deg = 90.0;
+      stow_ = false;
+      for (int i = 0; i < 400 && rig.out.state != ArmState::IDLE; ++i) {
+        deg = std::max(30.0, deg - 0.5);
+        cur_deg_ = deg;
+        if (deg <= 31.0) stow_ = true;  // 格納位置のスイッチが押された（到着）
+        tick();
+      }
+      assert_state(ArmState::IDLE, rig.out);
+    }
+    cur_deg_ = 30.0;
+    stow_ = true;
+    for (int i = 0; i < 50; ++i) tick();  // IDLE で格納位置に落着ける（pc の hello・ping を送る）
+    const PcMsg go = pc_msg(PcKind::GOTO);
+    (void)go;
+    PcMsg g;
+    g.kind = PcKind::GOTO;
+    g.to_deploy = true;
+    tick(nullptr, &g);
+    stow_ = false;
+    double deg = 30.0;
+    for (int i = 0; i < 400 && rig.out.state != ArmState::HOLD; ++i) {
+      deg = std::min(90.0, deg + 0.5);
+      cur_deg_ = deg;
+      tick();
+    }
+    assert_state(ArmState::HOLD, rig.out);
+    TEST_ASSERT_TRUE(rig.out.deployed);
+    TEST_ASSERT_TRUE(rig.out.pc_link);
+    for (int i = 0; i < 20; ++i) tick();  // HOLD で落着ける
+  }
+
+  // 測定の流れを始める（既定の例は距離 180 mm・上限 400 mm）
+  MeasureOutput start(int target = 180, int lower_max = 400, int id = 7) {
+    PcMsg m = measure_msg(target, lower_max, id);
+    return tick(nullptr, &m);
+  }
+};
+
+bool has_cmd(const MeasureOutput& o, LiftCmdKind kind) {
+  for (int i = 0; i < o.cmd_count; ++i) {
+    if (o.cmds[i].kind == kind) return true;
+  }
+  return false;
+}
+bool has_stop_release(const MeasureOutput& o) {
+  return o.cmd_count == 2 && o.cmds[0].kind == LiftCmdKind::HOLD_STOP &&
+         o.cmds[1].kind == LiftCmdKind::RELEASE;
+}
+void assert_phase(MeasPhase expected, const MeasureOutput& o) {
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(expected), static_cast<int>(o.phase));
+}
+void assert_result(MeasResult expected, const MeasureOutput& o) {
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(expected), static_cast<int>(o.result));
+}
+
+void test_pc_hello_before_discard_and_pc_link() {
+  // hello の前に来た goto は捨てる（IDLE のまま）
+  Rig rig;
+  rig.settle(30.0, true);
+  PcMsg g;
+  g.kind = PcKind::GOTO;
+  g.to_deploy = true;
+  rig.next_pc = g;
+  rig.tick(adc_for_angle(30.0), true, false);
+  assert_state(ArmState::IDLE, rig.out);
+  // hello の前に来た ping も捨てる（pc_link は false のまま）
+  PcMsg p;
+  p.kind = PcKind::PING;
+  rig.next_pc = p;
+  rig.tick(adc_for_angle(30.0), true, false);
+  TEST_ASSERT_FALSE(rig.out.pc_link);
+  // hello が来て ping が続くと pc_link は true
+  PcMsg h;
+  h.kind = PcKind::HELLO;
+  rig.next_pc = h;
+  rig.tick(adc_for_angle(30.0), true, false);
+  TEST_ASSERT_FALSE(rig.out.pc_link);  // hello だけでは ping が無いので false
+  rig.next_pc = p;
+  rig.tick(adc_for_angle(30.0), true, false);
+  TEST_ASSERT_TRUE(rig.out.pc_link);
+}
+
+void test_stowed_two_forms_and_deployed_and_meas_ready() {
+  // stow_sw オン: IDLE で格納位置のスイッチが押されていれば stowed
+  Rig rig;
+  rig.settle(30.0, true);
+  assert_state(ArmState::IDLE, rig.out);
+  TEST_ASSERT_TRUE(rig.out.stowed);
+  TEST_ASSERT_FALSE(rig.out.deployed);
+  TEST_ASSERT_TRUE(rig.out.meas_ready);  // 既定は全部オン
+  // stow_sw オフ: 角度が stow_angle + deadband 以下なら stowed
+  ArmEquip e;
+  e.stow_sw = false;
+  rig.machine.set_equip(e);
+  rig.settle(30.0, false);
+  TEST_ASSERT_TRUE(rig.out.stowed);
+  rig.settle(35.0, false);  // stow_angle(30) + deadband(1) の上
+  TEST_ASSERT_FALSE(rig.out.stowed);
+  // meas_ready は tip の 3 つが全部オンのときだけ
+  ArmEquip e2;
+  e2.tip_range = false;
+  Rig rig2;
+  rig2.machine.set_equip(e2);
+  rig2.settle(30.0, true);
+  TEST_ASSERT_FALSE(rig2.out.meas_ready);
+  // deployed は HOLD で展開位置のときだけ（HOLD の確かめは goto の試験で縛る）
+}
+
+void test_pc_goto_moves_with_pc_ping_only() {
+  // 本システムが指示した動きは本システムの ping だけを見る（§13.3）。
+  // 画面の ping が来ていなくても動く
+  MeasRig r;
+  r.rig.ping = false;  // 画面の ping は来ない
+  r.deploy();
+  assert_state(ArmState::HOLD, r.rig.out);
+  // 本システムの ping が途切れたら PC_LINK で IDLE（FAULT にはしない）
+  r.pc_alive = false;
+  // HOLD からずれさせる（HOLD → MOVING で戻し始める。指示した側は本システム）
+  r.cur_deg_ = 85.0;
+  MeasureOutput o;
+  for (int i = 0; i < 110; ++i) {
+    o = r.tick();
+  }
+  TEST_ASSERT_TRUE(r.rig.out.state == ArmState::IDLE || r.rig.out.state == ArmState::HOLD);
+  TEST_ASSERT_FALSE(r.rig.out.pc_link);
+  // IDLE に戻ったら FAULT ではない
+  if (r.rig.out.state == ArmState::IDLE) {
+    assert_reason(FaultReason::NONE, r.rig.out);
+  }
+}
+
+void test_pc_link_boundary() {
+  // PC_LINK の境界（直前と直後）。本システムの goto で動かし、ping を止める
+  MeasRig r;
+  r.deploy();
+  // もう一度展開の goto を本システムから出し、MOVING に入れる
+  r.cur_deg_ = 60.0;  // HOLD からずれさせて戻し始める形にする
+  r.pc_alive = false;
+  // 最後の pc ping から 1000 ms の時点ではまだ動く（境界の直前）
+  // 残りの時間は deploy で落着けた 20 周期（200 ms）なので、80 周期後に確かめる
+  for (int i = 0; i < 100; ++i) {
+    r.tick();
+  }
+  TEST_ASSERT_TRUE(r.rig.out.pc_link);  // 1000 ms の時点ではまだ true
+  r.tick();
+  TEST_ASSERT_FALSE(r.rig.out.pc_link);  // 1000 ms を越えたら false
+}
+
+void test_measure_rejected_conditions() {
+  // deployed でない
+  {
+    MeasRig r;  // IDLE（格納位置）のまま起こさない
+    for (int i = 0; i < 10; ++i) r.tick();
+    MeasureOutput o = r.start();
+    assert_phase(MeasPhase::IDLE, o);
+    assert_result(MeasResult::REJECTED, o);
+    TEST_ASSERT_EQUAL_STRING("not_deployed", o.reason);
+    TEST_ASSERT_EQUAL_INT(0, o.cmd_count);
+  }
+  // meas_ready でない（tip_drive オフ）
+  {
+    MeasRig r;
+    ArmEquip e;
+    e.tip_drive = false;
+    r.rig.machine.set_equip(e);
+    r.deploy();
+    MeasureOutput o = r.start();
+    assert_phase(MeasPhase::IDLE, o);
+    assert_result(MeasResult::REJECTED, o);
+    TEST_ASSERT_EQUAL_STRING("not_ready", o.reason);
+  }
+  // 高さが読めない（height_ok=false）
+  {
+    MeasRig r;
+    r.deploy();
+    r.height_ok = false;
+    MeasureOutput o = r.start();
+    assert_result(MeasResult::REJECTED, o);
+    TEST_ASSERT_EQUAL_STRING("height_unknown", o.reason);
+  }
+  // 先端が動いている
+  {
+    MeasRig r;
+    r.deploy();
+    UiMsg down;
+    down.kind = UiKind::TIP;
+    down.tip_down = true;
+    r.tick(&down);
+    TEST_ASSERT_TRUE(r.tout.moving);
+    MeasureOutput o = r.start();
+    assert_result(MeasResult::REJECTED, o);
+    TEST_ASSERT_EQUAL_STRING("tip_moving", o.reason);
+  }
+}
+
+void test_measure_lower_confirm_boundary() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;  // 目標（180）より遠い
+  MeasureOutput o = r.start();
+  assert_phase(MeasPhase::LOWER, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::HOLD_DOWN));
+  TEST_ASSERT_EQUAL_INT(2000, o.start_height_mm);
+  // 目標以下を 2 回だけ読んでも止まらない（ARM_MEAS_RANGE_CONFIRM=3 の直前）
+  r.range_mm = 180;
+  for (int i = 0; i < 2; ++i) {
+    o = r.tick();
+    assert_phase(MeasPhase::LOWER, o);
+    TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::HOLD_DOWN));
+  }
+  // 3 回目で stop → release を出して contact へ
+  o = r.tick();
+  assert_phase(MeasPhase::CONTACT, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_lower_range_reset_and_none_keeps_lowering() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  // 180 を 2 回 → 181 でリセット → 180 を 2 回ではまだ lower
+  r.range_mm = 180;
+  r.tick();
+  r.tick();
+  r.range_mm = 181;
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::LOWER, o);
+  r.range_mm = 180;
+  o = r.tick();
+  assert_phase(MeasPhase::LOWER, o);
+  o = r.tick();
+  assert_phase(MeasPhase::LOWER, o);
+  // 距離計が「無し」の間は下げ続ける
+  r.range_valid = false;
+  o = r.tick();
+  assert_phase(MeasPhase::LOWER, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::HOLD_DOWN));
+}
+
+void test_measure_lower_max_not_reached_and_boundary() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;  // 目標に届かない
+  r.start(180, 400);
+  MeasureOutput o;
+  // 下げた量が上限（400）に届く直前（390）ではまだ lower
+  for (int i = 0; i < 39; ++i) {
+    o = r.tick();
+  }
+  TEST_ASSERT_EQUAL_INT(390, o.lowered_mm);
+  assert_phase(MeasPhase::LOWER, o);
+  // 上限に届いたら止めて raise_back へ（当てずに上げ戻す。結果 not_reached）
+  o = r.tick();
+  assert_result(MeasResult::NOT_REACHED, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::GOTO));
+  assert_phase(MeasPhase::RAISE_BACK, o);
+  // 昇降機は上げ戻っている（高さが戻る）
+  for (int i = 0; i < 30; ++i) {
+    o = r.tick();
+  }
+  TEST_ASSERT_EQUAL_INT(2000, r.height_mm);
+  // ARRIVED で idle。結果は not_reached のまま
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::NOT_REACHED, o);
+}
+
+void test_measure_contact_saved_tip_up_done() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  // 先端を下げ、接触で止める（下げた歩数を数える）
+  const int base_steps = r.tout.steps;
+  for (int i = 0; i < 6; ++i) {
+    MeasureOutput o = r.tick();
+    TEST_ASSERT_EQUAL_INT(1, o.tip_dir);  // 下げる向き
+  }
+  r.contact = true;
+  MeasureOutput o = r.tick();
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);  // 接触したら止める
+  TEST_ASSERT_TRUE(r.tout.steps - base_steps >= 5);
+  const int contact_steps = r.tout.steps - base_steps;
+  // saved を 1 周期出す
+  o = r.tick();
+  TEST_ASSERT_TRUE(o.phase == MeasPhase::SAVED || o.phase == MeasPhase::TIP_UP);
+  bool saw_saved = (o.phase == MeasPhase::SAVED);
+  if (!saw_saved) {
+    for (int i = 0; i < 3 && !saw_saved; ++i) {
+      o = r.tick();
+      saw_saved = (o.phase == MeasPhase::SAVED);
+    }
+  }
+  TEST_ASSERT_TRUE(saw_saved);
+  r.contact = false;
+  // tip_up: 下げた歩数だけ上げる（歩数が contact 前に戻るまで）
+  for (int i = 0; i < 30 && r.mout.phase != MeasPhase::RAISE_BACK; ++i) {
+    o = r.tick();
+    if (o.phase == MeasPhase::TIP_UP) TEST_ASSERT_EQUAL_INT(-1, o.tip_dir);
+  }
+  TEST_ASSERT_TRUE(r.tout.steps - base_steps <= 1);  // 下げた歩数だけ戻している
+  TEST_ASSERT_TRUE(contact_steps >= 5);
+  assert_phase(MeasPhase::RAISE_BACK, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::GOTO));
+  // raise_back が ARRIVED で done
+  for (int i = 0; i < 30; ++i) o = r.tick();
+  TEST_ASSERT_EQUAL_INT(2000, r.height_mm);
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::DONE, o);
+}
+
+void test_measure_no_contact_at_tip_max() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  // 接触が来ず ARM_MEAS_TIP_MAX_STEPS（4096）まで下げたら no_contact で tip_up へ
+  MeasureOutput o;
+  for (int i = 0; i < 4200 && r.mout.phase == MeasPhase::CONTACT; ++i) {
+    o = r.tick();
+  }
+  assert_result(MeasResult::NO_CONTACT, o);
+  TEST_ASSERT_EQUAL_INT(-1, o.tip_dir);  // 上げる向きへ
+  assert_phase(MeasPhase::TIP_UP, o);
+  // 上げ戻して raise_back → ARRIVED。結果は no_contact のまま
+  for (int i = 0; i < 4200 && r.mout.phase == MeasPhase::TIP_UP; ++i) {
+    o = r.tick();
+  }
+  assert_phase(MeasPhase::RAISE_BACK, o);
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::NO_CONTACT, o);
+}
+
+void test_measure_raise_back_goto_fault() {
+  // NOT_ARRIVED
+  {
+    MeasRig r;
+    r.deploy();
+    r.range_mm = 500;
+    r.start(180, 400);
+    for (int i = 0; i < 45; ++i) r.tick();  // not_reached → raise_back
+    assert_phase(MeasPhase::RAISE_BACK, r.mout);
+    r.goto_status = "NOT_ARRIVED";
+    r.goto_reason = "TIMEOUT";
+    MeasureOutput o = r.tick();
+    assert_phase(MeasPhase::IDLE, o);
+    assert_result(MeasResult::FAULT, o);
+    TEST_ASSERT_EQUAL_STRING("TIMEOUT", o.reason);
+  }
+  // PREEMPTED
+  {
+    MeasRig r;
+    r.deploy();
+    r.range_mm = 500;
+    r.start(180, 400);
+    for (int i = 0; i < 45; ++i) r.tick();
+    assert_phase(MeasPhase::RAISE_BACK, r.mout);
+    r.goto_status = "PREEMPTED";
+    r.goto_reason = "PREEMPTED";
+    MeasureOutput o = r.tick();
+    assert_phase(MeasPhase::IDLE, o);
+    assert_result(MeasResult::FAULT, o);
+    TEST_ASSERT_EQUAL_STRING("PREEMPTED", o.reason);
+  }
+}
+
+void test_measure_abort_pc_stop() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  const PcMsg stop = r.pc_msg(PcKind::STOP);
+  MeasureOutput o = r.tick(nullptr, &stop);
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+  // 上げ戻さない（その後も goto を出さない）
+  o = r.tick();
+  TEST_ASSERT_EQUAL_INT(0, o.cmd_count);
+}
+
+void test_measure_abort_ui_stop() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  const UiMsg stop = ui_msg(UiKind::STOP);
+  MeasureOutput o = r.tick(&stop);
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+}
+
+void test_measure_abort_estop() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  const UiMsg estop = ui_msg(UiKind::ESTOP);
+  MeasureOutput o = r.tick(&estop);
+  assert_state(ArmState::ESTOP, r.rig.out);
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::FAULT, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+}
+
+void test_measure_abort_arm_fault() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  // 腕の FAULT を起こす（格納位置のスイッチが押されたまま角度が上 → SW_MISMATCH）
+  r.stow_ = true;
+  MeasureOutput o = r.tick();
+  assert_state(ArmState::FAULT, r.rig.out);
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::FAULT, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+}
+
+void test_measure_abort_pc_link() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();  // contact まで進める（下げる量の上限に当たらないように）
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  r.pc_alive = false;  // 本システムの ping が途切れる
+  MeasureOutput o;
+  // PC_LINK の境界（1000 ms）。途切れの直前はまだ contact
+  for (int i = 0; i < 99; ++i) {
+    o = r.tick();
+  }
+  assert_phase(MeasPhase::CONTACT, o);
+  for (int i = 0; i < 10 && o.phase != MeasPhase::IDLE; ++i) {
+    o = r.tick();  // やめた周期の出力をそのまま見る（後の idle は命令を出さない）
+  }
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_EQUAL_STRING("PC_LINK", o.reason);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_abort_lift_state_stale() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();  // contact まで進める（下げる量の上限に当たらないように）
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  r.rig.lift_ready = false;  // 昇降部の state が届かなくなる
+  MeasureOutput o;
+  for (int i = 0; i < 99; ++i) {
+    o = r.tick();
+  }
+  assert_phase(MeasPhase::CONTACT, o);
+  for (int i = 0; i < 10 && o.phase != MeasPhase::IDLE; ++i) {
+    o = r.tick();  // やめた周期の出力をそのまま見る（後の idle は命令を出さない）
+  }
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::FAULT, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_abort_owner_lost() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.tick();  // LOWER のまま owner が arm になったのを見る（見た印が付く）
+  // 持ち主が arm でなくなる（人などに取って代わられた）
+  r.owner = "ui";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+  TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+  // 上げ戻さない
+  for (int i = 0; i < 5; ++i) {
+    o = r.tick();
+  }
+  TEST_ASSERT_EQUAL_INT(0, o.cmd_count);
+}
+
+void test_measure_rejects_drum_equip_tip_during() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  assert_phase(MeasPhase::LOWER, r.mout);
+  // ドラムの goto（画面）を受けない
+  {
+    UiMsg go = ui_msg(UiKind::GOTO, false);
+    r.tick(&go);
+    assert_state(ArmState::HOLD, r.rig.out);  // 展開のまま
+  }
+  // ドラムの goto（本システム）も受けない
+  {
+    PcMsg go;
+    go.kind = PcKind::GOTO;
+    go.to_deploy = false;
+    r.tick(nullptr, &go);
+    assert_state(ArmState::HOLD, r.rig.out);
+  }
+  // drum hold・jog も受けない
+  {
+    UiMsg hold = ui_msg(UiKind::HOLD, false);
+    r.tick(&hold);
+    assert_state(ArmState::HOLD, r.rig.out);
+    UiMsg jog = ui_msg(UiKind::JOG, false);
+    r.tick(&jog);
+    assert_state(ArmState::HOLD, r.rig.out);
+  }
+  // equip を受けない（拒まれたことが出る）
+  {
+    UiMsg off = equip_msg(all_off_equip());
+    r.tick(&off);
+    TEST_ASSERT_TRUE(r.rig.out.equip_rejected);
+    TEST_ASSERT_TRUE(r.rig.machine.equip().tip_drive);  // 構成は変わらない
+  }
+  // 先端の画面からの寸動を受けない（lower の間は先端は止まっている）
+  {
+    UiMsg down;
+    down.kind = UiKind::TIP;
+    down.tip_down = true;
+    MeasureOutput o = r.tick(&down);
+    TEST_ASSERT_FALSE(r.tout.moving);
+    TEST_ASSERT_EQUAL_INT(0, o.tip_dir);
+  }
+  // stop は受ける（測定の流れはやめる）
+  {
+    const UiMsg stop = ui_msg(UiKind::STOP);
+    MeasureOutput o = r.tick(&stop);
+    assert_phase(MeasPhase::IDLE, o);
+    assert_result(MeasResult::STOPPED, o);
+  }
+}
+
+// --- 差し戻し（hve と同じ動きの偽の昇降部で通す）---
+
+void run_full_flow(MeasRig& r) {
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  for (int i = 0; i < 6; ++i) r.tick();
+  r.contact = true;
+  r.tick();
+  r.contact = false;
+  for (int i = 0; i < 60 && r.mout.phase != MeasPhase::IDLE; ++i) r.tick();
+  // hve の偽の昇降部と同じ動き: ARRIVED の周期で持ち主を離す（owner が null になる）
+  r.goto_status = "ARRIVED";
+  r.tick();
+}
+
+void test_measure_hve_like_fake_full_flow() {
+  // release のあと owner が null になる hve と同じ動きで一通りの流れを通す（差し戻し）
+  MeasRig r;
+  // raise_back に入る時点で，他の接続の goto（by "fk"・ARRIVED）が残っている場面
+  // （本システムが腕を起こす前に昇降機を上げた goto）
+  r.deploy();
+  r.range_mm = 500;
+  r.start(180, 400);
+  for (int i = 0; i < 45; ++i) r.tick();  // not_reached → raise_back
+  assert_phase(MeasPhase::RAISE_BACK, r.mout);
+  // 他の接続の goto の結果が残っている。自分の press でないので「まだ」として続ける
+  r.goto_by = "fk";
+  r.goto_press = 99;
+  r.goto_status = "ARRIVED";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::RAISE_BACK, o);  // 上げ戻さずに done にならない
+  assert_result(MeasResult::NOT_REACHED, o);
+  TEST_ASSERT_TRUE(has_cmd(o, LiftCmdKind::GOTO));  // goto を送り続ける
+  // 自分の goto が ARRIVED になって初めて done（結果は not_reached のまま）
+  // （直前の周期で送った goto を偽の昇降部が by・press つきで覚えている）
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::NOT_REACHED, o);
+}
+
+void test_measure_contact_owner_null_continues() {
+  // contact の間に owner が null のままでも続ける（自分で release したあと。差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  TEST_ASSERT_TRUE(r.owner.empty());  // stop → release のあとで null
+  for (int i = 0; i < 10; ++i) {
+    MeasureOutput o = r.tick();
+    assert_phase(MeasPhase::CONTACT, o);  // null でもやめない
+  }
+}
+
+void test_measure_contact_owner_other_aborts() {
+  // contact の間に owner が他（人など）になったらやめる（差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  r.owner = "human";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_EQUAL_STRING("owner", o.reason);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_lower_owner_other_aborts() {
+  // lower の間に他の持ち主に取って代わられたらやめる（差し戻し）
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.tick();  // LOWER のまま owner が arm になったのを見る（見た印が付く）
+  assert_phase(MeasPhase::LOWER, r.mout);
+  // 自分の命令を出したあと owner が arm になったのを見たあとで，他になったらやめる
+  r.owner = "ui";
+  MeasureOutput o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  assert_result(MeasResult::STOPPED, o);
+  TEST_ASSERT_TRUE(has_stop_release(o));
+}
+
+void test_measure_two_flows_in_a_row() {
+  // 前の流れの印が次の流れに持ち越されない（2 回続けて流す。差し戻し）
+  MeasRig r;
+  r.height_mm = 2000;
+  run_full_flow(r);
+  assert_phase(MeasPhase::IDLE, r.mout);
+  assert_result(MeasResult::DONE, r.mout);
+  TEST_ASSERT_TRUE(r.owner.empty());  // ARRIVED のあとで持ち主は離れている
+  // 2 回目も同じ一通りで完走する
+  r.height_mm = 2000;
+  run_full_flow(r);
+  assert_phase(MeasPhase::IDLE, r.mout);
+  assert_result(MeasResult::DONE, r.mout);
+}
+
+// --- 差し戻し 2 回目（measure の id・tip_clear）---
+
+void test_measure_id_in_state_accepted_and_rejected() {
+  // 受けた measure の id が状態に返る
+  MeasRig r;
+  r.deploy();
+  MeasureOutput o = r.start(180, 400, 7);
+  TEST_ASSERT_EQUAL_INT(7, o.id);
+  assert_phase(MeasPhase::LOWER, o);
+  // 拒んだ measure の id も状態に返る（deployed でない）
+  MeasRig r2;
+  for (int i = 0; i < 10; ++i) r2.tick();
+  MeasureOutput o2 = r2.start(180, 400, 42);
+  assert_result(MeasResult::REJECTED, o2);
+  TEST_ASSERT_EQUAL_INT(42, o2.id);
+  // まだ measure が無い間は null（id=0）
+  MeasRig r3;
+  MeasureOutput o3;
+  for (int i = 0; i < 3; ++i) o3 = r3.tick();
+  TEST_ASSERT_EQUAL_INT(0, o3.id);
+}
+
+void test_measure_tip_clear_flow() {
+  MeasRig r;
+  // 流れの前は true（一度も流していない）
+  MeasureOutput o;
+  for (int i = 0; i < 3; ++i) o = r.tick();
+  TEST_ASSERT_TRUE(o.tip_clear);
+  r.deploy();
+  TEST_ASSERT_TRUE(r.mout.tip_clear);  // 流す前も true
+  r.range_mm = 500;
+  r.start();
+  TEST_ASSERT_TRUE(r.mout.tip_clear);  // lower の間は先端を下げていないので true
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  // contact の途中（下げたまま）は false
+  for (int i = 0; i < 5; ++i) o = r.tick();
+  TEST_ASSERT_FALSE(o.tip_clear);
+  // tip_up で戻しきったら true
+  r.contact = true;
+  r.tick();
+  r.contact = false;
+  for (int i = 0; i < 30 && r.mout.phase != MeasPhase::RAISE_BACK; ++i) r.tick();
+  assert_phase(MeasPhase::RAISE_BACK, r.mout);
+  TEST_ASSERT_TRUE(r.mout.tip_clear);
+  // raise_back の間も true のまま
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  TEST_ASSERT_TRUE(o.tip_clear);
+}
+
+void test_measure_tip_clear_stop_mid_contact_then_manual_up() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  for (int i = 0; i < 5; ++i) r.tick();
+  TEST_ASSERT_FALSE(r.mout.tip_clear);  // 下げたまま
+  const int lowered_steps = r.tout.steps;
+  // contact の途中で stop すると false のまま（上げ戻さない）
+  const UiMsg stop = ui_msg(UiKind::STOP);
+  MeasureOutput o = r.tick(&stop);
+  assert_phase(MeasPhase::IDLE, o);
+  TEST_ASSERT_FALSE(o.tip_clear);
+  for (int i = 0; i < 5; ++i) {
+    o = r.tick();
+    TEST_ASSERT_FALSE(o.tip_clear);  // 止めたあとも false のまま
+  }
+  // 人が腕の画面の寸動で先端を上げる。下げた歩数を戻した直前は false、直後は true
+  UiMsg down;
+  down.kind = UiKind::TIP;
+  down.tip_down = true;
+  (void)down;
+  UiMsg up;
+  up.kind = UiKind::TIP;
+  up.tip_down = false;
+  r.tick(&up);  // 先端を上げる向きの寸動
+  // 上げきるまでの残り歩数を 1 ずつ戻す。戻しきる直前は false、戻しきった時点で true
+  bool was_false = false;
+  bool saw_true = false;
+  for (int i = 0; i < 40 && !saw_true; ++i) {
+    o = r.tick(&up);
+    if (!o.tip_clear) was_false = true;
+    if (o.tip_clear) saw_true = true;
+  }
+  TEST_ASSERT_TRUE(was_false);  // 戻しきる直前は false
+  TEST_ASSERT_TRUE(saw_true);   // 戻した時点で true
+  TEST_ASSERT_TRUE(r.tout.steps <= lowered_steps);  // 下げた歩数（それ以上）に戻している
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -1659,6 +2716,10 @@ int main() {
   RUN_TEST(test_lift_out_three_values);
   RUN_TEST(test_decode_ui_kinds);
   RUN_TEST(test_decode_lift_state_arm);
+  RUN_TEST(test_decode_pc_kinds_and_measure_range);
+  RUN_TEST(test_decode_lift_state_full);
+  RUN_TEST(test_encode_lift_commands);
+  RUN_TEST(test_encode_ui_state_includes_pc_and_meas);
   RUN_TEST(test_encode_hello_and_arm);
   RUN_TEST(test_encode_ui_state);
   RUN_TEST(test_angle_median_rejects_spike);
@@ -1704,6 +2765,33 @@ int main() {
   RUN_TEST(test_tip_moving_rejects_equip_in_fault);
   RUN_TEST(test_tip_steps_count_while_moving);
   RUN_TEST(test_encode_ui_state_includes_tip);
+  RUN_TEST(test_pc_hello_before_discard_and_pc_link);
+  RUN_TEST(test_stowed_two_forms_and_deployed_and_meas_ready);
+  RUN_TEST(test_pc_goto_moves_with_pc_ping_only);
+  RUN_TEST(test_pc_link_boundary);
+  RUN_TEST(test_measure_rejected_conditions);
+  RUN_TEST(test_measure_lower_confirm_boundary);
+  RUN_TEST(test_measure_lower_range_reset_and_none_keeps_lowering);
+  RUN_TEST(test_measure_lower_max_not_reached_and_boundary);
+  RUN_TEST(test_measure_contact_saved_tip_up_done);
+  RUN_TEST(test_measure_no_contact_at_tip_max);
+  RUN_TEST(test_measure_raise_back_goto_fault);
+  RUN_TEST(test_measure_abort_pc_stop);
+  RUN_TEST(test_measure_abort_ui_stop);
+  RUN_TEST(test_measure_abort_estop);
+  RUN_TEST(test_measure_abort_arm_fault);
+  RUN_TEST(test_measure_abort_pc_link);
+  RUN_TEST(test_measure_abort_lift_state_stale);
+  RUN_TEST(test_measure_abort_owner_lost);
+  RUN_TEST(test_measure_rejects_drum_equip_tip_during);
+  RUN_TEST(test_measure_hve_like_fake_full_flow);
+  RUN_TEST(test_measure_contact_owner_null_continues);
+  RUN_TEST(test_measure_contact_owner_other_aborts);
+  RUN_TEST(test_measure_lower_owner_other_aborts);
+  RUN_TEST(test_measure_two_flows_in_a_row);
+  RUN_TEST(test_measure_id_in_state_accepted_and_rejected);
+  RUN_TEST(test_measure_tip_clear_flow);
+  RUN_TEST(test_measure_tip_clear_stop_mid_contact_then_manual_up);
   RUN_TEST(test_gp2y0e03_basic);
   RUN_TEST(test_gp2y0e03_near_lower_boundary);
   RUN_TEST(test_gp2y0e03_upper_boundary);

@@ -18,6 +18,9 @@ struct TipInput {
   ArmEquip equip;                 // 付いている機器（§11.1）
   ArmState arm_state = ArmState::BOOT;  // 腕の状態（ArmMachine の出力）
   double drum_duty = 0.0;               // ドラムの出力（ArmMachine の出力。0 でない間は先端は動かない）
+  bool measure_active = false;          // 測定の流れの間か（前回の MeasureMachine の出力。§13.2。
+                                        // 画面からの寸動は受けず、measure_dir で動く）
+  int measure_dir = 0;                  // 測定の流れが指示した先端の向き（+1=下げる、-1=上げる、0=止める）
   int steps_elapsed = 0;  // HAL のタイマが進めた歩数（前回の step() から今まで。符号つき）
 };
 

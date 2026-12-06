@@ -111,7 +111,48 @@ function canSendEquip(state) {
   const s = state && state.state;
   if (s === 'PRECHECK' || s === 'MOVING') return false;
   if (state && state.tip && state.tip.dir !== null && state.tip.dir !== undefined) return false;
+  if (isMeasuring(state)) return false;  // 測定の流れの間も受けない（§13.2。ファーム側）
   return true;
+}
+
+/* --- 本システムからの指示と測定の流れ（詳細設計 §13） --- */
+
+// 測定の流れの間か（phase が idle でないか）
+function isMeasuring(state) {
+  return !!(state && state.meas && state.meas.phase && state.meas.phase !== 'idle');
+}
+
+const MEAS_PHASE_TEXT = {
+  idle: '待機',
+  lower: '大まかに下げる',
+  contact: '先端で当てる',
+  saved: '値の保存',
+  tip_up: '先端を上げる',
+  raise_back: '昇降機を上げ戻す',
+};
+
+function measPhaseText(phase) {
+  return MEAS_PHASE_TEXT[phase] || '—';
+}
+
+const MEAS_RESULT_TEXT = {
+  done: '測れました',
+  not_reached: '届かず（下げる量の上限）',
+  no_contact: '当たらず（先端の上限）',
+  stopped: '止めました',
+  fault: '故障で止めました',
+  rejected: '受け付けられませんでした',
+};
+
+function measResultText(result) {
+  if (!result) return '—';
+  return MEAS_RESULT_TEXT[result] || result;
+}
+
+// 測定の流れの間はドラム（展開・格納・起こす・格納する・寸動）のご操作を
+// 受けない（§13.2。ファーム側。画面は補助）。止める・非常停止は受け付ける
+function canSendDrum(state) {
+  return !isMeasuring(state);
 }
 
 function holdKindMessage(kind, dir) {
@@ -232,6 +273,7 @@ const REASON_TEXT = {
   OVER_RAISE: '展開位置のスイッチが無い（角度が水平を少し越えた）',
   LIFT_LINK: '昇降部との通信が切れた',
   UI_LINK: '画面との通信が切れた',
+  PC_LINK: '本システムとの通信が切れた',
 };
 
 function reasonText(reason) {
@@ -276,6 +318,35 @@ function render(state) {
   if (liftBadge) {
     liftBadge.textContent = '昇降部 link ' + triText(state.link) + ' / out ' + triText(state.out);
   }
+  const pcBadge = document.getElementById('bPc');
+  if (pcBadge) {
+    pcBadge.textContent = '本システム ' + (state.pc_link ? '接続中' : '切れ');
+    pcBadge.className = 'badge' + (state.pc_link ? ' ok' : ' ng');
+  }
+  setText('stStowed', state.stowed ? '格納し終えています' : '格納していません');
+  setText('stDeployed', state.deployed ? '展開しています' : '展開していません');
+  const meas = state.meas || {};
+  setText('measPhase', measPhaseText(meas.phase));
+  setText('measResult', measResultText(meas.result));
+  setText('measReason', meas.reason || '—');
+  setText('measStart', meas.start_height_mm === undefined ? '—' : String(meas.start_height_mm) + ' mm');
+  setText('measLowered', meas.lowered_mm === undefined ? '—' : String(meas.lowered_mm) + ' mm');
+  setText('measTipSteps', meas.tip_steps === undefined ? '—' : String(meas.tip_steps));
+  setText('measId', meas.id === null || meas.id === undefined ? '—' : String(meas.id));
+  setText('measTipClear', meas.tip_clear === undefined ? '—' : (meas.tip_clear ? '上がっています' : '下がったまま'));
+  // 測定の流れの間はドラムのボタンと先端のボタンを押せなくする（判定はファーム側 §13.2）
+  const drumOk = canSendDrum(state);
+  for (const id of ['btnDeploy', 'btnStow', 'holdRaise', 'holdStow', 'jogUp', 'jogDown']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !drumOk;
+  }
+  const measNote = document.getElementById('measNote');
+  if (measNote) {
+    measNote.textContent = isMeasuring(state)
+      ? '測定の流れの間は、ドラムと先端のボタンは押せません（止める・非常停止は受け付けます）。'
+      : '';
+    measNote.className = 'stopbar' + (isMeasuring(state) ? ' warn' : '');
+  }
   // 先端の欄（§12.5）。tip_drive オフならボタンを押せなくする
   const tip = state.tip || {};
   setText('tipState', tip.dir || '止まっている');
@@ -292,7 +363,7 @@ function render(state) {
   if (tipCard) tipCard.style.opacity = tipDriven === false ? '0.55' : '';
   for (const id of ['tipUp', 'tipDown']) {
     const btn = document.getElementById(id);
-    if (btn) btn.disabled = tipDriven === false;
+    if (btn) btn.disabled = tipDriven === false || !canSendDrum(state);
   }
   // 付いていない機器の上端の表示（§11.4）。全部付いていなければ色を変えて出し続ける
   const banner = document.getElementById('equipBanner');
@@ -408,6 +479,7 @@ if (typeof module !== 'undefined' && module.exports) {
     clearMessage, calMessage, pingMessage, tipMessage, tipContactText, tipRangeText,
     holdKindMessage, equipMessage,
     EQUIP_KEYS, EQUIP_LABELS, missingEquip, missingEquipText, canSendEquip,
+    isMeasuring, measPhaseText, measResultText, canSendDrum,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
   };
