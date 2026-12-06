@@ -65,7 +65,7 @@ def arm_status_from_state(state: Optional[dict], received_ms: Optional[float],
     mid = meas.get("id")
     meas_id = int(mid) if isinstance(mid, (int, float)) and not isinstance(mid, bool) else None
     tip_clear = meas.get("tip_clear")
-    tip_clear = bool(tip_clear) if isinstance(tip_clear, bool) else True
+    tip_clear = bool(tip_clear) if isinstance(tip_clear, bool) else False
     touched = meas.get("touched")
     meas_touched = bool(touched) if isinstance(touched, bool) else None
     tip = state.get("tip")
@@ -153,8 +153,10 @@ class WsArmPort(ArmCtlPort):
 
     # --- 送り列 ---
     def _enqueue(self, msg: Dict) -> None:
+        # つないでいない間の指示は積まない（つなぎ直したあと古い指示が届く危険）。
+        # 腕の制御器はつながりが切れると PC_LINK で自分で止まるので stop も積まない。
         with self._lock:
-            if not self._closed:
+            if not self._closed and self._state_ms is not None:
                 self._outbox.append(msg)
 
     def _drain_outbox(self, conn: _WsConnection) -> None:
@@ -175,6 +177,9 @@ class WsArmPort(ArmCtlPort):
             conn: Optional[_WsConnection] = None
             try:
                 conn = _WsConnection(self._host, self._port, "/ws/pc")
+                # つなぎ直した直後の hello の前に、古い送り列を空にする（切れている間の指示は送らない）
+                with self._lock:
+                    self._outbox = []
                 conn.send_text(json.dumps({"t": "hello", "name": MODULE_NAME}))
                 connected_ms = _now_ms()
                 with self._lock:

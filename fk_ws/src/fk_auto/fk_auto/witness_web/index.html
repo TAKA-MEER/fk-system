@@ -47,12 +47,8 @@
     fetch('/api/witness').then(function (r) { return r.json(); }).then(function (data) {
       var v = data.view;
       defaults = data.defaults || {};
-      if (document.getElementById('raiseHeight').value === '') {
-        document.getElementById('raiseHeight').value =
-          defaults.witness_raise_height_mm || '';
-      }
-      document.getElementById('rangeTarget').value =
-        defaults.witness_range_target_mm;
+      # 昇降機を上げる高さは既定が無い（DetailedDesign-witness.md §5）。入力欄は空のまま（毎回入れる）。
+      document.getElementById('rangeTarget').value = defaults.witness_range_target_mm;
       document.getElementById('lowerMax').value = defaults.witness_lower_max_mm;
       var html = witnessLines(v).join('\n');
       box.textContent = html;

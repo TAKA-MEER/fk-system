@@ -12,8 +12,7 @@ from fk_auto.witness_web import start_witness_web, validate_start_payload
 
 LIMITS = {'raise_max_mm': 2500.0, 'range_min_mm': 60.0, 'range_max_mm': 400.0,
           'lower_min_mm': 1.0, 'lower_max_mm': 600.0}
-DEFAULTS = {'witness_raise_height_mm': 1000.0, 'witness_range_target_mm': 180.0,
-            'witness_lower_max_mm': 400.0, 'th_rosbridge_port': 9090}
+DEFAULTS = {'witness_range_target_mm': 180.0, 'witness_lower_max_mm': 400.0, 'th_rosbridge_port': 9090}
 
 
 def _post(url, body):

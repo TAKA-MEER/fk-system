@@ -35,6 +35,8 @@ class FakeArmServer:
         self.texts = []
         self._lock = threading.Lock()
         self._stop = False
+        self._hold = False
+        self._conn = None
         self._state = self.default_state()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -74,8 +76,34 @@ class FakeArmServer:
         with self._lock:
             return next((m for m in self.texts if m.get("t") == "measure"), None)
 
+    def count(self, t):
+        with self._lock:
+            return sum(1 for m in self.texts if m.get("t") == t)
+
+    def drop_and_hold(self):
+        """今の接続を切って、新しい接続も受けない。切れている間に積まれた指示が
+        つなぎ直したあと届かないことを見る。"""
+        with self._lock:
+            conn = self._conn
+            self._hold = True
+        if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            conn.close()
+
+    def resume(self):
+        with self._lock:
+            self._hold = False
+
     def _run(self):
         while not self._stop:
+            with self._lock:
+                hold = self._hold
+            if hold:
+                time.sleep(0.05)
+                continue
             try:
                 conn, _ = self._srv.accept()
             except socket.timeout:
@@ -85,6 +113,8 @@ class FakeArmServer:
             self._handle(conn)
 
     def _handle(self, sock):
+        with self._lock:
+            self._conn = sock
         sock.settimeout(0.05)
         buf = b""
         while not self._stop:
@@ -183,6 +213,14 @@ class FakeArmServer:
 
     def close(self):
         self._stop = True
+        with self._lock:
+            self._hold = False
+            conn = self._conn
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
         try:
             self._srv.close()
         except OSError:
@@ -256,6 +294,20 @@ def test_map_missing_and_stale():
     assert st is not None and st.state is None and st.meas_phase == "idle" and st.stowed is None
 
 
+def test_map_tip_clear_missing_or_not_bool_is_false():
+    # 分からないときは先端が上がっていないとみなす（meas.tip_clear が無い・bool でないときは False）
+    base = {"t": "state"}
+    st = arm_status_from_state(base, 0.0, 0.0, 500)
+    assert st is not None and st.tip_clear is False
+
+    for bad in (None, 0, 1, "yes", 0.0, []):
+        s = _state(meas={"phase": "idle", "result": None, "reason": None,
+                         "id": None, "tip_clear": bad, "touched": None})
+        st = arm_status_from_state(s, 0.0, 0.0, 500)
+        assert st is not None
+        assert st.tip_clear is False, bad
+
+
 # ---------------------------------------------------------------------------
 # 偽の腕の制御器相手の結合
 # ---------------------------------------------------------------------------
@@ -283,6 +335,8 @@ def test_goto_measure_stop_stow_confirm():
     port = _make_port(srv.port)
     try:
         assert _wait_until(lambda: srv.got("hello"))
+        # 繋がって状態が出てから積んだ指示は届く（つないでいない間の指示は捨てる）
+        assert _wait_until(lambda: port.status() is not None)
         port.goto("deploy")
         assert _wait_until(lambda: srv.got("goto"))
         port.measure(180.0, 400.0, 3)
@@ -293,6 +347,38 @@ def test_goto_measure_stop_stow_confirm():
         assert _wait_until(lambda: srv.got("stop"))
         port.stow_confirm()
         assert _wait_until(lambda: srv.got("stow_confirm"))
+    finally:
+        port.close()
+        srv.close()
+
+
+def test_disconnected_goto_is_not_delivered_after_reconnect():
+    """つなぎ直したあと古い指示（goto・measure・stop）が hello の直後に届かないこと。
+    繋がっている間に積んだ goto は届く（test_goto_measure_stop_stow_confirm）。"""
+    srv = FakeArmServer()
+    port = _make_port(srv.port)
+    try:
+        assert _wait_until(lambda: srv.got("hello"))
+        assert _wait_until(lambda: port.status() is not None)
+        hellos_before = srv.count("hello")
+        # 切る（新しい接続も受けない）
+        srv.drop_and_hold()
+        assert _wait_until(lambda: port.status() is None)
+        # 切れている間に積む指示（捨てるべきもの）
+        port.goto("deploy")
+        port.measure(180.0, 400.0, 9)
+        port.stop()
+        port.stow_confirm()
+        time.sleep(0.3)
+        # つなぎ直す
+        srv.resume()
+        assert _wait_until(lambda: srv.count("hello") >= hellos_before + 1)
+        assert _wait_until(lambda: port.status() is not None)
+        time.sleep(0.5)
+        assert not srv.got("goto")
+        assert not srv.got("measure")
+        assert not srv.got("stop")
+        assert not srv.got("stow_confirm")
     finally:
         port.close()
         srv.close()

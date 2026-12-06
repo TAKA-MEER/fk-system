@@ -101,8 +101,9 @@ def yaw_of(q) -> float:
 class RosThPort(ThPort):
     """th の口。/measure/command は非同期で呼び、返事は溜めて poll_replies で渡す（待って塞がない）。"""
 
-    def __init__(self, node: Node):
+    def __init__(self, node: Node, subscribe_map: bool = True):
         self._node = node
+        self._subscribe_map = bool(subscribe_map)
         self._status: Optional[core.ThStatus] = None
         self._grid: Optional[core.Grid] = None
         self._replies: List[ThReply] = []
@@ -110,7 +111,9 @@ class RosThPort(ThPort):
         self._clearances: List["ClearanceResult"] = []
         node.create_subscription(MeasureStatus, '/measure/status', self._on_status, QOS_STATUS)
         node.create_subscription(MeasureResult, '/measure/result', self._on_result, QOS_RESULT)
-        node.create_subscription(OccupancyGrid, '/map', self._on_map, QOS_MAP)
+        # お立会試験の流れは地図を使わない（DetailedDesign-witness.md §2.1）ので、WitnessRunner 用では /map を購読しない
+        if self._subscribe_map:
+            node.create_subscription(OccupancyGrid, '/map', self._on_map, QOS_MAP)
         self._cli = node.create_client(MeasureCommand, '/measure/command')
         self._clear_cli = node.create_client(CheckArmClearance, '/measure/check_arm_clearance')
 
@@ -134,6 +137,8 @@ class RosThPort(ThPort):
         return self._status
 
     def grid(self):
+        if not self._subscribe_map:
+            return None
         return self._grid
 
     def send(self, command_id, command, map_instance_id='', x=0.0, y=0.0, yaw=0.0,
@@ -282,7 +287,7 @@ class AutoRunner(Node):
         # 腕の口が無いときは None のまま（関門が何も通さず、仮の流れは動かない）。
         # th の口は WitnessRunner 専用に もう 1 本持つ。返事・結果を取る口は使い分けが
         # 必要で、同じ口を Runner と分けると Runner の drain が先に結果を吸ってしまう。
-        self._th_witness = RosThPort(self)
+        self._th_witness = RosThPort(self, subscribe_map=False)
         self._inbox: "queue.Queue" = queue.Queue()
         self.witness = WitnessRunner(self._th_witness, lift, arm_ctl, runner=self.runner, params=self._cp,
                                      command_id_prefix=_startup_prefix())
@@ -306,7 +311,7 @@ class AutoRunner(Node):
             return
         host = str(self.get_parameter('fk_web_host').value)
         defaults = {
-            'witness_raise_height_mm': 1000.0,
+            # witness_raise_height_mm は無い（DetailedDesign-witness.md §5：既定なし。画面で毎回入れる）
             'witness_range_target_mm': float(self._cp.witness_range_target_mm),
             'witness_lower_max_mm': float(self._cp.witness_lower_max_mm),
             'th_rosbridge_port': int(self.get_parameter('th_rosbridge_port').value),
