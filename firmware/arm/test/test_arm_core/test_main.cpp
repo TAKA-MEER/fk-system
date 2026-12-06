@@ -742,24 +742,34 @@ void test_decode_pc_kinds_and_measure_range() {
   TEST_ASSERT_TRUE(decode_pc("{\"t\":\"goto\",\"pos\":\"stow\"}", &m));
   TEST_ASSERT_FALSE(m.to_deploy);
   TEST_ASSERT_TRUE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
   TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::MEASURE), static_cast<int>(m.kind));
+  TEST_ASSERT_EQUAL_INT(7, m.id);
   TEST_ASSERT_EQUAL_INT(180, m.range_target_mm);
   TEST_ASSERT_EQUAL_INT(400, m.lower_max_mm);
   // 数の範囲の境界（§13.4。手で書いた期待値）
   TEST_ASSERT_TRUE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":60,\"lower_max_mm\":1}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":60,\"lower_max_mm\":1}", &m));
   TEST_ASSERT_TRUE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":400,\"lower_max_mm\":600}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":400,\"lower_max_mm\":600}", &m));
   TEST_ASSERT_FALSE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":59,\"lower_max_mm\":400}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":59,\"lower_max_mm\":400}", &m));
   TEST_ASSERT_FALSE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":401,\"lower_max_mm\":400}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":401,\"lower_max_mm\":400}", &m));
   TEST_ASSERT_FALSE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":0}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":0}", &m));
   TEST_ASSERT_FALSE(decode_pc(
-      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":601}", &m));
-  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"measure\",\"range_target_mm\":180}", &m));
+      "{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180,\"lower_max_mm\":601}", &m));
+  TEST_ASSERT_FALSE(decode_pc("{\"t\":\"measure\",\"id\":7,\"range_target_mm\":180}", &m));
+  // id が無い・正の整数でない measure は読まない（§13.1）
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":0,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":-3,\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
+  TEST_ASSERT_FALSE(decode_pc(
+      "{\"t\":\"measure\",\"id\":\"7\",\"range_target_mm\":180,\"lower_max_mm\":400}", &m));
   TEST_ASSERT_TRUE(decode_pc("{\"t\":\"stop\"}", &m));
   TEST_ASSERT_EQUAL_INT(static_cast<int>(PcKind::STOP), static_cast<int>(m.kind));
   TEST_ASSERT_TRUE(decode_pc("{\"t\":\"estop\"}", &m));
@@ -846,6 +856,14 @@ void test_encode_ui_state_includes_pc_and_meas() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"start_height_mm\":1500"));
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"lowered_mm\":120"));
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_steps\":0"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"id\":null"));  // まだ measure が無い（§13.1）
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_clear\":true"));
+  st.meas_id = 7;
+  st.meas_tip_clear = false;
+  n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"id\":7"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"tip_clear\":false"));
   st.meas_result = "done";
   st.meas_reason = "NONE";
   n = encode_ui_state(st, buf, sizeof(buf));
@@ -1799,9 +1817,10 @@ struct MeasRig {
     m.kind = kind;
     return m;
   }
-  PcMsg measure_msg(int target = 180, int lower_max = 400) {
+  PcMsg measure_msg(int target = 180, int lower_max = 400, int id = 7) {
     PcMsg m;
     m.kind = PcKind::MEASURE;
+    m.id = id;
     m.range_target_mm = target;
     m.lower_max_mm = lower_max;
     return m;
@@ -1938,8 +1957,8 @@ struct MeasRig {
   }
 
   // 測定の流れを始める（既定の例は距離 180 mm・上限 400 mm）
-  MeasureOutput start(int target = 180, int lower_max = 400) {
-    PcMsg m = measure_msg(target, lower_max);
+  MeasureOutput start(int target = 180, int lower_max = 400, int id = 7) {
+    PcMsg m = measure_msg(target, lower_max, id);
     return tick(nullptr, &m);
   }
 };
@@ -2571,6 +2590,101 @@ void test_measure_two_flows_in_a_row() {
   assert_result(MeasResult::DONE, r.mout);
 }
 
+// --- 差し戻し 2 回目（measure の id・tip_clear）---
+
+void test_measure_id_in_state_accepted_and_rejected() {
+  // 受けた measure の id が状態に返る
+  MeasRig r;
+  r.deploy();
+  MeasureOutput o = r.start(180, 400, 7);
+  TEST_ASSERT_EQUAL_INT(7, o.id);
+  assert_phase(MeasPhase::LOWER, o);
+  // 拒んだ measure の id も状態に返る（deployed でない）
+  MeasRig r2;
+  for (int i = 0; i < 10; ++i) r2.tick();
+  MeasureOutput o2 = r2.start(180, 400, 42);
+  assert_result(MeasResult::REJECTED, o2);
+  TEST_ASSERT_EQUAL_INT(42, o2.id);
+  // まだ measure が無い間は null（id=0）
+  MeasRig r3;
+  MeasureOutput o3;
+  for (int i = 0; i < 3; ++i) o3 = r3.tick();
+  TEST_ASSERT_EQUAL_INT(0, o3.id);
+}
+
+void test_measure_tip_clear_flow() {
+  MeasRig r;
+  // 流れの前は true（一度も流していない）
+  MeasureOutput o;
+  for (int i = 0; i < 3; ++i) o = r.tick();
+  TEST_ASSERT_TRUE(o.tip_clear);
+  r.deploy();
+  TEST_ASSERT_TRUE(r.mout.tip_clear);  // 流す前も true
+  r.range_mm = 500;
+  r.start();
+  TEST_ASSERT_TRUE(r.mout.tip_clear);  // lower の間は先端を下げていないので true
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  // contact の途中（下げたまま）は false
+  for (int i = 0; i < 5; ++i) o = r.tick();
+  TEST_ASSERT_FALSE(o.tip_clear);
+  // tip_up で戻しきったら true
+  r.contact = true;
+  r.tick();
+  r.contact = false;
+  for (int i = 0; i < 30 && r.mout.phase != MeasPhase::RAISE_BACK; ++i) r.tick();
+  assert_phase(MeasPhase::RAISE_BACK, r.mout);
+  TEST_ASSERT_TRUE(r.mout.tip_clear);
+  // raise_back の間も true のまま
+  r.goto_status = "ARRIVED";
+  o = r.tick();
+  assert_phase(MeasPhase::IDLE, o);
+  TEST_ASSERT_TRUE(o.tip_clear);
+}
+
+void test_measure_tip_clear_stop_mid_contact_then_manual_up() {
+  MeasRig r;
+  r.deploy();
+  r.range_mm = 500;
+  r.start();
+  r.range_mm = 180;
+  for (int i = 0; i < 3; ++i) r.tick();
+  assert_phase(MeasPhase::CONTACT, r.mout);
+  for (int i = 0; i < 5; ++i) r.tick();
+  TEST_ASSERT_FALSE(r.mout.tip_clear);  // 下げたまま
+  const int lowered_steps = r.tout.steps;
+  // contact の途中で stop すると false のまま（上げ戻さない）
+  const UiMsg stop = ui_msg(UiKind::STOP);
+  MeasureOutput o = r.tick(&stop);
+  assert_phase(MeasPhase::IDLE, o);
+  TEST_ASSERT_FALSE(o.tip_clear);
+  for (int i = 0; i < 5; ++i) {
+    o = r.tick();
+    TEST_ASSERT_FALSE(o.tip_clear);  // 止めたあとも false のまま
+  }
+  // 人が腕の画面の寸動で先端を上げる。下げた歩数を戻した直前は false、直後は true
+  UiMsg down;
+  down.kind = UiKind::TIP;
+  down.tip_down = true;
+  (void)down;
+  UiMsg up;
+  up.kind = UiKind::TIP;
+  up.tip_down = false;
+  r.tick(&up);  // 先端を上げる向きの寸動
+  // 上げきるまでの残り歩数を 1 ずつ戻す。戻しきる直前は false、戻しきった時点で true
+  bool was_false = false;
+  bool saw_true = false;
+  for (int i = 0; i < 40 && !saw_true; ++i) {
+    o = r.tick(&up);
+    if (!o.tip_clear) was_false = true;
+    if (o.tip_clear) saw_true = true;
+  }
+  TEST_ASSERT_TRUE(was_false);  // 戻しきる直前は false
+  TEST_ASSERT_TRUE(saw_true);   // 戻した時点で true
+  TEST_ASSERT_TRUE(r.tout.steps <= lowered_steps);  // 下げた歩数（それ以上）に戻している
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -2675,6 +2789,9 @@ int main() {
   RUN_TEST(test_measure_contact_owner_other_aborts);
   RUN_TEST(test_measure_lower_owner_other_aborts);
   RUN_TEST(test_measure_two_flows_in_a_row);
+  RUN_TEST(test_measure_id_in_state_accepted_and_rejected);
+  RUN_TEST(test_measure_tip_clear_flow);
+  RUN_TEST(test_measure_tip_clear_stop_mid_contact_then_manual_up);
   RUN_TEST(test_gp2y0e03_basic);
   RUN_TEST(test_gp2y0e03_near_lower_boundary);
   RUN_TEST(test_gp2y0e03_upper_boundary);

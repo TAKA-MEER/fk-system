@@ -142,6 +142,8 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
   if (phase_ == MeasPhase::IDLE) {
     // --- 測定の流れを始める指示（§13.2「受けるとき」）---
     if (in.pc.kind == PcKind::MEASURE) {
+      // 受けた・拒んだどちらの measure の id も状態に返す（§13.1。まだ無ければ null）
+      last_measure_id_ = in.pc.id;
       if (!in.deployed) {
         result_ = MeasResult::REJECTED;
         set_reason("not_deployed");
@@ -169,6 +171,8 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
         lowered_mm_ = 0;
         confirm_count_ = 0;
         ++press_;
+        have_flow_ = true;
+        tip_baseline_steps_ = in.tip_steps;  // 下げた歩数を測る戻し先（tip_clear の基準）
         saw_owner_arm_ = false;  // 新しい press のたびに見た印を戻す（差し戻し）
         phase_ = MeasPhase::LOWER;
         push_cmd(&out, LiftCmdKind::HOLD_DOWN, cfg_.meas_lower_speed, 0);
@@ -278,6 +282,10 @@ MeasureOutput MeasureMachine::step(const MeasureInput& in) {
   out.reason = reason_;
   out.start_height_mm = start_height_mm_;
   out.lowered_mm = lowered_mm_;
+  out.id = last_measure_id_;
+  // tip_clear（§13.1）: 一度も流していない、または下げた歩数をすべて戻している
+  // （上げすぎても true）。やめたあと先端が下がったままなら false のまま
+  out.tip_clear = !have_flow_ || in.tip_steps <= tip_baseline_steps_;
   // 表示の tip_steps は contact で下げた歩数（tip_up で戻す量）
   out.tip_steps = (phase_ == MeasPhase::CONTACT)
                       ? (in.tip_steps - contact_start_steps_)

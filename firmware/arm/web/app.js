@@ -332,6 +332,8 @@ function render(state) {
   setText('measStart', meas.start_height_mm === undefined ? '—' : String(meas.start_height_mm) + ' mm');
   setText('measLowered', meas.lowered_mm === undefined ? '—' : String(meas.lowered_mm) + ' mm');
   setText('measTipSteps', meas.tip_steps === undefined ? '—' : String(meas.tip_steps));
+  setText('measId', meas.id === null || meas.id === undefined ? '—' : String(meas.id));
+  setText('measTipClear', meas.tip_clear === undefined ? '—' : (meas.tip_clear ? '上がっています' : '下がったまま'));
   // 測定の流れの間はドラムのボタンと先端のボタンを押せなくする（判定はファーム側 §13.2）
   const drumOk = canSendDrum(state);
   for (const id of ['btnDeploy', 'btnStow', 'holdRaise', 'holdStow', 'jogUp', 'jogDown']) {

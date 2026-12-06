@@ -728,6 +728,8 @@ void loop() {
       state.meas_start_height_mm = g_last_meas.start_height_mm;
       state.meas_lowered_mm = g_last_meas.lowered_mm;
       state.meas_tip_steps = g_last_meas.tip_steps;
+      state.meas_id = g_last_meas.id;
+      state.meas_tip_clear = g_last_meas.tip_clear;
       char text[1024];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {

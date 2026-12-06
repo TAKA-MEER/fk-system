@@ -76,6 +76,8 @@ struct MeasureOutput {
   int start_height_mm = 0;       // 測定の流れを始めたときの高さ（mm）
   int lowered_mm = 0;            // 下げた量（mm。始めの高さから今の高さを引いたもの）
   int tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
+  int id = 0;                    // 最後に受けた・拒んだ measure の id（0 は nullptr＝null）
+  bool tip_clear = true;         // 先端が上がっているか（下げた歩数をすべて戻しているか §13.1）
   int tip_dir = 0;               // 先端の向き。+1=下げる、-1=上げる、0=止まっている（TipMachine の §12.1 の仮）
   bool tip_moving = false;       // 先端が動いているか
   LiftCmd cmds[3];               // 昇降部へ送る命令（最大 3 件。やめるときは stop → release の順。
@@ -105,6 +107,9 @@ class MeasureMachine {
   void set_reason(const char* reason);
   int range_target_mm_ = 0;
   int lower_max_mm_ = 0;
+  int last_measure_id_ = 0;      // 最後に受けた・拒んだ measure の id（0 はまだ無い）
+  bool have_flow_ = false;       // 測定の流れを一度でも受けたか（tip_clear の基準に使う）
+  int tip_baseline_steps_ = 0;   // 測定の流れを始めたときの先端の歩数（tip_clear の戻し先）
   int start_height_mm_ = 0;
   int lowered_mm_ = 0;
   int confirm_count_ = 0;

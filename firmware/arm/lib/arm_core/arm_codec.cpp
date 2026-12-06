@@ -191,7 +191,12 @@ bool decode_pc(const char* text, PcMsg* out) {
       return false;
     }
   } else if (has_type(obj, "measure")) {
-    // §13.1: 数は範囲の外なら受けない（読めない扱いにし、捨てる）
+    // §13.1: id は本システムが指示ごとに増やす正の整数。無い・正の整数でないものは読まない
+    if (!obj["id"].is<int>() || obj["id"].as<int>() <= 0) {
+      return false;
+    }
+    msg.id = obj["id"].as<int>();
+    // 数は範囲の外なら受けない（読めない扱いにし、捨てる）
     if (!obj["range_target_mm"].is<int>() || !obj["lower_max_mm"].is<int>()) {
       return false;
     }
@@ -388,5 +393,11 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   meas["start_height_mm"] = state.meas_start_height_mm;
   meas["lowered_mm"] = state.meas_lowered_mm;
   meas["tip_steps"] = state.meas_tip_steps;
+  if (state.meas_id > 0) {
+    meas["id"] = state.meas_id;
+  } else {
+    meas["id"] = nullptr;
+  }
+  meas["tip_clear"] = state.meas_tip_clear;
   return finish(doc, out, out_size);
 }

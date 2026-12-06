@@ -60,6 +60,7 @@ enum class PcKind : int {
 struct PcMsg {
   PcKind kind = PcKind::NONE;
   bool to_deploy = false;  // goto: true=deploy（90°）、false=stow
+  int id = 0;              // measure の指示ごとの id（本システムが指示ごとに増やす正の整数 §13.1）
   int range_target_mm = 0; // measure の距離の目標（ARM_MEAS_RANGE_TARGET_MIN〜MAX の範囲のときだけ読む）
   int lower_max_mm = 0;    // measure の下げる量の上限（1〜ARM_MEAS_LOWER_MAX_MM の範囲のときだけ読む）
 };
@@ -140,6 +141,8 @@ struct UiState {
   const char* meas_phase = "idle";    // idle／lower／contact／saved／tip_up／raise_back
   const char* meas_result = nullptr;  // nullptr＝null。done／not_reached／no_contact／stopped／fault／rejected
   const char* meas_reason = nullptr;  // 結果の理由（無ければ nullptr＝null）
+  int meas_id = 0;                    // 最後に受けた・拒んだ measure の id（0 は nullptr＝null）
+  bool meas_tip_clear = true;         // 先端が上がっているか（下げた歩数をすべて戻しているか §13.1）
   int meas_start_height_mm = 0;       // 測定の流れを始めたときの高さ（mm）
   int meas_lowered_mm = 0;            // 下げた量（mm。始めの高さから今の高さを引いたもの）
   int meas_tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
