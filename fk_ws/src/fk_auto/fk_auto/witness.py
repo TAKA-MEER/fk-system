@@ -112,6 +112,8 @@ class WitnessRunner:
         self._lift_sent = False
         self._arm_sent = False
         self._measure_sent = False
+        self._meas_id_seq = 0
+        self._current_meas_id: Optional[int] = None
         self._done_id: Optional[str] = None
         self._done_sent = False
         self._done_received = False
@@ -142,6 +144,9 @@ class WitnessRunner:
             lift_home_failed=self._lift_home_failed, side=self._side)
 
     def _message(self) -> str:
+        if (self._phase == "HALT" and self._halted_phase == "MEASURE"
+                and self._snap.arm is not None and self._snap.arm.tip_clear is False):
+            return "腕の画面で先端を上げてから「続ける」"
         if self._blocked_message:
             return self._blocked_message
         if self._finished:
@@ -204,7 +209,12 @@ class WitnessRunner:
         hp = self._halted_phase
         self._halt_reason = ""
         if hp == "MEASURE":
-            # MEASURE で止まったあとは、昇降機を LIFT_UP の高さへ上げてから TURN_BACK へ
+            # MEASURE で止まったあとは、昇降機を LIFT_UP の高さへ上げてから TURN_BACK へ。
+            # 先端が下がったまま（tip_clear でない）では旋回の関門で通らない
+            gt = core.gate(core.CMD_WITNESS_TURN, self._snap, self.p, self._make_ctx())
+            if not gt.allowed:
+                self._gate_reason = gt.reason or ""
+                return WitnessReply(False, gt.reason or "state_unreadable")
             g = core.gate(core.CMD_LIFT_GOTO_RESUME, self._snap, self.p, self._make_ctx())
             if not g.allowed:
                 self._gate_reason = g.reason or ""
@@ -320,7 +330,9 @@ class WitnessRunner:
         if command == core.CMD_ARM_MEASURE:
             if self._arm is None:
                 return False
-            self._arm.measure(self._range_target, self._lower_max)
+            self._meas_id_seq += 1
+            self._current_meas_id = self._meas_id_seq
+            self._arm.measure(self._range_target, self._lower_max, self._current_meas_id)
             self._measure_sent = True
             return True
         if command == core.CMD_LIFT_STOP:
@@ -394,6 +406,8 @@ class WitnessRunner:
             self._clear_results = {}
         if phase != "MEASURE":
             self._measure_sent = False
+        if phase == "MEASURE":
+            self._current_meas_id = None   # 送る前の前の結果を読まない
         if phase not in ("LIFT_HOME", "DONE"):
             self._done_sent = False
 
@@ -619,7 +633,10 @@ class WitnessRunner:
 
     def _do_measure(self, s):
         arm = s.arm
-        if arm is not None and arm.meas_result in ("done", "not_reached", "no_contact"):
+        # meas.id が今の id のときだけ result を読む（前の結果を読まない）
+        same = (arm is not None and self._current_meas_id is not None
+                and arm.meas_id == self._current_meas_id)
+        if same and arm.meas_result in ("done", "not_reached", "no_contact"):
             self._result = arm.meas_result
             self._enter("TURN_BACK")
             return
@@ -628,7 +645,7 @@ class WitnessRunner:
                 self._halt(self._gate_reason or "gate")
                 return
             return
-        if arm is not None and arm.meas_result in ("stopped", "fault", "rejected"):
+        if same and arm.meas_result in ("stopped", "fault", "rejected"):
             self._halt(arm.meas_reason or arm.meas_result)
 
     def _do_turn_out(self, s):
