@@ -211,6 +211,9 @@ bool decode_pc(const char* text, PcMsg* out) {
     msg.kind = PcKind::STOP;
   } else if (has_type(obj, "estop")) {
     msg.kind = PcKind::ESTOP;
+  } else if (has_type(obj, "stow_confirm")) {
+    // WAIVER(demo): W-4 格納の確かめ（§14.2）。/ws/pc だけ（decode_ui は読まない）
+    msg.kind = PcKind::STOW_CONFIRM;
   } else {
     return false;
   }
@@ -378,6 +381,10 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   obj["deployed"] = state.deployed;
   obj["pc_link"] = state.pc_link;
   obj["meas_ready"] = state.meas_ready;
+  obj["meas_touch"] = state.meas_touch;
+  obj["stow_confirm_wait"] = state.stow_confirm_wait;
+  obj["stow_confirmed"] = state.stow_confirmed;
+  obj["stow_confirm_rejected"] = state.stow_confirm_rejected;
   JsonObject meas = doc.createNestedObject("meas");
   meas["phase"] = state.meas_phase;
   if (state.meas_result == nullptr) {
@@ -399,5 +406,10 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
     meas["id"] = nullptr;
   }
   meas["tip_clear"] = state.meas_tip_clear;
+  if (state.meas_touched_valid) {
+    meas["touched"] = state.meas_touched;
+  } else {
+    meas["touched"] = nullptr;
+  }
   return finish(doc, out, out_size);
 }

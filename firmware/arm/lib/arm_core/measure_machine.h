@@ -57,7 +57,8 @@ struct MeasureInput {
   bool pc_link = false;         // 本システムと繋がっているか（ArmMachine の出力。hello・ping どちらか途切れたら false）
   ArmState arm_state = ArmState::BOOT;  // 腕の状態（ArmMachine の出力）
   bool deployed = false;        // HOLD で展開位置か（§13.1）
-  bool meas_ready = false;      // tip_drive・tip_contact・tip_range が全部オンか（§13.1）
+  bool meas_ready = false;      // 測定の流れを受けられるか（§14.1 で tip_range だけに緩めた。§13.1）
+  bool meas_touch = true;       // 先端で当てる機器がそろっているか（tip_drive && tip_contact。§14.1。既定は true）
   bool tip_moving = false;      // 先端が動いているか（TipMachine の出力）
   int tip_steps = 0;            // 先端の歩数（TipMachine の出力。contact で下げた歩数の数えに使う）
   bool tip_range_valid = false; // 距離計の読みが有るか
@@ -77,6 +78,7 @@ struct MeasureOutput {
   int lowered_mm = 0;            // 下げた量（mm。始めの高さから今の高さを引いたもの）
   int tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
   int id = 0;                    // 最後に受けた・拒んだ measure の id（0 は nullptr＝null）
+  int touched = -1;              // 最後の流れで当てたか（-1=null。流していなければ null。§14.1）
   bool tip_clear = true;         // 先端が上がっているか（下げた歩数をすべて戻しているか §13.1）
   int tip_dir = 0;               // 先端の向き。+1=下げる、-1=上げる、0=止まっている（TipMachine の §12.1 の仮）
   bool tip_moving = false;       // 先端が動いているか
@@ -117,4 +119,5 @@ class MeasureMachine {
   int contact_start_steps_ = 0;  // contact を始めたときの先端の歩数
   int contact_tip_steps_ = 0;    // contact で下げた歩数（tip_up で戻す量）
   bool saw_owner_arm_ = false;   // 昇降部の持ち主が arm のことを見たか（取って代わられた検知に使う）
+  int touched_ = -1;             // 最後の流れで当てたか（-1=null。§14.1）
 };

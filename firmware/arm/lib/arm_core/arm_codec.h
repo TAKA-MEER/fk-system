@@ -55,6 +55,7 @@ enum class PcKind : int {
   MEASURE, // {"t":"measure","range_target_mm":100,"lower_max_mm":400}（測定の流れを始める §13.2）
   STOP,    // {"t":"stop"}（測定の流れの途中なら「やめる」）
   ESTOP,   // {"t":"estop"}（画面の非常停止と同じ）
+  STOW_CONFIRM,  // {"t":"stow_confirm"}（格納を人が確かめた。/ws/pc だけ §14.2）
 };
 
 struct PcMsg {
@@ -137,7 +138,11 @@ struct UiState {
   bool stowed = false;     // 格納し終えているか
   bool deployed = false;   // HOLD で目標が展開位置（90°）か
   bool pc_link = false;    // 本システムと繋がっているか（hello を受けて ping が途切れていない）
-  bool meas_ready = false; // 測定の流れを受けられる機器がそろっているか（tip_drive・tip_contact・tip_range が全部オン）
+  bool meas_ready = false; // 測定の流れを受けられる機器がそろっているか（§14.1 で tip_range だけに緩めた）
+  bool meas_touch = false; // 先端で当てる機器がそろっているか（tip_drive && tip_contact。§14.1）
+  bool stow_confirm_wait = false;   // 格納の確かめを受けられる状態で、まだ立っていない（§14.2）
+  bool stow_confirmed = false;      // 格納を人が確かめた（NVS に書かない。起動したら消えている）
+  bool stow_confirm_rejected = false;  // stow_confirm を受けなかった（1 秒間）
   const char* meas_phase = "idle";    // idle／lower／contact／saved／tip_up／raise_back
   const char* meas_result = nullptr;  // nullptr＝null。done／not_reached／no_contact／stopped／fault／rejected
   const char* meas_reason = nullptr;  // 結果の理由（無ければ nullptr＝null）
@@ -146,6 +151,8 @@ struct UiState {
   int meas_start_height_mm = 0;       // 測定の流れを始めたときの高さ（mm）
   int meas_lowered_mm = 0;            // 下げた量（mm。始めの高さから今の高さを引いたもの）
   int meas_tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
+  bool meas_touched_valid = false;    // 最後の流れで当てたかが分かるか（流していなければ false＝null。§14.1）
+  bool meas_touched = false;          // 最後の流れで当てたか（当てずに止めたら false）
 };
 
 size_t encode_ui_state(const UiState& state, char* out, size_t out_size);
