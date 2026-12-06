@@ -231,6 +231,11 @@ class ArmCtlPort(ABC):
     def stop(self) -> None:
         """腕と先端を止める。"""
 
+    # WAIVER(demo): W-4 格納の確かめ（DetailedDesign-witness.md §8.2）。
+    @abstractmethod
+    def stow_confirm(self) -> None:
+        """人が腕が格納位置にあることを目で確かめたことを伝える（IDLE でも可）。"""
+
 
 class NoMechanism(ArmPort):
     """最初の版の測定機構の口（測定機構なし）。作業を受けない。"""

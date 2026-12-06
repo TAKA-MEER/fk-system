@@ -760,6 +760,16 @@ class FakeArmCtl(ArmCtlPort):
         self.tip_moving = False
         self.meas_id: Optional[int] = None   # 最後に受けた measure の id
         self.tip_clear = True                # 先端が上がっているか
+        # WAIVER(demo): W-3 / W-4（DetailedDesign-arm.md §14）。stow_sw オフの振る舞いは advance・stow_confirm
+        self.meas_touch: Optional[bool] = True
+        self.meas_touched: Optional[bool] = None
+        self.stow_sw: Optional[bool] = True
+        self.stow_confirm_wait = False
+        self.stow_confirmed = False
+        self.stow_confirm_rejected = False
+        self.stow_confirm_reject = False     # 試験用: True なら stow_confirm を拒む
+        self.stow_confirms = []              # (at_ms)
+        self._stow_confirm_reject_until: Optional[float] = None
         self.connected = True        # False なら status() は None（切れた）
         self.frozen = False          # True なら状態の読めた時刻が止まる
         self.never_move = False      # True なら goto が終わらない
@@ -782,8 +792,20 @@ class FakeArmCtl(ArmCtlPort):
             pos, self._move_due = self._move_pos, None
             if pos == "deploy":
                 self.deployed, self.stowed, self.state = True, False, "HOLD"
+            elif self.stow_sw is False:
+                # WAIVER(demo): W-4 stow_sw オフなら角度で格納しても stowed は False のまま待つ
+                self.deployed, self.stowed, self.state = False, False, "IDLE"
+                self.stow_confirm_wait = True
             else:
                 self.deployed, self.stowed, self.state = False, True, "IDLE"
+        if (self._stow_confirm_reject_until is not None
+                and now_ms >= self._stow_confirm_reject_until):
+            self.stow_confirm_rejected = False
+            self._stow_confirm_reject_until = None
+        # WAIVER(demo): W-4 stow_sw オフで未確かめなら、IDLE でも stowed は False・待つ
+        if self.stow_sw is False and not self.stow_confirmed and self.state == "IDLE":
+            self.stowed = False
+            self.stow_confirm_wait = True
         if self._meas_due is not None and not self.never_measure and now_ms >= self._meas_due:
             self._meas_due = None
             self.meas_phase = "idle"
@@ -791,6 +813,9 @@ class FakeArmCtl(ArmCtlPort):
             self.meas_reason = "" if self.measure_outcome in ("done", "not_reached", "no_contact") else self.measure_outcome
             # 終わった流れは先端を上げ戻している。stopped・fault は下がったまま（tip_clear false）
             self.tip_clear = self.measure_outcome not in ("stopped", "fault")
+            if self.measure_outcome in ("done", "not_reached", "no_contact"):
+                # WAIVER(demo): W-3 meas_touch が false なら当てずに止める（touched false）
+                self.meas_touched = bool(self.measure_outcome == "done" and self.meas_touch is True)
 
     def status(self) -> Optional[core.ArmCtlStatus]:
         if not self.connected:
@@ -800,7 +825,11 @@ class FakeArmCtl(ArmCtlPort):
             deployed=self.deployed, meas_phase=self.meas_phase,
             meas_result=self.meas_result, meas_reason=self.meas_reason,
             meas_ready=self.meas_ready, tip_moving=self.tip_moving,
-            meas_id=self.meas_id, tip_clear=self.tip_clear)
+            meas_id=self.meas_id, tip_clear=self.tip_clear,
+            meas_touch=self.meas_touch, meas_touched=self.meas_touched,
+            stow_sw=self.stow_sw, stow_confirm_wait=self.stow_confirm_wait,
+            stow_confirmed=self.stow_confirmed,
+            stow_confirm_rejected=self.stow_confirm_rejected)
 
     def goto(self, pos: str) -> None:
         # 同じ行き先の出し直し（呼ばれている間送り続ける）は動きを始め直さない。
@@ -814,13 +843,28 @@ class FakeArmCtl(ArmCtlPort):
         self._move_pos = pos
         self._move_due = self._now + self.move_ms
         self.state = "MOVING"
+        # WAIVER(demo): W-4 ドラムが動いたら stow_confirmed は消える（§14.2 の消す条件）
+        self.stow_confirmed = False
 
     def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
         self.measures.append((float(range_target_mm), float(lower_max_mm), self._now))
         self.meas_id = measure_id
+        self.meas_touched = None
         self.meas_phase = "lower"
         # 前の結果は残す（腕の制御器は「最後の結果」を残し続ける）。id が新しいときだけ読む側が見る
         self._meas_due = self._now + self.measure_ms
+
+    def stow_confirm(self) -> None:
+        # WAIVER(demo): W-4 人が目で確かめたら stowed が True（出してから stowed を待つ）
+        self.stow_confirms.append(self._now)
+        if self.stow_confirm_reject:
+            self.stow_confirm_rejected = True
+            self._stow_confirm_reject_until = self._now + 1000.0
+            return
+        self.stow_confirm_rejected = False
+        self.stow_confirmed = True
+        self.stowed = True
+        self.stow_confirm_wait = False
 
     def stop(self) -> None:
         self.stops += 1
