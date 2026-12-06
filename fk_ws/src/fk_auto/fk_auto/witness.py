@@ -49,6 +49,11 @@ class WitnessView:
     skip_measure: bool = False      # 先端の機器が付いていないので MEASURE を飛ばす
     lift_home_failed: bool = False  # 昇降機を戻せなかった（LIFT_HOME）
     side: str = ""                  # 腕を振る側（LEFT / RIGHT）
+    # WAIVER(demo): W-4 格納の確かめ（§8.2）。ボタンを出すか（stow_confirm_wait かつ段が IDLE／STOW_CONFIRM）
+    show_stow_confirm: bool = False
+    # WAIVER(demo): W-3 当てずに止める（§8.1）。meas_touch は当てられるか、meas_touched は当てたか
+    meas_touch: Optional[bool] = None
+    meas_touched: Optional[bool] = None
 
 
 def _base36(n: int) -> str:
@@ -120,6 +125,9 @@ class WitnessRunner:
         self._done_rejected = ""
         self._resume_lift_pending = False
         self._last_arm_stowed: Optional[bool] = None
+        # WAIVER(demo): W-4 格納の確かめ（§8.2）。押した時刻（押す前は締め切りなし）
+        self._stow_confirm_sent = False
+        self._stow_confirm_sent_ms = 0.0
 
     # ------------------------------------------------------------------ 公開
 
@@ -141,7 +149,13 @@ class WitnessRunner:
             arm_stowed=bool(arm and arm.stowed), arm_deployed=bool(arm and arm.deployed),
             meas_ready=bool(arm and arm.meas_ready is True),
             skip_measure=self._skip_measure or bool(arm is not None and arm.meas_ready is not True),
-            lift_home_failed=self._lift_home_failed, side=self._side)
+            lift_home_failed=self._lift_home_failed, side=self._side,
+            # WAIVER(demo): W-4 stow_confirm_wait かつ段が IDLE／STOW_CONFIRM ならボタン
+            show_stow_confirm=bool(arm is not None and arm.stow_confirm_wait is True
+                                  and self._phase in ("IDLE", "STOW_CONFIRM")),
+            # WAIVER(demo): W-3 meas_touch・meas_touched の表示
+            meas_touch=arm.meas_touch if arm is not None else None,
+            meas_touched=arm.meas_touched if arm is not None else None)
 
     def _message(self) -> str:
         if (self._phase == "HALT" and self._halted_phase == "MEASURE"
@@ -152,6 +166,15 @@ class WitnessRunner:
         if self._finished:
             base = "測定を終えました"
             return base + "（昇降機を戻せませんでした）" if self._lift_home_failed else base
+        # WAIVER(demo): W-3 done で meas.touched が false なら「値を保存しました（当てていません）」
+        if (self._result == "done" and self._snap.arm is not None
+                and self._snap.arm.meas_touched is False):
+            return "値を保存しました（当てていません）"
+        # WAIVER(demo): W-3 meas_touch が false なら押す前から「当てずに…180 mm で止めます」
+        # （数は witness_range_target_mm。§8.1）
+        if self._snap.arm is not None and self._snap.arm.meas_touch is False:
+            target = self._range_target if self._range_target is not None else self.p.witness_range_target_mm
+            return (f"当てずに天面から {target:g} mm で止めます（中間発表までの特例）")
         if self._skip_measure and self._phase in ("TURN_BACK", "CHECK_STOW", "STOW",
                                                   "TURN_HOME", "LIFT_HOME", "DONE"):
             return "先端の機器が付いていないので当てる手順を飛ばしました"
@@ -227,7 +250,9 @@ class WitnessRunner:
         check = {"TURN_OUT": core.CMD_WITNESS_TURN, "TURN_FRONT": core.CMD_WITNESS_TURN,
                  "TURN_BACK": core.CMD_WITNESS_TURN, "TURN_HOME": core.CMD_WITNESS_TURN,
                  "LIFT_UP": core.CMD_LIFT_GOTO_UP, "LIFT_HOME": core.CMD_LIFT_GOTO_HOME,
-                 "DEPLOY": core.CMD_ARM_GOTO_DEPLOY, "STOW": core.CMD_ARM_GOTO_STOW}.get(hp)
+                 "DEPLOY": core.CMD_ARM_GOTO_DEPLOY, "STOW": core.CMD_ARM_GOTO_STOW,
+                 # WAIVER(demo): W-4 STOW_CONFIRM の待ちへ戻るときも関門をもう一度通す（§2.3）
+                 "STOW_CONFIRM": core.CMD_ARM_STOW_CONFIRM}.get(hp)
         if check is not None:
             g = core.gate(check, self._snap, self.p, self._make_ctx())
             if not g.allowed:
@@ -235,10 +260,24 @@ class WitnessRunner:
                 return WitnessReply(False, g.reason or "state_unreadable")
         self._halted_phase = ""
         self._enter(hp, reset_turn=hp in _TURN_PHASES)
+        # WAIVER(demo): W-4 STOW_CONFIRM の待ちへ戻る（「続ける」は待ちへ戻る。§8.2）
         # CHECK / CLEAR は問い合わせからやり直す
         if hp in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
             self._clear_results = {}
             self._clear_asked = False
+        return WitnessReply(True)
+
+    # WAIVER(demo): W-4 格納の確かめ（§8.2）。人の操作の入口。IDLE でも受ける。
+    def stow_confirm(self) -> WitnessReply:
+        if self._phase not in ("IDLE", "STOW_CONFIRM"):
+            return WitnessReply(False, "phase_not_accepting")
+        self._snap = self._read(self._now)
+        g = core.gate(core.CMD_ARM_STOW_CONFIRM, self._snap, self.p, self._make_ctx())
+        if not g.allowed:
+            self._gate_reason = g.reason or ""
+            return WitnessReply(False, g.reason or "state_unreadable")
+        if not self._emit(core.CMD_ARM_STOW_CONFIRM):
+            return WitnessReply(False, self._gate_reason or "state_unreadable")
         return WitnessReply(True)
 
     def abort(self) -> WitnessReply:
@@ -277,7 +316,10 @@ class WitnessRunner:
             range_target_mm=range_target_mm if range_target_mm is not None else self._range_target,
             lower_max_mm=lower_max_mm if lower_max_mm is not None else self._lower_max,
             clearance_result=clear_result, clearance_age_ms=age,
-            runner_idle=(who == "IDLE"), lift_moving=lift_moving)
+            runner_idle=(who == "IDLE"), lift_moving=lift_moving,
+            # WAIVER(demo): W-4 関門が見る段（IDLE か STOW_CONFIRM か）。止まったあとの
+            # 「続ける」は止まった段へ戻るので、HALT のときは止まった段を見る
+            witness_phase=(self._halted_phase if self._phase == "HALT" else self._phase))
 
     def _emit(self, command: str, **kw) -> bool:
         """関門（core.gate）を通してから口へ出す。通らなければ False。"""
@@ -326,6 +368,14 @@ class WitnessRunner:
                 return False
             self._arm.goto(kw["pos"])
             self._arm_sent = True
+            return True
+        if command == core.CMD_ARM_STOW_CONFIRM:
+            # WAIVER(demo): W-4 関門を通してから腕の制御器へ stow_confirm を出す
+            if self._arm is None:
+                return False
+            self._arm.stow_confirm()
+            self._stow_confirm_sent = True
+            self._stow_confirm_sent_ms = self._now
             return True
         if command == core.CMD_ARM_MEASURE:
             if self._arm is None:
@@ -406,6 +456,9 @@ class WitnessRunner:
             self._clear_results = {}
         if phase != "MEASURE":
             self._measure_sent = False
+        if phase == "STOW_CONFIRM":
+            # WAIVER(demo): W-4 待ちに入ったら「押したあと」の締め切りはまだ立っていない
+            self._stow_confirm_sent = False
         if phase == "MEASURE":
             self._current_meas_id = None   # 送る前の前の結果を読まない
         if phase not in ("LIFT_HOME", "DONE"):
@@ -433,6 +486,9 @@ class WitnessRunner:
             return p.witness_lift_timeout_ms
         if self._phase in ("DEPLOY", "STOW", "CHECK_DEPLOY", "CHECK_STOW", "CLEAR_SIDE"):
             return p.witness_arm_move_timeout_ms
+        # WAIVER(demo): W-4 人を待つ間は締め切りなし、押してからは arm_move の締め切り
+        if self._phase == "STOW_CONFIRM":
+            return p.witness_arm_move_timeout_ms if self._stow_confirm_sent else None
         if self._phase == "MEASURE":
             return p.witness_measure_timeout_ms
         return None
@@ -469,7 +525,11 @@ class WitnessRunner:
             self._halt("arm_fault")
             return
         dl = self._deadline_ms()
-        if dl is not None and now_ms - self._phase_since > dl:
+        # WAIVER(demo): W-4 押してからの締め切りは押した時刻から数える（入った時刻からでない）
+        dl_from = (self._stow_confirm_sent_ms
+                   if self._phase == "STOW_CONFIRM" and self._stow_confirm_sent
+                   else self._phase_since)
+        if dl is not None and now_ms - dl_from > dl:
             self._halt("timeout")
             return
         getattr(self, "_do_" + self._phase.lower())(s)
@@ -629,7 +689,28 @@ class WitnessRunner:
         self._do_arm_move(s, "deploy", "deployed", "TURN_FRONT")
 
     def _do_stow(self, s):
+        # WAIVER(demo): W-4 STOW のあと stow_sw オフなら stowed を待たず STOW_CONFIRM へ
+        arm = s.arm
+        if arm is not None and arm.stow_sw is False and arm.stowed is not True:
+            if not self._arm_sent:
+                if not self._emit(core.CMD_ARM_GOTO_STOW, pos="stow"):
+                    self._halt(self._gate_reason or "gate")
+                    return
+            # goto を出したあとは角度で格納位置まで来るのを待つ（fake は move 後に待つ）
+            # stow_confirm_wait が立ったら STOW_CONFIRM へ。立っていなければ待つ。
+            if arm.stow_confirm_wait is True:
+                self._enter("STOW_CONFIRM")
+            return
         self._do_arm_move(s, "stow", "stowed", "TURN_HOME")
+
+    def _do_stow_confirm(self, s):
+        # WAIVER(demo): W-4 人を待つ（締め切りなし）→ 押して stowed で TURN_HOME
+        arm = s.arm
+        if arm is not None and arm.stow_confirm_rejected is True:
+            self._halt("stow_confirm_rejected")
+            return
+        if arm is not None and arm.stowed is True:
+            self._enter("TURN_HOME")
 
     def _do_measure(self, s):
         arm = s.arm

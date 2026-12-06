@@ -288,6 +288,15 @@ class ArmCtlStatus:
     tip_moving: bool = False
     meas_id: Optional[int] = None   # 最後に受けた・拒んだ measure の id（まだ無ければ None）
     tip_clear: bool = True          # 先端が上がっているか（一度も流していなければ True）
+    # WAIVER(demo): W-3 当てずに止める（DetailedDesign-witness.md §8.1）。meas_touch は
+    # tip_drive && tip_contact、meas_touched は meas.touched（当てたか。流していなければ None）。
+    meas_touch: Optional[bool] = None
+    meas_touched: Optional[bool] = None
+    # WAIVER(demo): W-4 格納の確かめ（§8.2）。stow_sw は equip.stow_sw、ほかは状態の配信の欄。
+    stow_sw: Optional[bool] = None
+    stow_confirm_wait: bool = False
+    stow_confirmed: bool = False
+    stow_confirm_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -2311,6 +2320,7 @@ CMD_ARM_GOTO_DEPLOY = "arm.goto_deploy"
 CMD_ARM_GOTO_STOW = "arm.goto_stow"
 CMD_ARM_MEASURE = "arm.measure"
 CMD_ARM_STOP = "arm.stop"
+CMD_ARM_STOW_CONFIRM = "arm.stow_confirm"  # WAIVER(demo): W-4 格納の確かめ（§8.2）
 _MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute", "meas.turn")
 _ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish", CMD_LIFT_STOP, CMD_ARM_STOP)
 _WITNESS_ALWAYS = (CMD_LIFT_STOP, CMD_ARM_STOP)
@@ -2332,6 +2342,8 @@ class WitnessCtx:
     clearance_age_ms: Optional[float] = None
     runner_idle: bool = False
     lift_moving: bool = False
+    # WAIVER(demo): W-4 格納の確かめの関門が見る段（IDLE か STOW_CONFIRM か。§8.2）
+    witness_phase: str = ""
 
 
 def _witness_th_at_panel(s: Snapshot, p: Params) -> bool:
@@ -2460,6 +2472,18 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
         if not _witness_clear_ok(ctx, p):
             return GateResult(False, "clearance_not_clear")
         return GateResult(True)
+    # WAIVER(demo): W-4 格納の確かめ（§8.2）。腕の制御器と繋がっている／
+    # stow_confirm_wait が true／段が IDLE か STOW_CONFIRM／昇降機が動いていない。
+    if command == CMD_ARM_STOW_CONFIRM:
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stow_confirm_wait is not True:
+            return GateResult(False, "stow_confirm_not_waiting")
+        if ctx.witness_phase not in ("IDLE", "STOW_CONFIRM"):
+            return GateResult(False, "phase_not_accepting")
+        if ctx.lift_moving:
+            return GateResult(False, "lift_moving")
+        return GateResult(True)
     if command == CMD_ARM_MEASURE:
         if not _th_readable(s, p):
             return GateResult(False, "state_unreadable")
@@ -2501,7 +2525,8 @@ def gate(command: str, snapshot: Snapshot, params: Params = Params(),
     s, p = snapshot, params
     if ctx is not None or command in (CMD_WITNESS_START, CMD_WITNESS_TURN, CMD_WITNESS_DONE,
                                       CMD_LIFT_GOTO_UP, CMD_LIFT_GOTO_RESUME, CMD_LIFT_GOTO_HOME,
-                                      CMD_ARM_GOTO_DEPLOY, CMD_ARM_GOTO_STOW, CMD_ARM_MEASURE):
+                                      CMD_ARM_GOTO_DEPLOY, CMD_ARM_GOTO_STOW, CMD_ARM_MEASURE,
+                                      CMD_ARM_STOW_CONFIRM):
         return _witness_gate(command, s, p, ctx or WitnessCtx())
     if command in _ALWAYS_COMMANDS:
         return GateResult(True)

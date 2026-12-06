@@ -189,6 +189,33 @@ def test_gate_measure():
     assert not g.allowed and g.reason == "yaw_mismatch"
 
 
+# WAIVER(demo): W-4 格納の確かめの関門（§8.2）。通る直前と通らない側。
+def _arm_wait(wait=True, **kw):
+    base = _arm(**kw)
+    return core.ArmCtlStatus(**{**base.__dict__, "stow_confirm_wait": wait})
+
+
+def test_gate_stow_confirm():
+    ctx_idle = core.WitnessCtx(witness_phase="IDLE")
+    ctx_sc = core.WitnessCtx(witness_phase="STOW_CONFIRM")
+    assert _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), _arm_wait(True), _lift()), ctx_idle).allowed
+    assert _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), _arm_wait(True), _lift()), ctx_sc).allowed
+    # stow_confirm_wait が true でない
+    g = _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), _arm_wait(False), _lift()), ctx_sc)
+    assert not g.allowed and g.reason == "stow_confirm_not_waiting"
+    # 段が IDLE／STOW_CONFIRM でない
+    g = _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), _arm_wait(True), _lift()),
+              core.WitnessCtx(witness_phase="TURN_HOME"))
+    assert not g.allowed and g.reason == "phase_not_accepting"
+    # 昇降機が動いている
+    g = _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), _arm_wait(True), _lift()),
+              core.WitnessCtx(witness_phase="STOW_CONFIRM", lift_moving=True))
+    assert not g.allowed and g.reason == "lift_moving"
+    # 腕の制御器と繋がっていない
+    g = _gate(core.CMD_ARM_STOW_CONFIRM, _snap(_th(), None, _lift()), ctx_sc)
+    assert not g.allowed and g.reason == "arm_link_lost"
+
+
 def test_gate_stops_always():
     s = _snap(_th(mode="IDLE", state="NONE"), _arm(state="FAULT"), _lift())
     assert _gate(core.CMD_LIFT_STOP, s).allowed
@@ -713,3 +740,149 @@ def test_abort_from_halt_no_done():
     assert w.wit.abort().accepted
     assert w.wit.phase == "IDLE"
     assert "meas.done" not in w.th.commands()
+
+
+# ---------------------------------------------------------------------------
+# WAIVER(demo): W-3 / W-4（§8。STOW_CONFIRM・meas_touch の表示）
+# ---------------------------------------------------------------------------
+
+
+def _stow_sw_off_ready(w):
+    """stow_sw オフで起動した想定: IDLE で確かめてから始める（§8.2）。"""
+    w.arm.stow_sw = False
+    w.enter()
+    w._tick(3)
+    assert w.arm.stow_confirm_wait is True
+    assert w.wit.stow_confirm().accepted
+    assert w.start().accepted
+
+def test_stow_sw_on_never_enters_stow_confirm():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    seen = []
+    for _ in range(800):
+        seen.append(w.wit.phase)
+        if w.wit.phase == "IDLE" and getattr(w, "_started2", False):
+            break
+        if w.wit.phase == "IDLE":
+            w._started2 = True
+            break
+        w._tick()
+    assert "STOW_CONFIRM" not in seen
+    assert "meas.done" in w.th.commands()
+
+
+def test_stow_sw_off_waits_in_stow_confirm_without_turn():
+    # 締め切り（arm_move 1000）を短くして、待つ間は締め切らないことも見る
+    p = core.Params(witness_arm_move_timeout_ms=1000.0)
+    w = Wit(params=p)
+    _stow_sw_off_ready(w)
+    assert w.run_until(lambda: w.wit.phase == "STOW_CONFIRM")
+    turns_at_wait = len([c for c in w.th.sent if c.command == "meas.turn"])
+    # 偽の th が受けた指示で見る: 押すまで TURN_HOME へ進まない（meas.turn が出ない）
+    w._tick(50)   # 5000ms。arm_move の締め切り（1000）を超えても待つ
+    assert w.wit.phase == "STOW_CONFIRM"
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == turns_at_wait
+    assert w.wit.view().show_stow_confirm
+    # 押せば stowed で TURN_HOME へ進む
+    assert w.wit.stow_confirm().accepted
+    assert w.arm.stow_confirms
+    assert w.run_until(lambda: w.wit.phase in ("TURN_HOME", "LIFT_HOME", "DONE", "IDLE"))
+    assert w.wit.phase != "STOW_CONFIRM"
+    # 残りを回し切れる（2 回目の STOW ではもう確かめているので通る）
+    assert w.run_all()
+    assert "meas.done" in w.th.commands()
+
+
+def test_stow_confirm_after_press_timeout_halts():
+    p = core.Params(witness_arm_move_timeout_ms=1000.0)
+    w = Wit(params=p)
+    _stow_sw_off_ready(w)
+    assert w.run_until(lambda: w.wit.phase == "STOW_CONFIRM")
+    assert w.wit.stow_confirm().accepted   # fake は stowed を True にする
+    w.arm.stowed = False                   # 押したのに stowed にならない想定
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().halt_reason == "timeout"
+
+
+def test_stow_confirm_rejected_halts():
+    w = Wit()
+    _stow_sw_off_ready(w)
+    w.arm.stow_confirm_reject = True
+    assert w.run_until(lambda: w.wit.phase == "STOW_CONFIRM")
+    assert w.wit.stow_confirm().accepted
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().halt_reason == "stow_confirm_rejected"
+    assert "meas.done" not in w.th.commands()
+
+
+def test_stow_confirm_idle_then_start():
+    w = Wit()
+    w.arm.stow_sw = False
+    w.enter()
+    w._tick(3)
+    assert w.arm.stow_confirm_wait is True and w.arm.stowed is False
+    assert w.wit.view().phase == "IDLE" and w.wit.view().show_stow_confirm
+    assert not w.start().accepted   # stowed でないので始めるの関門で通らない
+    assert w.wit.stow_confirm().accepted
+    assert w.arm.stowed is True
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "STOW_CONFIRM")
+    assert w.wit.stow_confirm().accepted
+    assert w.run_all()
+    assert "meas.done" in w.th.commands()
+
+
+def test_stow_confirm_stop_and_continue_returns_to_wait():
+    w = Wit()
+    _stow_sw_off_ready(w)
+    assert w.run_until(lambda: w.wit.phase == "STOW_CONFIRM")
+    turns = len([c for c in w.th.sent if c.command == "meas.turn"])
+    assert w.wit.stop().accepted and w.wit.phase == "HALT"
+    assert w.wit.continue_().accepted
+    assert w.wit.phase == "STOW_CONFIRM"
+    w._tick(10)
+    assert w.wit.phase == "STOW_CONFIRM"
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == turns
+    assert w.wit.stow_confirm().accepted
+    assert w.run_all()
+
+
+def test_stow_confirm_wrong_phase_rejected():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "LIFT_UP")
+    r = w.wit.stow_confirm()
+    assert not r.accepted
+    assert w.arm.stow_confirms == []
+
+
+def test_meas_touch_false_display_and_untouched_result():
+    w = Wit()
+    w.arm.meas_touch = False
+    w.enter()
+    # 押す前から「当てずに天面から 180 mm で止めます」
+    assert "当てずに天面から 180 mm で止めます" in w.wit.view().message
+    assert w.wit.view().meas_touch is False
+    assert w.start().accepted
+    # done で meas.touched が false なら「値を保存しました（当てていません）」
+    seen_msg = ""
+    for _ in range(800):
+        if w.wit.view().meas_touched is False and w.wit.view().result == "done":
+            seen_msg = w.wit.view().message
+            break
+        w._tick()
+    assert "値を保存しました（当てていません）" in seen_msg
+    assert w.run_all()
+    assert w.wit.view().meas_touched is False
+
+
+def test_meas_touch_true_result_is_not_untouched_display():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all()
+    assert w.wit.view().meas_touched is True
+    assert "当てていません" not in w.wit.view().message
