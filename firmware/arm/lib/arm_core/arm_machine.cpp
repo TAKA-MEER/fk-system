@@ -91,6 +91,19 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     last_ping_ms_ = now;
     have_ping_ = true;
   }
+  // --- 本システムの hello / ping の時刻を覚える（§13.1・§13.3）---
+  const bool pc_event = in.pc.kind != PcKind::NONE;
+  if (in.pc.kind == PcKind::HELLO) {
+    pc_hello_ = true;
+  } else if (in.pc.kind == PcKind::PING) {
+    // hello の前は捨てる（§13.1。来るまでほかの指示は捨てる）
+    if (pc_hello_) {
+      last_pc_ping_ms_ = now;
+      have_pc_ping_ = true;
+    }
+  }
+  const bool pc_link_now =
+      pc_hello_ && have_pc_ping_ && !elapsed(now, last_pc_ping_ms_, cfg_.pc_link_timeout_ms);
   if (in.ui.kind == UiKind::HOLD || in.ui.kind == UiKind::JOG) {
     last_hold_ms_ = now;
     have_hold_ = true;
@@ -119,6 +132,48 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
 
   const bool was_boot = (state_ == ArmState::BOOT);
 
+  // --- 本システムの指示の受け付け（§13.1。hello の前は捨てる）---
+  // 測定の流れの間はドラムの goto を受けない（stop・estop は受ける §13.2。
+  // measure は MeasureMachine が消費する）
+  const bool latched0 = (state_ == ArmState::FAULT || state_ == ArmState::ESTOP);
+  if (pc_event && !latched0) {
+    if (in.pc.kind == PcKind::HELLO || in.pc.kind == PcKind::PING ||
+        in.pc.kind == PcKind::MEASURE) {
+      // hello・ping は時刻の記録だけ。measure は MeasureMachine の担当
+    } else if (!pc_hello_) {
+      // hello の前に来た指示は捨てる
+    } else if (in.pc.kind == PcKind::ESTOP) {
+      enter_fault(FaultReason::ESTOP);
+    } else if (in.pc.kind == PcKind::STOP) {
+      if (state_ == ArmState::MOVING || state_ == ArmState::PRECHECK) {
+        state_ = ArmState::IDLE;
+        prev_duty_ = 0.0;
+        move_from_pc_ = false;
+      }
+    } else if (in.pc.kind == PcKind::GOTO) {
+      if (!in.measure_active && calibrated) {
+        if (in.pc.to_deploy) {
+          if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+            state_ = ArmState::PRECHECK;
+            precheck_started_ms_ = now;
+            precheck_entered_tick_ms_ = now;
+            target_deg_ = cfg_.deploy_angle_deg;
+            move_kind_ = MoveKind::NORMAL;
+            held_ = false;
+            jog_ = false;
+            move_from_pc_ = true;
+            if (!have_ping_) {
+              last_ping_ms_ = now;
+            }
+          }
+        } else if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
+          start_move(false, false, false, now);
+          move_from_pc_ = true;
+        }
+      }
+    }
+  }
+
   // --- 状態に応じた指示の受け付け ---
   const bool latched = (state_ == ArmState::FAULT || state_ == ArmState::ESTOP);
   if (ui_event && !latched) {
@@ -135,7 +190,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       case UiKind::EQUIP:
         // §11.2: 受けるのはドラムの出力が 0 で PRECHECK・MOVING でないときだけ
         // （BOOT・IDLE・HOLD は出力が 0）。先端が動いている間も受けない（§12.2）
-        if (state_ == ArmState::PRECHECK || state_ == ArmState::MOVING || in.tip_moving) {
+        // 測定の流れの間も受けない（§13.2）
+        if (state_ == ArmState::PRECHECK || state_ == ArmState::MOVING || in.tip_moving ||
+            in.measure_active) {
           equip_rejected_ = true;
           equip_rejected_ms_ = now;
         } else {
@@ -147,9 +204,11 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       case UiKind::JOG: {
         // §12.2: 先端が動いている間はドラムを動かす指示を受けない
         // （同時に動かさない。stop・estop は受ける）
-        if (in.tip_moving) {
+        // §13.2: 測定の流れの間も受けない（stop・estop は受ける）
+        if (in.tip_moving || in.measure_active) {
           break;
         }
+        move_from_pc_ = false;  // 画面の指示の動きは画面の ping で見る（§13.3）
         const bool held = (in.ui.kind == UiKind::HOLD);
         const bool jog = (in.ui.kind == UiKind::JOG);
         const bool to_deploy = in.ui.to_deploy;
@@ -274,24 +333,33 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     }
   }
 
-  // --- UI_LINK（§4）。FAULT にはしない。止めて IDLE に戻る ---
+  // --- UI_LINK（§4）・PC_LINK（§13.3）。どちらも FAULT にはしない。止めて IDLE に戻る。
+  //     指示した側の ping だけを見る（逆の側は見ない。§13.3）---
   if (state_ == ArmState::MOVING) {
-    bool ui_dead = false;
-    if (held_ || jog_) {
-      // hold（寸動も同じ扱い。§9 の hold の途切れ）が途切れた
-      if (have_hold_ && elapsed(now, last_hold_ms_, cfg_.ui_hold_timeout_ms)) {
-        ui_dead = true;
+    bool link_dead = false;
+    if (move_from_pc_) {
+      // 本システムが指示した動きは本システムの ping だけを見る
+      if (!have_pc_ping_ || elapsed(now, last_pc_ping_ms_, cfg_.pc_link_timeout_ms)) {
+        link_dead = true;
+      }
+    } else {
+      if (held_ || jog_) {
+        // hold（寸動も同じ扱い。§9 の hold の途切れ）が途切れた
+        if (have_hold_ && elapsed(now, last_hold_ms_, cfg_.ui_hold_timeout_ms)) {
+          link_dead = true;
+        }
+      }
+      // どの操作でも、動いている間に ping が途切れたら止める
+      if (elapsed(now, last_ping_ms_, cfg_.ui_link_timeout_ms)) {
+        link_dead = true;
       }
     }
-    // どの操作でも、動いている間に ping が途切れたら止める
-    if (elapsed(now, last_ping_ms_, cfg_.ui_link_timeout_ms)) {
-      ui_dead = true;
-    }
-    if (ui_dead) {
+    if (link_dead) {
       state_ = ArmState::IDLE;
       prev_duty_ = 0.0;
       held_ = false;
       jog_ = false;
+      move_from_pc_ = false;
     }
   }
 
@@ -406,6 +474,14 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
   out.precheck_failed = precheck_failed_;
   out.equip = equip_;
   out.equip_full = equip_.all_on();
+  // --- stowed・deployed・pc_link・meas_ready（§13.1）---
+  out.stowed = state_ == ArmState::IDLE && calibrated && angle_valid &&
+               (equip_.stow_sw ? stow_sw
+                              : angle <= cal_.stow_angle_deg + cfg_.deadband_deg);
+  out.deployed = state_ == ArmState::HOLD && move_kind_ == MoveKind::NORMAL &&
+                 target_deg_ == cfg_.deploy_angle_deg;
+  out.pc_link = pc_link_now;
+  out.meas_ready = equip_.tip_drive && equip_.tip_contact && equip_.tip_range;
   // equip_rejected は 1 秒間 true にする（§11.2）
   if (equip_rejected_ && elapsed(now, equip_rejected_ms_, 1000)) {
     equip_rejected_ = false;

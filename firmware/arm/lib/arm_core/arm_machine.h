@@ -30,6 +30,10 @@ struct ArmInput {
   bool deploy_sw_pressed = false; // 展開位置のスイッチが押されている
   // 画面の指示（無いときは UiKind::NONE。1 周期に最大 1 件）
   UiMsg ui;
+  // 本システムの指示（無いときは PcKind::NONE。1 周期に最大 1 件。§13.1）
+  PcMsg pc;
+  bool measure_active = false;  // 測定の流れの間か（前回の MeasureMachine の出力。§13.2。
+                                // 動いている間はドラムの goto／hold／jog と equip を受けない）
   // 昇降部の state（無ければ have_lift_state=false）
   bool have_lift_state = false;
   LiftArmState lift;
@@ -48,6 +52,10 @@ struct ArmOutput {
   bool calibrated = false;
   int seq = 0;                    // FAULT/ESTOP に入るたびに増える番号（clear が突き合わせる）
   bool precheck_failed = false;   // PRECHECK が時間切れで IDLE に戻った
+  bool stowed = false;    // 格納し終えているか（§13.1）
+  bool deployed = false;  // HOLD で目標が展開位置（90°）か（§13.1）
+  bool pc_link = false;   // 本システムと繋がっているか（§13.1）
+  bool meas_ready = false;// 測定の流れを受けられる機器がそろっているか（§13.1）
   ArmEquip equip;                 // 付いている機器（§11.4。常に現在の構成）
   bool equip_full = true;         // 全部付いているか
   bool equip_rejected = false;    // 動いている間の equip 指示を受けなかった（1 秒間）
@@ -97,6 +105,10 @@ class ArmMachine {
   uint32_t equip_rejected_ms_ = 0;  // equip_rejected を 1 秒間 true にする始点
   uint32_t last_ping_ms_ = 0;
   bool have_ping_ = false;
+  bool move_from_pc_ = false;  // 今の動きを見張る ping の持ち主（本システムか画面か。§13.3）
+  bool pc_hello_ = false;      // 本システムの hello を受けたか（来るまでほかの指示は捨てる §13.1）
+  uint32_t last_pc_ping_ms_ = 0;
+  bool have_pc_ping_ = false;
   // STALL の窓: 窓の始点の角度と時刻
   double stall_ref_angle_ = 0.0;
   uint32_t stall_ref_ms_ = 0;
