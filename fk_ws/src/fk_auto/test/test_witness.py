@@ -859,6 +859,18 @@ def test_stow_confirm_wrong_phase_rejected():
     assert w.arm.stow_confirms == []
 
 
+def test_stow_confirm_not_waiting_rejected():
+    """stow_confirm_wait が true でない（stow_sw オンなど）ときは関門が拒む。
+    関門を通らずに腕へ stow_confirm を出してはいけない。"""
+    w = Wit()
+    w.enter()
+    assert w.arm.stow_confirm_wait is False
+    r = w.wit.stow_confirm()
+    assert not r.accepted
+    assert r.reject_reason == "stow_confirm_not_waiting"
+    assert w.arm.stow_confirms == []
+
+
 def test_meas_touch_false_display_and_untouched_result():
     w = Wit()
     w.arm.meas_touch = False

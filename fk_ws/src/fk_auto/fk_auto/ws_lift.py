@@ -83,6 +83,8 @@ def lift_status_from_state(state: Optional[dict], received_ms: Optional[float],
         height_read_ms=received_ms,
         at_bottom=_bool_or_none(state.get("bottom")),
         height_above_bottom_mm=height,
+        # DetailedDesign-witness.md §1.1: 下端を 0 とした高さ（goto や腕の起こし先を出す）
+        height_mm=height,
         arm_read_ms=received_ms,
         arm_stowed=(not out) if isinstance(out, bool) else None,
         mechanism_attached=_bool_or_none(arm.get("attached")),
@@ -102,6 +104,36 @@ def _owner_free_or_self(state: Optional[dict]) -> bool:
     if not state:
         return False
     return state.get("owner") is None or _owner_is_self(state)
+
+
+GOTO_NAME = MODULE_NAME
+
+
+def goto_status_from_state(state: Optional[dict], press: int, target_mm: float) -> Optional[str]:
+    """state.goto から自分の goto の結果（ARRIVED / NOT_ARRIVED / PREEMPTED）を出す。
+
+    別人の goto（by が fk でない・press が違う）と取り違えない（by と press で見分ける。
+    WP-ARM-05 で取り違えた所）。PREEMPTED は goto.reason の側に出る。
+    """
+    if not isinstance(state, dict):
+        return None
+    g = state.get("goto")
+    if not isinstance(g, dict):
+        return None
+    if g.get("by") != GOTO_NAME:
+        return None
+    if g.get("press") != press:
+        return None
+    if g.get("target_mm") is None or abs(float(g.get("target_mm")) - float(target_mm)) > 1e-9:
+        return None
+    status = g.get("status")
+    if status == "ARRIVED":
+        return "ARRIVED"
+    if status == "NOT_ARRIVED":
+        if g.get("reason") == "PREEMPTED":
+            return "PREEMPTED"
+        return "NOT_ARRIVED"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -242,11 +274,12 @@ class WsLiftPort(LiftPort):
 
     def __init__(self, host: str = "hve-lift.local", port: int = 80,
                  cmd_period_ms: float = 100, state_stale_ms: float = 500,
-                 lower_speed_mmps: int = 100):
+                 lower_speed_mmps: int = 100, goto_speed_mmps: int = 40):
         self._host, self._port = host, int(port)
         self._period_ms = float(cmd_period_ms)
         self._stale_ms = float(state_stale_ms)
         self._speed = int(lower_speed_mmps)
+        self._goto_speed = int(goto_speed_mmps)
         self._lock = threading.Lock()
         self._state: Optional[dict] = None
         self._state_ms: Optional[float] = None
@@ -255,6 +288,11 @@ class WsLiftPort(LiftPort):
         self._press = 0
         self._press_active = False           # 今の press で送っている間だけ True
         self._last_hold_ms = 0.0
+        # goto（DetailedDesign-witness.md §1.1。hve protocol-modules §2.2）
+        self._goto_target: Optional[float] = None
+        self._goto_press: Optional[int] = None
+        self._goto_active = False            # goto() が呼ばれている間だけ True
+        self._goto_result: Optional[str] = None   # 終わった goto の結果（次に goto() が来るまで残す）
         self._closed = False
         self._thread = threading.Thread(target=self._run, name="ws-lift", daemon=True)
         self._thread.start()
@@ -273,13 +311,26 @@ class WsLiftPort(LiftPort):
     def stop(self) -> None:
         with self._lock:
             self._lowering = False
+            self._goto_active = False
+            self._goto_target = None
+            self._goto_press = None
 
-    # WP-WIT-02 の仮の実装（何もしない・状態は出さない）
     def goto(self, target_mm: float) -> None:
-        pass
+        """昇降機を目標の高さへ動かす指示を出す（WP-WIT-02）。
+
+        同じ目標で呼ばれ続けている間は同じ press で送り続ける。目標が変わったら新しい press で出す。
+        """
+        with self._lock:
+            if not self._goto_active or self._goto_target != float(target_mm):
+                self._press += 1
+                self._goto_press = self._press
+                self._goto_target = float(target_mm)
+                self._goto_active = True
+                self._goto_result = None
 
     def goto_status(self):
-        return None
+        with self._lock:
+            return self._goto_result
 
     def close(self) -> None:
         with self._lock:
@@ -290,12 +341,27 @@ class WsLiftPort(LiftPort):
             return self._closed
 
     # --- 送る側（受信スレッドから） ---
+    def _update_goto_result(self, state: Optional[dict]) -> None:
+        with self._lock:
+            target, press, result = self._goto_target, self._goto_press, self._goto_result
+        if target is None or press is None or result is not None:
+            return
+        st = goto_status_from_state(state, press, target)
+        if st is not None:
+            with self._lock:
+                self._goto_result = st
+                self._goto_active = False
+
     def _maybe_send(self, conn: _WsConnection, state: Optional[dict]) -> None:
+        self._update_goto_result(state)
         now = _now_ms()
         with self._lock:
             lowering = self._lowering
             last_call = self._last_lower_call_ms
             press_active = self._press_active
+            goto_active = self._goto_active
+            goto_target = self._goto_target
+            goto_press = self._goto_press
         # lower() が呼ばれなくなった（数回分）・下端に着いた・stop() されたときは
         # 自分が持ち主なら止めて離す（新しい press の stop のあと release）
         want_down = lowering and (now - last_call) <= 3 * self._period_ms
@@ -306,6 +372,11 @@ class WsLiftPort(LiftPort):
             with self._lock:
                 self._lowering = False
                 self._press_active = False
+        # goto: 終わった・止めた・goto() が呼ばれなくなったときは送らない
+        if goto_active and goto_target is not None and goto_press is not None:
+            self._maybe_send_goto(conn, state, goto_target, goto_press)
+            return
+        if not want_down or at_bottom:
             return
         if not _owner_free_or_self(state):
             # 人・ss・アームの制御器が持っている間は押さない。press も増やさない
@@ -321,6 +392,23 @@ class WsLiftPort(LiftPort):
             press = self._press
         conn.send_text(json.dumps({"t": "hold", "press": press,
                                    "dir": "down", "speed": self._speed}))
+        with self._lock:
+            self._last_hold_ms = now
+
+    def _maybe_send_goto(self, conn: _WsConnection, state: Optional[dict],
+                       target_mm: float, press: int) -> None:
+        """自分の goto を、着くか終わるかまで lift_cmd_period_ms ごとに送り続ける（WP-WIT-02）。
+
+        持ち主が無いか fk のときだけ送る（lower() と同じ規約）。同じ press の goto
+        は昇降部側で無視されるので、出し直しても動き直さない。
+        """
+        if not _owner_free_or_self(state):
+            return
+        now = _now_ms()
+        if now - self._last_hold_ms < self._period_ms:
+            return
+        conn.send_text(json.dumps({"t": "goto", "press": int(press),
+                                   "target_mm": int(target_mm), "speed": self._goto_speed}))
         with self._lock:
             self._last_hold_ms = now
 
@@ -344,6 +432,11 @@ class WsLiftPort(LiftPort):
                 with self._lock:
                     self._press = 0          # press は接続ごと（§1.2）
                     self._press_active = False
+                    # 繋ぎ直したあとは新しい press で再送する。古い結果は打ち直さない
+                    if self._goto_active:
+                        self._goto_press = None
+                        self._goto_target = None
+                        self._goto_active = False
                     self._state, self._state_ms = None, None
                 while not self._is_closed():
                     text = conn.poll_text()

@@ -13,6 +13,12 @@ auto_runner:
     lift_host: "hve-lift.local"
     lift_port: 80
     lift_lower_speed_mmps: 100
+    lift_goto_speed_mmps: 40
+    arm_ctl_host: "fk-arm.local"
+    arm_ctl_port: 80
+    fk_web_host: "0.0.0.0"
+    fk_web_port: 8091
+    th_rosbridge_port: 9090
     lift_drift_stop_mm: 50.0
     no_lower_move_max_m: 0.0
     lift_lower_timeout_s: 60.0
@@ -64,6 +70,20 @@ auto_runner:
     lug_inside_check_m: 0.2
     lug_ring_above_top_m: 0.04
     panel_depth_min_m: 0.5
+    # お立会試験の仮の流れ（DetailedDesign-witness.md §5。仮の値。WAIVER(demo): W-2）
+    witness_arm_region: [0.0, 1.0, -0.275, 0.275]
+    witness_turn_tol_rad: 0.035
+    witness_turn_retry_max: 2
+    witness_raise_height_max_mm: 2500.0
+    witness_range_target_mm: 180.0
+    witness_lower_max_mm: 400.0
+    witness_height_tol_mm: 20.0
+    witness_clear_max_age_ms: 2000.0
+    witness_arm_stale_ms: 1000.0
+    witness_turn_timeout_ms: 30000.0
+    witness_lift_timeout_ms: 60000.0
+    witness_arm_move_timeout_ms: 30000.0
+    witness_measure_timeout_ms: 120000.0
     explore_cluster_m: 0.5
     explore_clear_m: 0.95
     explore_min_move_m: 0.5

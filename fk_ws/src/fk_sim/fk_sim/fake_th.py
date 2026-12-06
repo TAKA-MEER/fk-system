@@ -26,7 +26,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from fk_auto.fakes import ThModel
 from th_system_msgs.msg import MeasureHeartbeat, MeasureResult, MeasureStatus
-from th_system_msgs.srv import MeasureCommand
+from th_system_msgs.srv import CheckArmClearance, MeasureCommand
 
 QOS_STATUS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -51,6 +51,11 @@ class FakeThNode(Node):
         self.declare_parameter('departure_inner_check_m', 0.589)
         self.declare_parameter('stop_and_go_ms', 0.0)
         self.declare_parameter('stop_and_go_count', 0)
+        # お立会試験の仮の流れ（WP-WIT-02。DetailedDesign-witness.md §6）
+        self.declare_parameter('turn_time_ms', 0)
+        self.declare_parameter('clearance_left', 'CLEAR')
+        self.declare_parameter('clearance_right', 'CLEAR')
+        self.declare_parameter('clearance_current', 'CLEAR')
 
         self.lock = threading.RLock()
         self.model = ThModel(
@@ -58,6 +63,7 @@ class FakeThNode(Node):
             measure_link_timeout_ms=self.get_parameter('measure_link_timeout_ms').value,
             status_period_ms=self.get_parameter('status_period_ms').value,
             nav_time_ms=self.get_parameter('nav_time_ms').value,
+            turn_time_ms=self.get_parameter('turn_time_ms').value,
             departure_check_m=self.get_parameter('departure_check_m').value,
             departure_inner_check_m=self.get_parameter('departure_inner_check_m').value,
             stop_and_go_ms=self.get_parameter('stop_and_go_ms').value,
@@ -72,6 +78,7 @@ class FakeThNode(Node):
         self.create_subscription(MeasureHeartbeat, '/measure/heartbeat', self._on_heartbeat,
                                  QOS_HEARTBEAT)
         self.create_service(MeasureCommand, '/measure/command', self._on_command)
+        self.create_service(CheckArmClearance, '/measure/check_arm_clearance', self._on_clearance)
         self._publish_map()
         self._status_timer = self.create_timer(
             self.get_parameter('status_period_ms').value / 1000.0, self._on_timer)
@@ -102,6 +109,43 @@ class FakeThNode(Node):
     def _on_heartbeat(self, msg):
         with self.lock:
             self.model.on_heartbeat(msg.interface_version, _ms())
+
+    def _on_clearance(self, request, response):
+        """腕が振れる範囲の問い合わせ（th §3.5）。状態は変えない。
+
+        答えはパラメータ（clearance_left / right / current）に置く。
+        偽物は CLOSED 側の値をそのまま返す（CLEAR / BLOCKED / UNKNOWN）。
+        """
+        with self.lock:
+            self.model.advance(_ms())
+            if not self.model.link_ok():
+                response.accepted = False
+                response.reject_reason = 'link_lost'
+                response.sides = list(request.sides)
+                response.results = []
+                response.unknown_reasons = []
+                return response
+            if self.model.mode not in ('AT_PANEL',) or self.model.state != 'WORKING':
+                if not (self.model.mode == 'AUTO_MEASURE' and self.model.state == 'WAIT'):
+                    response.accepted = False
+                    response.reject_reason = 'state_not_accepting'
+                    response.sides = list(request.sides)
+                    response.results = []
+                    response.unknown_reasons = []
+                    return response
+            answers = {
+                'LEFT': self.get_parameter('clearance_left').value,
+                'RIGHT': self.get_parameter('clearance_right').value,
+                'CURRENT': self.get_parameter('clearance_current').value,
+            }
+            response.accepted = True
+            response.reject_reason = ''
+            response.sides = list(request.sides)
+            response.results = [answers.get(s, 'UNKNOWN') for s in request.sides]
+            response.unknown_reasons = [
+                ('scan_stale' if r == 'UNKNOWN' else '') for r in response.results]
+            response.checked_at = self.get_clock().now().to_msg()
+            return response
 
     def _publish_results(self):
         for r in self.model.drain_results():
