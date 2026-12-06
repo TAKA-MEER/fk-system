@@ -113,6 +113,20 @@ class Params:
     explore_view_rays: int = 72
     explore_view_min_cells: int = 40
     explore_view_sep_m: float = 1.5
+    # お立会試験の仮の流れ（DetailedDesign-witness.md §5。WP-WIT-01 で足した）
+    witness_arm_region: Tuple[float, float, float, float] = (0.0, 1.0, -0.275, 0.275)
+    witness_turn_tol_rad: float = 0.035
+    witness_turn_retry_max: int = 2
+    witness_raise_height_max_mm: float = 2500.0
+    witness_range_target_mm: float = 180.0
+    witness_lower_max_mm: float = 400.0
+    witness_height_tol_mm: float = 20.0
+    witness_clear_max_age_ms: float = 2000.0
+    witness_arm_stale_ms: float = 1000.0
+    witness_turn_timeout_ms: float = 30000.0
+    witness_lift_timeout_ms: float = 60000.0
+    witness_arm_move_timeout_ms: float = 30000.0
+    witness_measure_timeout_ms: float = 120000.0
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +256,7 @@ class LiftStatus:
     height_read_ms: Optional[float] = None   # 高さを読めた時刻
     at_bottom: Optional[bool] = None
     height_above_bottom_mm: Optional[float] = None
+    height_mm: Optional[float] = None   # 下端を 0 とした高さ（DetailedDesign-witness.md §1.1）
     arm_read_ms: Optional[float] = None      # 腕の状態を読めた時刻
     arm_stowed: Optional[bool] = None
     # 測定機構が付いているか。False のときだけ腕の条件を外す。None（分からない）は付いているとみなす
@@ -250,6 +265,26 @@ class LiftStatus:
     # 以下は WP-AUTO-03 で足した（None は読めない）
     origin_ok: Optional[bool] = None         # 昇降機の原点が取れているか（PREPARE）
     operator_is_human: Optional[bool] = None  # いま昇降機を操作している元が人か（割り込み）
+
+
+@dataclass(frozen=True)
+class ArmCtlStatus:
+    """腕の制御器の口が読むもの（DetailedDesign-witness.md §1.1）。None は読めない。
+
+    stowed / deployed は腕の格納位置・展開位置。meas_phase は測定の流れの段
+    (idle / lower / contact / saved / tip_up / raise_back)。meas_result は最後の結果
+    ("" はまだ無い / done / not_reached / no_contact / stopped / fault / rejected)。
+    meas_reason は fault・rejected の理由。state は IDLE / MOVING / HOLD / FAULT / ESTOP。
+    """
+    read_ms: Optional[float] = None
+    state: Optional[str] = None
+    stowed: Optional[bool] = None
+    deployed: Optional[bool] = None
+    meas_phase: str = "idle"
+    meas_result: str = ""
+    meas_reason: str = ""
+    meas_ready: Optional[bool] = None
+    tip_moving: bool = False
 
 
 @dataclass(frozen=True)
@@ -265,6 +300,8 @@ class Snapshot:
     th: Optional[ThStatus] = None
     lift: Optional[LiftStatus] = None
     ss: Optional[SsStatus] = None
+    arm: Optional[ArmCtlStatus] = None   # 腕の制御器の様子（witness のみ使う）
+    runner_phase: str = ""               # 自律測定の Runner の段（witness の始めるの関門が見る）
 
 
 @dataclass(frozen=True)
@@ -2259,11 +2296,183 @@ def _ss_reason(s: Snapshot, p: Params) -> Optional[str]:
 # 昇降機を下げる・ss への依頼は、関門の中だけの名前（外には出さない。DetailedDesign-names.md §2）。
 CMD_LIFT_LOWER = "lift.lower"
 CMD_SS_REQUEST = "ss.request"
+# お立会試験の仮の流れ（DetailedDesign-witness.md §3。WP-WIT-01）。外には出さない関門の中だけの名前。
+CMD_WITNESS_START = "witness.start"
+CMD_WITNESS_TURN = "witness.turn"
+CMD_WITNESS_DONE = "witness.done"
+CMD_LIFT_GOTO_UP = "lift.goto_up"
+CMD_LIFT_GOTO_RESUME = "lift.goto_resume"
+CMD_LIFT_GOTO_HOME = "lift.goto_home"
+CMD_LIFT_STOP = "lift.stop"
+CMD_ARM_GOTO_DEPLOY = "arm.goto_deploy"
+CMD_ARM_GOTO_STOW = "arm.goto_stow"
+CMD_ARM_MEASURE = "arm.measure"
+CMD_ARM_STOP = "arm.stop"
 _MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute", "meas.turn")
-_ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish")
+_ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish", CMD_LIFT_STOP, CMD_ARM_STOP)
+_WITNESS_ALWAYS = (CMD_LIFT_STOP, CMD_ARM_STOP)
 
 
-def gate(command: str, snapshot: Snapshot, params: Params = Params()) -> GateResult:
+@dataclass(frozen=True)
+class WitnessCtx:
+    """仮の流れの関門に、Snapshot だけでは足りない物を渡す（純関数。DetailedDesign-witness.md §3）。
+
+    yaw0: 始める前に覚えた向き。raise_height_mm / range_target_mm / lower_max_mm: 画面の 3 つの値。
+    clearance_result / clearance_age_ms: 直前の範囲の問い合わせの結果と古さ。
+    runner_idle: 自律測定の Runner が IDLE か。lift_moving: 昇降機が動いているか。
+    """
+    yaw0: Optional[float] = None
+    raise_height_mm: Optional[float] = None
+    range_target_mm: Optional[float] = None
+    lower_max_mm: Optional[float] = None
+    clearance_result: Optional[str] = None
+    clearance_age_ms: Optional[float] = None
+    runner_idle: bool = False
+    lift_moving: bool = False
+
+
+def _witness_th_at_panel(s: Snapshot, p: Params) -> bool:
+    """th が停止命令の間（AT_PANEL / WORKING）で、読める（古くない）。"""
+    return bool(s.th is not None and _th_readable(s, p) and s.th.mode == "AT_PANEL"
+                and s.th.state == "WORKING")
+
+
+def _witness_arm_ok(s: Snapshot, p: Params) -> bool:
+    """腕の制御器と繋がり、状態が新しく読める（witness_arm_stale_ms 以内）。"""
+    return bool(s.arm is not None
+                and _fresh(s.arm.read_ms, s.now_ms, p.witness_arm_stale_ms))
+
+
+def _witness_lift_height_ok(s: Snapshot, p: Params) -> bool:
+    """昇降機の高さが読める（height_mm がある・古くない）。"""
+    return bool(s.lift is not None and s.lift.height_mm is not None
+                and _fresh(s.lift.height_read_ms, s.now_ms, p.lift_state_stale_ms))
+
+
+def _witness_clear_ok(ctx: WitnessCtx, p: Params) -> bool:
+    """直前の問い合わせが CLEAR で、witness_clear_max_age_ms 以内。"""
+    return bool(ctx.clearance_result == "CLEAR" and ctx.clearance_age_ms is not None
+                and ctx.clearance_age_ms <= p.witness_clear_max_age_ms)
+
+
+def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> GateResult:
+    """仮の流れの関門（DetailedDesign-witness.md §3 の表）。"""
+    if command in _WITNESS_ALWAYS:
+        return GateResult(True)
+    if command == CMD_WITNESS_START:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not s.th.pose_valid:
+            return GateResult(False, "pose_invalid")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.state in ("FAULT", "ESTOP"):
+            return GateResult(False, "arm_fault")
+        if s.arm.stowed is not True:
+            return GateResult(False, "arm_not_stowed")
+        if not _witness_lift_height_ok(s, p):
+            return GateResult(False, "state_unreadable")
+        if not ctx.runner_idle:
+            return GateResult(False, "runner_not_idle")
+        h = ctx.raise_height_mm
+        r = ctx.range_target_mm
+        lo = ctx.lower_max_mm
+        if not (h is not None and 0.0 < h <= p.witness_raise_height_max_mm):
+            return GateResult(False, "bad_argument")
+        if not (r is not None and 60.0 <= r <= 400.0):
+            return GateResult(False, "bad_argument")
+        if not (lo is not None and 1.0 <= lo <= 600.0):
+            return GateResult(False, "bad_argument")
+        return GateResult(True)
+    if command == CMD_WITNESS_TURN:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is True:
+            pass
+        elif s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving:
+            pass
+        else:
+            return GateResult(False, "arm_not_stowed")
+        if ctx.lift_moving:
+            return GateResult(False, "lift_moving")
+        return GateResult(True)
+    if command == CMD_WITNESS_DONE:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is not True:
+            return GateResult(False, "arm_not_stowed")
+        return GateResult(True)
+    if command == CMD_LIFT_GOTO_UP:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is not True:
+            return GateResult(False, "arm_not_stowed")
+        return GateResult(True)
+    if command == CMD_LIFT_GOTO_RESUME:
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if not (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving):
+            return GateResult(False, "arm_busy")
+        return GateResult(True)
+    if command == CMD_LIFT_GOTO_HOME:
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is not True:
+            return GateResult(False, "arm_not_stowed")
+        return GateResult(True)
+    if command == CMD_ARM_GOTO_DEPLOY:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_lift_height_ok(s, p):
+            return GateResult(False, "state_unreadable")
+        if ctx.raise_height_mm is None or abs(s.lift.height_mm - ctx.raise_height_mm) > p.witness_height_tol_mm:
+            return GateResult(False, "lift_height_mismatch")
+        if not _witness_clear_ok(ctx, p):
+            return GateResult(False, "clearance_not_clear")
+        return GateResult(True)
+    if command == CMD_ARM_GOTO_STOW:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_clear_ok(ctx, p):
+            return GateResult(False, "clearance_not_clear")
+        return GateResult(True)
+    if command == CMD_ARM_MEASURE:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _witness_th_at_panel(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.deployed is not True:
+            return GateResult(False, "arm_not_deployed")
+        if s.arm.meas_ready is not True:
+            return GateResult(False, "arm_not_ready")
+        if ctx.yaw0 is None or abs(angle_diff(s.th.yaw, ctx.yaw0)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
+        return GateResult(True)
+    return GateResult(False, "not_listed")
+
+
+def gate(command: str, snapshot: Snapshot, params: Params = Params(),
+         ctx: Optional[WitnessCtx] = None) -> GateResult:
     """th への指示と昇降機への命令の関門。通すなら allowed、通さないなら理由キー。
 
     条件が複数欠けたときは、次の順で最初に当たった 1 つを返す。
@@ -2280,8 +2489,14 @@ def gate(command: str, snapshot: Snapshot, params: Params = Params()) -> GateRes
     - 表に無い指示は not_listed。
     バイパス中（mechanism_bypass）は腕の条件（通信を含む）を外す。昇降機の高さが
     読めないときは腕の欄だけを外しても動かない（下の _lift_height_readable の順）。
+    仮の流れの指示（witness.start 等。ctx を渡す）は _witness_gate が見る
+    （DetailedDesign-witness.md §3 の表）。
     """
     s, p = snapshot, params
+    if ctx is not None or command in (CMD_WITNESS_START, CMD_WITNESS_TURN, CMD_WITNESS_DONE,
+                                      CMD_LIFT_GOTO_UP, CMD_LIFT_GOTO_RESUME, CMD_LIFT_GOTO_HOME,
+                                      CMD_ARM_GOTO_DEPLOY, CMD_ARM_GOTO_STOW, CMD_ARM_MEASURE):
+        return _witness_gate(command, s, p, ctx or WitnessCtx())
     if command in _ALWAYS_COMMANDS:
         return GateResult(True)
     if command in _MOVING_COMMANDS:
