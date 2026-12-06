@@ -51,7 +51,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | `CHECK_DEPLOY` | 直前の問い合わせ（`CURRENT`） | `CLEAR` で `DEPLOY`。でなければ止まる（§2.3） |
 | `DEPLOY` | 腕の制御器に `goto deploy` | `deployed` で `TURN_FRONT` |
 | `TURN_FRONT` | `meas.turn` で `yaw0` へ | 向きが合ったら `MEASURE`（`meas_ready` でなければ飛ばして `TURN_BACK`。画面に「先端の機器が付いていないので当てる手順を飛ばしました」） |
-| `MEASURE` | 腕の制御器に `measure`（画面の 2 つの値） | `meas.result` が `done`・`not_reached`・`no_contact` で `TURN_BACK`（結果を画面に出す）。`stopped`・`fault`・`rejected` は止まる（§2.3） |
+| `MEASURE` | 腕の制御器に `measure`（画面の 2 つの値と、指示ごとに増やす `id`） | **`meas.id` が今の `id` のときだけ**（前の結果を読まない。2026-12-06 確認で足した）`meas.result` が `done`・`not_reached`・`no_contact` で `TURN_BACK`（結果を画面に出す）。`stopped`・`fault`・`rejected` は止まる（§2.3） |
 | `TURN_BACK` | `meas.turn` で `yaw0 ± 90°`（`TURN_OUT` と同じ側） | 向きが合ったら `CHECK_STOW` |
 | `CHECK_STOW` | 直前の問い合わせ（`CURRENT`） | `CLEAR` で `STOW` |
 | `STOW` | 腕の制御器に `goto stow` | `stowed` で `TURN_HOME` |
@@ -70,6 +70,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 
 - 止まるときに出すもの: 昇降機を止める（`stop()`）・腕の制御器へ `stop`・th が `ADJUST` なら `meas.stop`（th が受けなければ何もしない。旋回は th の締め切りか人の非常停止で止まる）。
 - 画面に、止まった段・理由・**人がすること**（例: 腕が出ているなら「腕の画面で格納し、向きを戻してから th の『停止を解く』」）を出す。
+- **`MEASURE` で止まって先端が下がったまま（`tip_clear` が `false`）なら、画面に「腕の画面で先端を上げてから『続ける』」と出し、「続ける」は関門（`meas.turn` の `tip_clear`）で通らない。**
 - **「続ける」**（人が押す）: 止まった段からやり直す。旋回は今の向きから、昇降機・腕は同じ指示を新しく出す。**`MEASURE` で止まったときは、昇降機を `LIFT_UP` の高さへ `goto` してから `TURN_BACK` へ**（腕の制御器は自分から上げ戻さないため）。続ける前に、その段の関門をもう一度通す。
 - **「中止」**: `IDLE` に戻る。何も動かさず、`meas.done` も送らない（人が腕を格納し、「停止を解く」で解く）。
 
@@ -80,7 +81,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | 出すもの | 通す条件（どれか 1 つでも欠ければ出さない） |
 | --- | --- |
 | 始める（画面の「測定」） | th が `AT_PANEL`/`WORKING`・様子が読める・自己位置が有効／腕の制御器と繋がり、`stowed`・`FAULT`／`ESTOP` でない／昇降機の高さが読める／自律測定の `Runner` が `IDLE`／画面の 3 つの値が範囲内（§5） |
-| `meas.turn`（この流れ） | th が `AT_PANEL`/`WORKING`／腕の制御器と繋がっている／**腕が `stowed`、または `deployed` で測定の流れが `idle`・先端が止まっている**／昇降機が動いていない |
+| `meas.turn`（この流れ） | th が `AT_PANEL`/`WORKING`／腕の制御器と繋がっている／**腕が `stowed`、または `deployed` で測定の流れが `idle`・先端が止まっている・`meas.tip_clear` が `true`**（spec §1「先端を上げていれば」。2026-12-06 確認で足した）／昇降機が動いていない |
 | `meas.done` | th が `AT_PANEL`/`WORKING`／**腕が `stowed`**（腕の制御器から読めて） |
 | `meas.stop` | いつでも通す |
 | 昇降機の `goto`（`LIFT_UP`） | th が `WORKING`（`ADJUST` でない）／腕が `stowed`／腕の制御器と繋がっている |
