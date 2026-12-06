@@ -113,7 +113,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | `witness_turn_retry_max` | 2 | 残りを出し直す回数 |
 | `witness_raise_height_mm` | 既定なし（画面で毎回入れる。0 < 値 ≤ `witness_raise_height_max_mm`） | 腕を起こす前に上げる高さ |
 | `witness_raise_height_max_mm` | 2500 | 上の上限（仮。昇降機の上端に合わせて実機で決める） |
-| `witness_range_target_mm` | 100（60〜400） | 大まかに下げて止める天面までの距離（腕の制御器へ渡す） |
+| `witness_range_target_mm` | **180**（60〜400。2026-12-06 ユーザー決定） | 大まかに下げて止める天面までの距離（腕の制御器へ渡す） |
 | `witness_lower_max_mm` | 400（1〜600） | 大まかに下げる量の上限（同上） |
 | `witness_height_tol_mm` | 20 | 昇降機が上げた高さにあるとみなす |
 | `witness_clear_max_age_ms` | 2000 | 直前の問い合わせの古さの上限 |

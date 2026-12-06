@@ -321,7 +321,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `{"t":"hello","name":"fk"}` | 最初に 1 回。来るまでほかの指示は捨てる |
 | `{"t":"ping"}` を 200 ms ごと | **本システムとの接続の確かめ**。`ARM_PC_LINK_TIMEOUT_MS`（1000）来なければ「本システムと切れた」 |
 | `{"t":"goto","pos":"deploy"\|"stow"}` | 画面の展開・格納と同じ（§5。`PRECHECK` の確かめも同じ）。**本システムが指示した動きの間は、画面の `ping` ではなく本システムの `ping` で `UI_LINK` を見る**（名前は `PC_LINK`。§13.3） |
-| `{"t":"measure","range_target_mm":100,"lower_max_mm":400}` | 測定の流れを始める（§13.2）。数は範囲の外なら受けない（`range_target_mm` は `ARM_MEAS_RANGE_TARGET_MIN`〜`MAX`、`lower_max_mm` は 1〜`ARM_MEAS_LOWER_MAX_MM`） |
+| `{"t":"measure","range_target_mm":180,"lower_max_mm":400}` | 測定の流れを始める（§13.2）。数は範囲の外なら受けない（`range_target_mm` は `ARM_MEAS_RANGE_TARGET_MIN`〜`MAX`、`lower_max_mm` は 1〜`ARM_MEAS_LOWER_MAX_MM`） |
 | `{"t":"stop"}` | 画面の「止める」と同じ。測定の流れの途中なら §13.2 の「やめる」 |
 | `{"t":"estop"}` | 画面の非常停止と同じ（`ESTOP`） |
 
