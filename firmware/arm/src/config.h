@@ -8,8 +8,8 @@
 
 // --- ピン（DetailedDesign-arm.md §1。基板の配線図に合わせた。2026-12-06）---
 
-constexpr uint8_t ARM_MOTOR_PWM_PIN = 18;  // MD10C の PWM（LEDC 20 kHz・10 bit）
-constexpr uint8_t ARM_MOTOR_DIR_PIN = 19;  // MD10C の向き
+constexpr uint8_t ARM_MOTOR_PWM_PIN = 19;  // MD10C の PWM（LEDC 20 kHz・10 bit）
+constexpr uint8_t ARM_MOTOR_DIR_PIN = 18;  // MD10C の向き
 constexpr uint8_t ARM_ANGLE_PIN = 34;      // ロータリポテンショメータ（ADC1。入力専用）
 constexpr uint8_t ARM_STOW_SW_PIN = 25;    // 腕のリミットスイッチのコネクタの 1 番ピン。格納位置のスイッチ（NC。断線を押されたと読む）
 constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 同 2 番ピン。展開位置のスイッチ（NC。水平を少し越えた位置）
