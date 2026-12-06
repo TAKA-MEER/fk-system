@@ -147,6 +147,7 @@ def test_map_every_field():
     st = lift_status_from_state(_state(), 1000.0, 1100.0, 500)
     assert st == core.LiftStatus(
         height_read_ms=1000.0, at_bottom=False, height_above_bottom_mm=800.0,
+        height_mm=800.0,
         arm_read_ms=1000.0, arm_stowed=True, mechanism_attached=True,
         arm_link_ok=True, origin_ok=True, operator_is_human=False)
 
@@ -594,4 +595,70 @@ def test_stop_during_lowering_releases_owner():
     finally:
         port.close()
         reader.close()
+        srv.stop()
+
+
+# ---------------------------------------------------------------------------
+# goto（WP-WIT-02。hve protocol-modules §2.2）
+# ---------------------------------------------------------------------------
+
+def test_goto_status_from_state_discriminates_by_and_press():
+    """自分の goto の結果だけを返す。別人の goto と取り違えない（WP-ARM-05）。"""
+    from fk_auto.ws_lift import goto_status_from_state
+    def st(**g):
+        base = {"t": "state", "goto": {"by": "fk", "press": 3, "target_mm": 1200,
+                                        "status": "MOVING", "reason": "NONE"}}
+        base["goto"].update(g)
+        return base
+    assert goto_status_from_state(st(status="ARRIVED"), 3, 1200.0) == "ARRIVED"
+    assert goto_status_from_state(st(status="NOT_ARRIVED", reason="PREEMPTED"), 3, 1200.0) == "PREEMPTED"
+    assert goto_status_from_state(st(status="NOT_ARRIVED"), 3, 1200.0) == "NOT_ARRIVED"
+    assert goto_status_from_state(st(status="MOVING"), 3, 1200.0) is None
+    assert goto_status_from_state(st(status="ARRIVED", by="fk-arm"), 3, 1200.0) is None
+    assert goto_status_from_state(st(status="ARRIVED", press=9), 3, 1200.0) is None
+    assert goto_status_from_state(st(status="ARRIVED", target_mm=800), 3, 1200.0) is None
+    assert goto_status_from_state({"t": "state", "goto": None}, 3, 1200.0) is None
+    assert goto_status_from_state(None, 3, 1200.0) is None
+
+
+@needs_fake
+def test_goto_arrives_and_status_is_recorded():
+    """goto(target) を呼ばれ続けていると昇降機は目標へ行き、ARRIVED の結果が残る。
+
+    上げるのは天井の値が要る（昇降部は CEILING_STALE で拒む）。カメラモジュールを
+    繋いだ状態で確かめる（実機の配線と同じ）。
+    """
+    srv = FakeLiftServer()
+    port = WsLiftPort(host="127.0.0.1", port=srv.port, cmd_period_ms=50,
+                      state_stale_ms=500, lower_speed_mmps=255, goto_speed_mmps=200)
+    cam = None
+    cam_stop = threading.Event()
+
+    def cam_loop():
+        while not cam_stop.is_set():
+            cam.send_text(json.dumps({"t": "ceiling", "status": "MEASURED",
+                                      "mm": 3000, "age_ms": 0}))
+            time.sleep(0.1)
+
+    try:
+        assert _wait_until(lambda: port.status() is not None), "state が来ない"
+        assert port.status().height_mm == 800.0
+        cam = _WsConnection("127.0.0.1", srv.port, "/ws/module")
+        cam.send_text(json.dumps({
+            "t": "hello", "name": "hve-cam", "role": "control", "operator": "auto",
+            "ceiling_sensor": True, "busy_label": None, "fw": "0.1.0"}))
+        threading.Thread(target=cam_loop, daemon=True).start()
+        import json as _json
+        def going_up():
+            port.goto(1200.0)
+            st = port.status()
+            return st is not None and st.height_mm is not None and st.height_mm >= 1150.0
+        assert _wait_until(going_up, timeout_s=25), "goto で上がらない"
+        assert _wait_until(lambda: port.goto_status() == "ARRIVED", timeout_s=5), \
+            "ARRIVED が goto_status() に出ない"
+    finally:
+        cam_stop.set()
+        port.close()
+        if cam is not None:
+            cam.close()
         srv.stop()
