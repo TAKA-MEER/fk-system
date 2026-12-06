@@ -1,25 +1,28 @@
 // アームの制御器の実物側の定数（WP-ARM-01）。DetailedDesign-arm.md §1 のピン・§8 の値。
-// ピンは仮。配線が決まったらここだけを直す（DetailedDesign-arm.md §1）。
+// ピンは基板の配線図に合わせた（DetailedDesign-arm.md §1）。配線を替えたらここだけを直す。
 // 判定に使う値（§8）は lib/arm_core/arm_config.h の ArmConfig の既定と同じ値にする
 // （試験 test_arm_core で突き合わせる。片方だけ直すとずれる）。
 #pragma once
 
 #include <cstdint>
 
-// --- ピン（DetailedDesign-arm.md §1。仮）---
+// --- ピン（DetailedDesign-arm.md §1。基板の配線図に合わせた。2026-12-06）---
 
 constexpr uint8_t ARM_MOTOR_PWM_PIN = 18;  // MD10C の PWM（LEDC 20 kHz・10 bit）
 constexpr uint8_t ARM_MOTOR_DIR_PIN = 19;  // MD10C の向き
 constexpr uint8_t ARM_ANGLE_PIN = 34;      // ロータリポテンショメータ（ADC1。入力専用）
-constexpr uint8_t ARM_STOW_SW_PIN = 25;    // 格納位置のスイッチ（NC。断線を押されたと読む）
-constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 展開位置のスイッチ（NC。水平を少し越えた位置）
+constexpr uint8_t ARM_STOW_SW_PIN = 25;    // 腕のリミットスイッチのコネクタの 1 番ピン。格納位置のスイッチ（NC。断線を押されたと読む）
+constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 同 2 番ピン。展開位置のスイッチ（NC。水平を少し越えた位置）
 
-// --- 先端（DetailedDesign-arm.md §12.1。仮）---
-constexpr uint8_t ARM_TIP_IN1_PIN = 13;  // 先端の上下（28BYJ-48 ＋ ULN2003。起動時は 4 本とも Low）
-constexpr uint8_t ARM_TIP_IN2_PIN = 27;
-constexpr uint8_t ARM_TIP_IN3_PIN = 32;
-constexpr uint8_t ARM_TIP_IN4_PIN = 33;
-constexpr uint8_t ARM_TIP_CONTACT_PIN = 23;  // 先端の接触のスイッチ（NC。断線を押されたと読む）
+// --- 先端（DetailedDesign-arm.md §12.1。基板の配線図に合わせた。2026-12-06）---
+// ステッピングモータのコネクタの 1 番ピン（角のパッド）から順に IN1〜IN4 とした（図に IN の番号は無い）
+constexpr uint8_t ARM_TIP_IN1_PIN = 23;  // 先端の上下（28BYJ-48 ＋ ULN2003。起動時は 4 本とも Low）
+constexpr uint8_t ARM_TIP_IN2_PIN = 17;
+constexpr uint8_t ARM_TIP_IN3_PIN = 16;
+constexpr uint8_t ARM_TIP_IN4_PIN = 4;
+// 先端のリミットスイッチのコネクタ（2 本＋GND）。1 番ピン＝接触・2 番ピン＝下げきった
+constexpr uint8_t ARM_TIP_CONTACT_PIN = 14;  // 先端の接触のスイッチ（NC。断線を押されたと読む）
+constexpr uint8_t ARM_TIP_BOTTOM_PIN = 27;   // 機構を下げきったことのスイッチ（配線だけ。判定はまだ読まない）
 constexpr uint8_t ARM_TIP_I2C_SDA_PIN = 21;  // 先端の距離計（GP2Y0E03。I2C）
 constexpr uint8_t ARM_TIP_I2C_SCL_PIN = 22;
 constexpr uint8_t ARM_TIP_RANGE_ADDR = 0x40;  // 距離計の I2C アドレス（7 bit）
