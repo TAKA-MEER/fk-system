@@ -758,6 +758,8 @@ class FakeArmCtl(ArmCtlPort):
         self.meas_reason = ""
         self.meas_ready: Optional[bool] = True
         self.tip_moving = False
+        self.meas_id: Optional[int] = None   # 最後に受けた measure の id
+        self.tip_clear = True                # 先端が上がっているか
         self.connected = True        # False なら status() は None（切れた）
         self.frozen = False          # True なら状態の読めた時刻が止まる
         self.never_move = False      # True なら goto が終わらない
@@ -787,6 +789,8 @@ class FakeArmCtl(ArmCtlPort):
             self.meas_phase = "idle"
             self.meas_result = self.measure_outcome
             self.meas_reason = "" if self.measure_outcome in ("done", "not_reached", "no_contact") else self.measure_outcome
+            # 終わった流れは先端を上げ戻している。stopped・fault は下がったまま（tip_clear false）
+            self.tip_clear = self.measure_outcome not in ("stopped", "fault")
 
     def status(self) -> Optional[core.ArmCtlStatus]:
         if not self.connected:
@@ -795,7 +799,8 @@ class FakeArmCtl(ArmCtlPort):
             read_ms=self._status_ms, state=self.state, stowed=self.stowed,
             deployed=self.deployed, meas_phase=self.meas_phase,
             meas_result=self.meas_result, meas_reason=self.meas_reason,
-            meas_ready=self.meas_ready, tip_moving=self.tip_moving)
+            meas_ready=self.meas_ready, tip_moving=self.tip_moving,
+            meas_id=self.meas_id, tip_clear=self.tip_clear)
 
     def goto(self, pos: str) -> None:
         # 同じ行き先の出し直し（呼ばれている間送り続ける）は動きを始め直さない。
@@ -810,16 +815,20 @@ class FakeArmCtl(ArmCtlPort):
         self._move_due = self._now + self.move_ms
         self.state = "MOVING"
 
-    def measure(self, range_target_mm: float, lower_max_mm: float) -> None:
+    def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
         self.measures.append((float(range_target_mm), float(lower_max_mm), self._now))
+        self.meas_id = measure_id
         self.meas_phase = "lower"
-        self.meas_result = ""
-        self.meas_reason = ""
+        # 前の結果は残す（腕の制御器は「最後の結果」を残し続ける）。id が新しいときだけ読む側が見る
         self._meas_due = self._now + self.measure_ms
 
     def stop(self) -> None:
         self.stops += 1
         self._move_due = None
+        if self._meas_due is not None:
+            self.meas_result = "stopped"
+            self.meas_reason = "stopped"
+            self.tip_clear = False   # 先端は下がったまま（自分からは上げ戻さない）
         self._meas_due = None
         self.meas_phase = "idle"
         if self.state == "MOVING":

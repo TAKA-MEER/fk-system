@@ -286,6 +286,8 @@ class ArmCtlStatus:
     meas_reason: str = ""
     meas_ready: Optional[bool] = None
     tip_moving: bool = False
+    meas_id: Optional[int] = None   # 最後に受けた・拒んだ measure の id（まだ無ければ None）
+    tip_clear: bool = True          # 先端が上がっているか（一度も流していなければ True）
 
 
 @dataclass(frozen=True)
@@ -2398,7 +2400,8 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
             return GateResult(False, "arm_link_lost")
         if s.arm.stowed is True:
             pass
-        elif s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving:
+        elif (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving
+              and s.arm.tip_clear is True):
             pass
         else:
             return GateResult(False, "arm_not_stowed")

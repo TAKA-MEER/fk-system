@@ -220,8 +220,12 @@ class ArmCtlPort(ABC):
         """腕を起こす（deploy）か格納する（stow）。"""
 
     @abstractmethod
-    def measure(self, range_target_mm: float, lower_max_mm: float) -> None:
-        """測定の流れを始める（大まかに下げる → 当てる → 保存 → 先端を上げる → 上げ戻す）。"""
+    def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
+        """測定の流れを始める（大まかに下げる → 当てる → 保存 → 先端を上げる → 上げ戻す）。
+
+        measure_id は指示ごとに増やす正の整数（{"t":"measure","id":…} で渡る）。
+        状態の meas_id がこの id のときだけ result を読む（前の結果と取り違えないため）。
+        """
 
     @abstractmethod
     def stop(self) -> None:
