@@ -5,6 +5,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 測定（大まかに下げる・先端で当てる）・本システムからの指示・非常停止の無線は後の版。
 **2026-12-05: 付いている機器の切り替え（§11）と先端の手動操作（§12）を足した**（spec §4。ハードウェアが段階的に組み上がるので先回りして作る。ユーザー決定）。
 **2026-12-06: 本システムからの指示と測定の流れ（§13）を足した**（spec §5。ss が無い間のお立会試験の仮の流れ。ユーザー決定）。
+**2026-12-07: ファームのネットワーク経由の更新（§15）を足した**（spec §6。ユーザー決定）。
 
 - **`FD-6`: 機器名に依存しない。**ドライバ・センサの違いは `hal` に閉じ込め、判定（`arm_core`）は機器を知らない。
 - 昇降部との取り決めは hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-arm.md)（確かめ済み。hve `WP-LIFT-18` で昇降部に入った）。ここでは写さず、アームの制御器が守ることだけ書く。
@@ -195,6 +196,8 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `WP-ARM-03` | 付いている機器の切り替え（§11）: `arm_core` の構成と判定の切り替え・NVS・画面の欄・`docs/使い方.md`。試験は §11.4 | 02 |
 | `WP-ARM-04` | 先端（§12）: `arm_core` の先端の判定と励磁の順・ステッピングの HAL（タイマ）・接触のスイッチ・距離計（I2C）・画面の欄・`docs/使い方.md`。試験は §12.5 | 03 |
 | `WP-ARM-05` | 本システムとの口 `/ws/pc` と測定の流れ（§13）: `arm_core` の `MeasureMachine`・昇降部への `hold`・`goto`・`PC_LINK`・状態の欄・画面の表示・試験・`docs/使い方.md` | 04 |
+| `WP-ARM-06` | 中間発表までの特例（§14） | 05 |
+| `WP-ARM-07` | ファームのネットワーク経由の更新（§15） | 06 |
 | 実機の確かめ | 配線のあと、向きの確認 → 基準合わせ → 寸動 → 起こす・格納（偽の昇降部、次に実機の昇降部）。値（§8）を合わせる。**付いている機器を、いまのハードウェアに合わせて切り替えてから** | 02・配線 |
 
 ---
@@ -410,3 +413,70 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §5.1 のうち、アームの制御器�
 - **試験**（`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で呼ぶ形で）: `meas_touch` が `false` で先端に一度も指示が出ず `lower` → `saved` → `raise_back` → `done`（`touched: false`）・`tip_range` オフで受けない・`meas_touch` が `true` の流れが §13 のまま・`stow_confirm` を受けない条件のそれぞれ（`stow_sw` オン・窓の外・`IDLE` でない・基準合わせ無し）・受けたら `out: false` と `stowed: true`・消す条件のそれぞれで `out` が `null`、`stowed` が `false` に戻る・起動直後に立っていない・腕の画面からの `stow_confirm` を受けない。
 - **実装管理担当の変異チェック**: ドラムが動いたら消す条件を外す・受けるときの窓の条件を外す・`meas_touch` が `false` でも `contact` へ進む、で落ちること。
 - **`WP-ARM-06`**（依存 `WP-ARM-05`）: §14 の全部（`arm_core`・`/ws/pc` の読み・画面の表示・`docs/使い方.md`）。
+
+---
+
+## 15. ファームのネットワーク経由の更新（spec §6。2026-12-07）
+
+spec [Spec-arm.md](../spec/Spec-arm.md) §6 の実装。**hve の昇降部の同じ機能（hve [DetailedDesign-ota.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-ota.md)）と同じ形にそろえる。**
+
+### 15.1 形
+
+| 項目 | 決めたこと |
+| --- | --- |
+| 方式 | **ArduinoOTA**（フレームワーク同梱。UDP の招待 → TCP で本体。MD5 で検査し、書き込みは使っていない側の app 領域） |
+| PC 側 | `pio run -d firmware/arm -e esp32dev_ota -t upload`（`upload_protocol = espota`）。宛先は既定 `fk-arm.local`（`ARM_MDNS_NAME`）。mDNS が引けないときは `--upload-port <IP>` |
+| ポート | 3232（ArduinoOTA の既定。`ARM_OTA_PORT`） |
+| パスワード | **かけない**（spec §6） |
+| 領域割り | `esp32dev` の既定のまま（app 2 つ・各 1.25 MB。2026-12-07 の `firmware.bin` は約 1.06 MB。**1.25 MB に近いので、越えたらビルドで分かるようにする**: 既定の割りのままなら `pio run` がサイズ超過で落ちる） |
+| 失敗したとき | ArduinoOTA が書きかけを捨て、今の版のまま `loop()` へ戻る。起動領域は MD5 が合ってから切り替わる |
+
+### 15.2 受け付ける条件（`arm_core` の純関数）
+
+**`ArduinoOTA.handle()` を、更新してよいときだけ呼ぶ。**呼ばなければ招待に答えないので、PC 側は `No response from the ESP` で失敗する（＝断る）。
+
+更新してよいかは **`arm_core` の純関数 `ota_allowed(const ArmOutput&, const TipOutput&, bool measure_active)`**（`lib/arm_core/ota_gate.h`・`.cpp`。`native` で試験する）が、直前の周期の出力から決める。次の**すべて**:
+
+| # | 条件 |
+| --- | --- |
+| 1 | 腕の状態が `PRECHECK`・`MOVING` でない（押している間だけ動く操作・寸動・展開／格納への動き・昇降部の確かめ待ちを含む）。`BOOT`・`IDLE`・`HOLD`・`FAULT`・`ESTOP` は可（spec §6。展開して保っているときも可） |
+| 2 | ドラムの出力が 0（`ArmOutput::duty == 0`。`HOLD` でずれを戻している最中は断る） |
+| 3 | 先端が動いていない（`TipOutput::moving` が偽） |
+| 4 | 測定の流れの途中でない（`MeasureMachine::active()` が偽） |
+
+### 15.3 更新の途中
+
+`ArduinoOTA.handle()` は本体を受け終わるまで戻らない（約 15〜25 秒 `loop()` が止まる）。そのため:
+
+| 時点 | すること |
+| --- | --- |
+| `onStart` | ① 更新中の旗 `g_updating` を立てる（以後 `/ws/ui`・`/ws/pc` の受信は**キューに積まずに捨てる**）② **ドラムの PWM を 0・先端の向きを停止（励磁を切る）**を HAL へ直接出す ③ `/ws/ui` へ `{"t":"update","phase":"start"}` を送る（`/ws/pc` には送らない。本システムからは通信が切れたのと同じに見える）④ シリアルへ `[ota] 更新を始めます` |
+| `onEnd` | シリアルへ `[ota] 書き終えました。再起動します`。再起動は ArduinoOTA に任せる（`setRebootOnSuccess(true)`。既定） |
+| `onError` | ① シリアルへ理由 ② **`g_ui_queue`・`g_pc_queue` に残っているものを全部捨てる** ③ `g_updating` を下ろす ④ `/ws/ui` へ `{"t":"update","phase":"failed"}` |
+
+**更新の途中に来た操作は、失敗して戻ったあとも効かせない**（spec §6）。止まっていた間の `hold`・`ping` は古いので、捨てても接続の確かめのタイムアウトで止まるのと同じ。
+
+### 15.4 始め方
+
+- `ArduinoOTA.setHostname(ARM_MDNS_NAME)`・`setPort(ARM_OTA_PORT)`・`setMdnsEnabled(false)`（mDNS は今の `MDNS.begin` が持つ。そこで `MDNS.enableArduino(ARM_OTA_PORT, false)` を足し、`espota` が `fk-arm.local` を引けるようにする）
+- `ArduinoOTA.begin()` は **Wi-Fi に初めて繋がったとき 1 回**（`poll_wifi` の mDNS を始める所の隣）。SSID が無いとき（`secrets.h` 無し）は始めない
+- `loop()` では、制御の周期（`g_machine`・`g_tip`・`g_meas` の `step`）の**あと**で、`ota_allowed(...)` が真のときだけ `ArduinoOTA.handle()` を呼ぶ
+
+### 15.5 腕の画面
+
+`{"t":"update","phase":"start"}` を受けたら、画面の上に「ファームを更新中です。終わるとアームの制御器が再起動します」を出し、操作のボタンを無効にする。`failed` なら「更新に失敗しました（前の版のまま動いています）」を出して元に戻す。再起動のあとは通常の再接続で消える。
+
+### 15.6 名前
+
+| 名前 | 置き場 | 値 |
+| --- | --- | --- |
+| `ARM_OTA_PORT` | `config.h` | 3232 |
+| `env:esp32dev_ota` | `platformio.ini` | `extends = env:esp32dev`・`upload_protocol = espota`・`upload_port = fk-arm.local` |
+| `ota_allowed` | `lib/arm_core/ota_gate.h` | §15.2 |
+| `update` | `/ws/ui` の腕の制御器 → 画面のフレーム | `phase`: `start` ／ `failed` |
+
+### 15.7 試験と作業パケット
+
+- **試験**（`native`）: `ota_allowed` が §15.2 の各条件で偽になる（`PRECHECK`・`MOVING`・`HOLD` で `duty != 0`・先端が動いている・測定の流れの途中）・`BOOT`／`IDLE`／`HOLD`（`duty == 0`）／`FAULT`／`ESTOP` で真。**`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で回して出した出力で**、押している間だけ動く操作・寸動・`goto`・測定の流れの途中に偽になること（純関数に手で作った値を入れるだけにしない）。
+- **実装管理担当の変異チェック**: `loop()` の `ota_allowed` の判定を外す（常に `handle()` を呼ぶ）・`duty == 0` の条件を外す・`onError` でキューを捨てない、で何が落ちるかを見る（`loop()` の配線は `native` で縛れないので、ソースを読んで確かめ、実機で「動かしている最中に `esp32dev_ota` で書くと断られる」を確かめる）。
+- **`WP-ARM-07`**（依存 `WP-ARM-06`）: §15 の全部（`arm_core` の `ota_gate`・`main.cpp`・`config.h`・`platformio.ini`・画面の表示・`docs/使い方.md` の「ファームの書き込み」に無線で書く手順）。
