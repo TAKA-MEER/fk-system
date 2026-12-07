@@ -107,3 +107,4 @@ constexpr uint32_t ARM_WIFI_POLL_MS = 5000;      // Wi-Fi の状態を見る周�
 constexpr const char* ARM_NVS_NAMESPACE = "fk_arm";  // 基準合わせの保存先（hal_esp32）
 constexpr const char* ARM_MDNS_NAME = "fk-arm";      // 腕の画面の見つけ方（http://fk-arm.local/）
 constexpr uint16_t ARM_HTTP_PORT = 80;
+constexpr uint16_t ARM_OTA_PORT = 3232;  // ArduinoOTA のポート（§15.1。ArduinoOTA の既定）

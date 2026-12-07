@@ -4,6 +4,7 @@
 // ここで持つのは Wi-Fi・/ws/ui（画面）・/ws/module（昇降部）・NVS への
 // 基準合わせの保存・WS のタスクと制御の周期の受け渡しだけ。
 #include <Arduino.h>
+#include <ArduinoOTA.h>  // ファームのネットワーク経由の更新（§15）
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
 #include <WebSocketsClient.h>
@@ -12,6 +13,7 @@
 #include <freertos/portmacro.h>
 #include <freertos/task.h>
 
+#include <cstdio>  // snprintf（update フレーム）
 #include <cstring>
 
 #include "angle.h"
@@ -21,6 +23,7 @@
 #include "faults.h"
 #include "hal_esp32.h"
 #include "measure_machine.h"  // 測定の流れ（§13.2）
+#include "ota_gate.h"  // 更新を受け付けるか（§15.2）
 #include "tip_machine.h"  // 先端の手動操作（§12）
 #include "web_assets.h"  // 生成物（scripts/embed_web.py が web/ から作る）
 
@@ -151,7 +154,15 @@ AsyncWebSocket ws_pc(ARM_WS_PC_PATH);  // 本システムとの口（§13.1。1 
 constexpr int kUiQueueDepth = 32;
 QueueHandle_t g_ui_queue = nullptr;
 
+// 更新中（§15.3）。ArduinoOTA.handle() は受け終わるまで戻らないので、止まっている間に
+// 来た操作は失敗して戻ったあとも効かせない。キューに積まずに捨てるため、
+// 受信コールバック（AsyncTCP のタスク）からも見る旗にする
+volatile bool g_updating = false;
+
 void post_ui(const UiMsg& msg) {
+  if (g_updating) {
+    return;  // 更新の途中は受け付けない（§15.3）
+  }
   if (g_ui_queue != nullptr) {
     xQueueSend(g_ui_queue, &msg, 0);  // 溢れたら捨てる（新しい周期でまた来る）
   }
@@ -166,6 +177,9 @@ bool take_ui(UiMsg* out) {
 QueueHandle_t g_pc_queue = nullptr;
 
 void post_pc(const PcMsg& msg) {
+  if (g_updating) {
+    return;  // 更新の途中は受け付けない（§15.3）
+  }
   if (g_pc_queue != nullptr) {
     xQueueSend(g_pc_queue, &msg, 0);  // 溢れたら捨てる（新しい周期でまた来る）
   }
@@ -173,6 +187,17 @@ void post_pc(const PcMsg& msg) {
 
 bool take_pc(PcMsg* out) {
   return g_pc_queue != nullptr && xQueueReceive(g_pc_queue, out, 0) == pdTRUE;
+}
+
+// 更新の途中に積まれた操作を全部捨てる（§15.3。onError で呼ぶ）。
+// 止まっていた間の hold・ping は古いので、捨てても途絶の扱いと同じになる
+void drain_queues() {
+  UiMsg uimsg;
+  while (take_ui(&uimsg)) {
+  }
+  PcMsg pcmsg;
+  while (take_pc(&pcmsg)) {
+  }
 }
 
 // --- 昇降部の state と arm の受け渡し（/ws/module のタスクと制御の周期） ---
@@ -374,7 +399,40 @@ void start_mdns() {
     return;
   }
   MDNS.addService("http", "tcp", ARM_HTTP_PORT);
+  MDNS.enableArduino(ARM_OTA_PORT, false);  // espota が fk-arm.local を引けるように（§15.4）
   Serial.printf("[mdns] http://%s.local:%u/（画面）\n", ARM_MDNS_NAME, ARM_HTTP_PORT);
+}
+
+// /ws/ui へだけ update フレームを送る（/ws/pc には送らない。本システムからは通信が切れたのと同じに見える §15.3）
+void send_update_frame(const char* phase) {
+  char text[64];
+  std::snprintf(text, sizeof(text), "{\"t\":\"update\",\"phase\":\"%s\"}", phase);
+  ws_ui.textAll(text);
+}
+
+// ArduinoOTA を始める（Wi-Fi に初めて繋がったとき 1 回。§15.4。パスワードはかけない）
+void start_ota() {
+  ArduinoOTA.setHostname(ARM_MDNS_NAME);
+  ArduinoOTA.setPort(ARM_OTA_PORT);
+  ArduinoOTA.setMdnsEnabled(false);  // mDNS は start_mdns() が持つ
+  ArduinoOTA.onStart([]() {
+    g_updating = true;  // 以後 /ws/ui・/ws/pc の受信はキューに積まずに捨てる
+    g_hal.motor_set(0.0);  // ドラムの PWM を 0 にする（腕はドラムがその場で保つ）
+    g_hal.set_tip_dir(0);  // 先端の向きを停止にする（励磁を切る）
+    send_update_frame("start");
+    Serial.println("[ota] 更新を始めます");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("[ota] 書き終えました。再起動します");
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("[ota] 失敗しました（%u）。前の版のまま動きます\n",
+                  static_cast<unsigned>(error));
+    drain_queues();  // 更新の途中に積まれた操作を全部捨てる
+    g_updating = false;
+    send_update_frame("failed");
+  });
+  ArduinoOTA.begin();
 }
 
 void poll_wifi(uint32_t now) {
@@ -390,6 +448,7 @@ void poll_wifi(uint32_t now) {
   if (WiFi.status() == WL_CONNECTED) {
     if (!mdns_started) {
       start_mdns();
+      start_ota();
       mdns_started = true;
       Serial.print("[wifi] 接続しました IP: ");
       Serial.println(WiFi.localIP());
@@ -658,6 +717,13 @@ void loop() {
   g_last_meas = g_meas.step(meas_in);
   for (int i = 0; i < g_last_meas.cmd_count; ++i) {
     post_lift_cmd(g_last_meas.cmds[i]);  // 昇降部へ送る命令（判定はしない）
+  }
+
+  // ファームのネットワーク経由の更新（§15.4）。制御の周期のあと、直前の周期の
+  // ArmOutput・TipOutput・g_meas.active() で更新してよいときだけ ArduinoOTA を回す。
+  // 呼ばなければ招待に答えないので、動いている最中に書くと PC 側は断られる
+  if (!g_updating && ota_allowed(out, g_last_tip, g_meas.active())) {
+    ArduinoOTA.handle();
   }
 
   // 基準合わせの点が変わったら NVS に保存する（保存の判定はしない）
