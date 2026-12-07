@@ -978,8 +978,47 @@ def test_wit05_deploy_yaw_drift_halts():
     w.enter()
     assert w.start().accepted
     assert w.run_until(lambda: w.wit.phase == "DEPLOY")
-    w.th.model.yaw += 0.5
-    assert w.run_until(lambda: w.wit.phase == "HALT")
+    w._tick(1)  # goto deploy を出す step（腕はまだ動いている）
+    assert [g[0] for g in w.arm.gotos] == ["deploy"]
+    stops_before = w.arm.stops
+    turns_before = len([c for c in w.th.sent if c.command == "meas.turn"])
+    w.th.model.yaw += 0.5  # 腕が動いている間に向きがずれる
+    halted = False
+    for _ in range(5):  # 数 step のうちに DEPLOY の段で止まる
+        w._tick(1)
+        if w.wit.phase == "HALT":
+            halted = True
+            break
+    assert halted
+    assert w.wit._halted_phase == "DEPLOY"
+    assert w.arm.stops > stops_before  # 腕の制御器へ stop が出る
+    assert w.arm.deployed is False  # deployed になる前に止まる
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == turns_before  # meas.turn が出ない
+    assert w.wit.view().gate_reason == "yaw_mismatch" or w.wit.view().halt_reason == "yaw_mismatch"
+
+
+def test_wit05_stow_yaw_drift_halts_in_stow():
+    w = Wit()
+    w.arm.move_ms = 5000.0
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "STOW")
+    w._tick(1)  # goto stow を出す step（腕はまだ動いている）
+    assert [g[0] for g in w.arm.gotos] == ["deploy", "stow"]
+    stops_before = w.arm.stops
+    turns_before = len([c for c in w.th.sent if c.command == "meas.turn"])
+    w.th.model.yaw += 0.5  # 腕が動いている間に向きがずれる
+    halted = False
+    for _ in range(5):  # 数 step のうちに STOW の段で止まる
+        w._tick(1)
+        if w.wit.phase == "HALT":
+            halted = True
+            break
+    assert halted
+    assert w.wit._halted_phase == "STOW"
+    assert w.arm.stops > stops_before  # 腕の制御器へ stop が出る
+    assert w.arm.stowed is False  # stowed になる前に止まる
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == turns_before  # meas.turn が出ない
     assert w.wit.view().gate_reason == "yaw_mismatch" or w.wit.view().halt_reason == "yaw_mismatch"
 
 
@@ -1028,6 +1067,23 @@ def test_wit05_slow_arm_completes_goto_once_each():
     assert w.run_all(max_ticks=3000)
     assert calls.count("deploy") == 1 and calls.count("stow") == 1
     assert "meas.done" in w.th.commands()
+
+
+def test_wit05_arm_region_default_params_and_passed_to_th():
+    assert core.Params().witness_arm_region == (0.0, 2.0, -0.275, 0.275)
+    import pathlib
+    import re
+    path = pathlib.Path(__file__).resolve().parents[3] / "src" / "fk_bringup" / "config" / "params.yaml"
+    m = re.search(r"witness_arm_region:\s*\[([^\]]+)\]", path.read_text())
+    assert m is not None
+    assert [float(v) for v in m.group(1).split(",")] == [0.0, 2.0, -0.275, 0.275]
+    # WitnessRunner を通して FakeTh の check_clearance に渡る範囲も 2.0
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    w._tick(5)
+    assert w.th.clearance_queries
+    assert w.th.clearance_queries[0][2] == (0.0, 2.0, -0.275, 0.275)
 
 
 def test_wit05_deploy_halt_wait_continue_via_check():
