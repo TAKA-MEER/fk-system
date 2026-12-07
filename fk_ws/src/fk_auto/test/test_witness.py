@@ -77,9 +77,9 @@ def _arm(stowed=True, deployed=False, phase="idle", ready=True, state="IDLE", ti
                              meas_phase=phase, meas_ready=ready, tip_moving=tip)
 
 
-GOOD_CTX = core.WitnessCtx(yaw0=0.3, raise_height_mm=1000.0, range_target_mm=180.0,
-                           lower_max_mm=400.0, clearance_result="CLEAR", clearance_age_ms=100.0,
-                           runner_idle=True)
+GOOD_CTX = core.WitnessCtx(yaw0=0.3, side_yaw=0.3 + math.pi / 2.0, raise_height_mm=1000.0,
+                           range_target_mm=180.0, lower_max_mm=400.0, clearance_result="CLEAR",
+                           clearance_age_ms=100.0, runner_idle=True)
 
 
 def _gate(cmd, snap, ctx=GOOD_CTX):
@@ -135,7 +135,7 @@ def test_gate_done_requires_stowed():
 
 def test_gate_turn():
     assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=True), _lift())).allowed
-    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), _lift())).allowed
+    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), _lift(1000.0))).allowed
     g = _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True, tip=True), _lift()))
     assert not g.allowed and g.reason == "arm_not_stowed"
     ctx = core.WitnessCtx(yaw0=0.3, runner_idle=True, lift_moving=True)
@@ -144,8 +144,8 @@ def test_gate_turn():
 
 
 def test_gate_gotos():
-    assert _gate(core.CMD_LIFT_GOTO_UP, _snap(_th(), _arm(), _lift())).allowed
-    g = _gate(core.CMD_LIFT_GOTO_UP, _snap(_th(), _arm(stowed=False), _lift()))
+    assert _gate(core.CMD_LIFT_GOTO_UP, _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), _lift())).allowed
+    g = _gate(core.CMD_LIFT_GOTO_UP, _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(stowed=False), _lift()))
     assert not g.allowed and g.reason == "arm_not_stowed"
     assert _gate(core.CMD_LIFT_GOTO_HOME, _snap(_th(), _arm(), _lift())).allowed
     assert _gate(core.CMD_LIFT_GOTO_RESUME,
@@ -155,7 +155,7 @@ def test_gate_gotos():
 
 
 def test_gate_arm_moves():
-    snap = _snap(_th(), _arm(), core.LiftStatus(height_read_ms=1000.0, at_bottom=False,
+    snap = _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), core.LiftStatus(height_read_ms=1000.0, at_bottom=False,
                                                 height_mm=1000.0, height_above_bottom_mm=1000.0,
                                                 arm_read_ms=1000.0, arm_stowed=True,
                                                 arm_link_ok=True, origin_ok=True,
@@ -166,14 +166,14 @@ def test_gate_arm_moves():
                                    height_above_bottom_mm=bad_height, arm_read_ms=1000.0,
                                    arm_stowed=True, arm_link_ok=True, origin_ok=True,
                                    operator_is_human=False)
-        g = _gate(core.CMD_ARM_GOTO_DEPLOY, _snap(_th(), _arm(), bad_lift))
+        g = _gate(core.CMD_ARM_GOTO_DEPLOY, _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), bad_lift))
         assert not g.allowed and g.reason == "lift_height_mismatch"
-    ctx = core.WitnessCtx(yaw0=0.3, raise_height_mm=1000, clearance_result="BLOCKED",
-                          clearance_age_ms=100, runner_idle=True)
+    ctx = core.WitnessCtx(yaw0=0.3, side_yaw=GOOD_CTX.side_yaw, raise_height_mm=1000,
+                          clearance_result="BLOCKED", clearance_age_ms=100, runner_idle=True)
     g = _gate(core.CMD_ARM_GOTO_DEPLOY, snap, ctx)
     assert not g.allowed and g.reason == "clearance_not_clear"
-    ctx = core.WitnessCtx(yaw0=0.3, raise_height_mm=1000, clearance_result="CLEAR",
-                          clearance_age_ms=2001, runner_idle=True)
+    ctx = core.WitnessCtx(yaw0=0.3, side_yaw=GOOD_CTX.side_yaw, raise_height_mm=1000,
+                          clearance_result="CLEAR", clearance_age_ms=2001, runner_idle=True)
     assert not _gate(core.CMD_ARM_GOTO_STOW, snap, ctx).allowed
     assert _gate(core.CMD_ARM_GOTO_STOW, snap, GOOD_CTX).allowed
 
@@ -591,18 +591,22 @@ def test_continue_rechecks_gate():
     assert w.run_until(lambda: w.wit.phase == "DEPLOY")
     assert w.wit.stop().accepted
     w.lift.height_mm += 200.0    # 昇降機が上げた高さから外れた
-    r = w.wit.continue_()
-    assert not r.accepted
-    assert w.wit.phase == "HALT"
+    goto_before = list(w.arm.gotos)
+    # WP-WIT-05: DEPLOY の「続ける」は CHECK_DEPLOY から問い合わせをやり直す。
+    # そのあと DEPLOY の関門（高さ）で止まり、goto は出ない
+    assert w.wit.continue_().accepted
+    assert w.wit.phase == "CHECK_DEPLOY"
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.arm.gotos == goto_before
 
 
 def test_gate_turn_tip_clear():
     # deployed で先端が下がったままでは旋回の関門で通らない（spec §1「先端を上げていれば」）
     arm = _arm(stowed=False, deployed=True, tip=False)
     arm = core.ArmCtlStatus(**{**arm.__dict__, "tip_clear": False})
-    assert not _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift())).allowed
+    assert not _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift(1000.0))).allowed
     arm = core.ArmCtlStatus(**{**arm.__dict__, "tip_clear": True})
-    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift())).allowed
+    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), arm, _lift(1000.0))).allowed
 
 
 def test_measure_twice_does_not_read_previous_result():
@@ -898,3 +902,141 @@ def test_meas_touch_true_result_is_not_untouched_display():
     assert w.run_all()
     assert w.wit.view().meas_touched is True
     assert "当てていません" not in w.wit.view().message
+
+
+# ---------------------------------------------------------------------------
+# WP-WIT-05（§9）: 腕まわりの守り
+# ---------------------------------------------------------------------------
+
+def _ctx_side(**kw):
+    base = dict(yaw0=0.3, side_yaw=0.3 + math.pi / 2.0, raise_height_mm=1000.0,
+                range_target_mm=180.0, lower_max_mm=400.0, clearance_result="CLEAR",
+                clearance_age_ms=100.0, runner_idle=True)
+    base.update(kw)
+    return core.WitnessCtx(**base)
+
+
+def test_gate_yaw_side_boundaries():
+    tol = core.Params().witness_turn_tol_rad
+    side = GOOD_CTX.side_yaw
+    for cmd in (core.CMD_LIFT_GOTO_UP, core.CMD_ARM_GOTO_DEPLOY, core.CMD_ARM_GOTO_STOW):
+        # 通る直前（境界ちょうど）
+        assert _gate(cmd, _snap(_th(yaw=side + tol - 1e-9), _arm(), _lift(1000.0))).allowed, cmd
+        assert _gate(cmd, _snap(_th(yaw=side - tol + 1e-9), _arm(), _lift(1000.0))).allowed, cmd
+        # 通らない側
+        g = _gate(cmd, _snap(_th(yaw=side + tol + 1e-6), _arm(), _lift(1000.0)))
+        assert not g.allowed and g.reason == "yaw_mismatch", cmd
+        g = _gate(cmd, _snap(_th(yaw=side - tol - 1e-6), _arm(), _lift(1000.0)))
+        assert not g.allowed and g.reason == "yaw_mismatch", cmd
+        # 側が決まる前は None で通らない
+        ctx = core.WitnessCtx(yaw0=0.3, side_yaw=None, raise_height_mm=1000.0,
+                              range_target_mm=180.0, lower_max_mm=400.0,
+                              clearance_result="CLEAR", clearance_age_ms=100.0, runner_idle=True)
+        g = _gate(cmd, _snap(_th(yaw=side), _arm(), _lift(1000.0)), ctx)
+        assert not g.allowed and g.reason == "yaw_mismatch", cmd
+
+
+def test_gate_turn_lift_height_boundaries():
+    # stowed は高さを見ない
+    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=True), _lift(0.0))).allowed
+    # deployed: 境界ちょうどは通る
+    assert _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), _lift(980.0))).allowed
+    # 通らない側
+    g = _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), _lift(979.0)))
+    assert not g.allowed and g.reason == "lift_too_low"
+    # 高さが読めない（None・古い）→ state_unreadable
+    lift_none = core.LiftStatus(height_read_ms=1000.0, at_bottom=False, height_mm=None,
+                                height_above_bottom_mm=None, arm_read_ms=1000.0, arm_stowed=True,
+                                arm_link_ok=True, origin_ok=True, operator_is_human=False)
+    g = _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), lift_none))
+    assert not g.allowed and g.reason == "state_unreadable"
+    lift_stale = core.LiftStatus(height_read_ms=0.0, at_bottom=False, height_mm=1000.0,
+                                 height_above_bottom_mm=1000.0, arm_read_ms=1000.0, arm_stowed=True,
+                                 arm_link_ok=True, origin_ok=True, operator_is_human=False)
+    g = _gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(stowed=False, deployed=True), lift_stale))
+    assert not g.allowed and g.reason == "state_unreadable"
+
+
+def test_wit05_lift_up_halt_yaw_back_continue_no_deploy():
+    w = Wit()
+    w.th.model.yaw = 0.2
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "LIFT_UP")
+    assert w.wit.stop().accepted
+    w.th.model.yaw = 0.2  # yaw0 へ戻す（側の向きから外れる）
+    r = w.wit.continue_()
+    assert not r.accepted
+    assert w.wit.phase == "HALT"
+    w._tick(20)
+    assert [g[0] for g in w.arm.gotos if g[0] == "deploy"] == []
+
+
+def test_wit05_deploy_yaw_drift_halts():
+    w = Wit()
+    w.arm.move_ms = 5000.0
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "DEPLOY")
+    w.th.model.yaw += 0.5
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().gate_reason == "yaw_mismatch" or w.wit.view().halt_reason == "yaw_mismatch"
+
+
+def test_wit05_measure_low_lift_halts_then_continue_raises():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "MEASURE")
+    w._tick(1)  # measure を送る
+    w.lift.height_mm -= 400.0  # 人が下げた想定
+    w.lift._goto_target = None; w.lift._goto_status = None  # 偽の口の前回の goto を消す
+    turns_before = len([c for c in w.th.sent if c.command == "meas.turn"])
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert w.wit.view().gate_reason == "lift_too_low" or w.wit.view().halt_reason == "lift_too_low"
+    assert len([c for c in w.th.sent if c.command == "meas.turn"]) == turns_before  # TURN_BACK の旋回が出ない
+    assert w.wit.continue_().accepted
+    assert w.run_until(lambda: w.lift.height_mm == 1000.0)  # 「続ける」で上げてから旋回
+    assert w.wit.phase == "TURN_BACK"
+    assert w.run_all()
+
+
+def test_wit05_turn_front_low_lift_continue_raises():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+    assert w.wit.stop().accepted
+    w.lift.height_mm -= 400.0
+    w.lift._goto_target = None; w.lift._goto_status = None
+    assert w.wit.continue_().accepted
+    assert w.run_until(lambda: w.wit.phase == "MEASURE")
+    assert w.lift.height_mm == 1000.0
+
+
+def test_wit05_slow_arm_completes_goto_once_each():
+    w = Wit()
+    w.arm.move_ms = 5000.0
+    calls = []
+    orig = w.arm.goto
+    def spy(pos):
+        calls.append(pos)
+        return orig(pos)
+    w.arm.goto = spy
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all(max_ticks=3000)
+    assert calls.count("deploy") == 1 and calls.count("stow") == 1
+    assert "meas.done" in w.th.commands()
+
+
+def test_wit05_deploy_halt_wait_continue_via_check():
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "DEPLOY")
+    assert w.wit.stop().accepted
+    w._tick(35)  # 3500ms。clear_max_age（2000）を超える
+    assert w.wit.continue_().accepted
+    assert w.wit.phase == "CHECK_DEPLOY"
+    assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")

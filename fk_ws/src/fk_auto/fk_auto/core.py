@@ -114,7 +114,7 @@ class Params:
     explore_view_min_cells: int = 40
     explore_view_sep_m: float = 1.5
     # お立会試験の仮の流れ（DetailedDesign-witness.md §5。WP-WIT-01 で足した）
-    witness_arm_region: Tuple[float, float, float, float] = (0.0, 1.0, -0.275, 0.275)
+    witness_arm_region: Tuple[float, float, float, float] = (0.0, 2.0, -0.275, 0.275)
     witness_turn_tol_rad: float = 0.035
     witness_turn_retry_max: int = 2
     witness_raise_height_max_mm: float = 2500.0
@@ -2335,6 +2335,8 @@ class WitnessCtx:
     runner_idle: 自律測定の Runner が IDLE か。lift_moving: 昇降機が動いているか。
     """
     yaw0: Optional[float] = None
+    # WP-WIT-05（§9 #1）: 側の向き（yaw0 ± π/2。側が決まる前は None）
+    side_yaw: Optional[float] = None
     raise_height_mm: Optional[float] = None
     range_target_mm: Optional[float] = None
     lower_max_mm: Optional[float] = None
@@ -2414,7 +2416,11 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
             pass
         elif (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving
               and s.arm.tip_clear is True):
-            pass
+            # WP-WIT-05（§9 #2）: 腕が出ている間は、LIFT_UP の高さ − tol 以上でなければ旋回しない
+            if not _witness_lift_height_ok(s, p):
+                return GateResult(False, "state_unreadable")
+            if ctx.raise_height_mm is None or s.lift.height_mm < ctx.raise_height_mm - p.witness_height_tol_mm:
+                return GateResult(False, "lift_too_low")
         else:
             return GateResult(False, "arm_not_stowed")
         if ctx.lift_moving:
@@ -2439,6 +2445,8 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
             return GateResult(False, "arm_link_lost")
         if s.arm.stowed is not True:
             return GateResult(False, "arm_not_stowed")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
         return GateResult(True)
     if command == CMD_LIFT_GOTO_RESUME:
         if not _witness_arm_ok(s, p):
@@ -2463,6 +2471,8 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
             return GateResult(False, "lift_height_mismatch")
         if not _witness_clear_ok(ctx, p):
             return GateResult(False, "clearance_not_clear")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
         return GateResult(True)
     if command == CMD_ARM_GOTO_STOW:
         if not _th_readable(s, p):
@@ -2471,6 +2481,8 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
             return GateResult(False, "th_not_at_panel")
         if not _witness_clear_ok(ctx, p):
             return GateResult(False, "clearance_not_clear")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
         return GateResult(True)
     # WAIVER(demo): W-4 格納の確かめ（§8.2）。腕の制御器と繋がっている／
     # stow_confirm_wait が true／段が IDLE か STOW_CONFIRM／昇降機が動いていない。
