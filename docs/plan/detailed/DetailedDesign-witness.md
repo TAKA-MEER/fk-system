@@ -71,7 +71,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 - 止まるときに出すもの: 昇降機を止める（`stop()`）・腕の制御器へ `stop`・th が `ADJUST` なら `meas.stop`（th が受けなければ何もしない。旋回は th の締め切りか人の非常停止で止まる）。
 - 画面に、止まった段・理由・**人がすること**（例: 腕が出ているなら「腕の画面で格納し、向きを戻してから th の『停止を解く』」）を出す。
 - **`MEASURE` で止まって先端が下がったまま（`tip_clear` が `false`）なら、画面に「腕の画面で先端を上げてから『続ける』」と出し、「続ける」は関門（`meas.turn` の `tip_clear`）で通らない。**
-- **「続ける」**（人が押す）: 止まった段からやり直す。旋回は今の向きから、昇降機・腕は同じ指示を新しく出す。**`MEASURE` で止まったときは、昇降機を `LIFT_UP` の高さへ `goto` してから `TURN_BACK` へ**（腕の制御器は自分から上げ戻さないため）。続ける前に、その段の関門をもう一度通す。
+- **「続ける」**（人が押す）: 止まった段からやり直す（**`DEPLOY`・`STOW` で止まったときは、直前の問い合わせ `CHECK_DEPLOY`・`CHECK_STOW` からやり直す**。2026-12-07 `WP-WIT-05`）。旋回は今の向きから、昇降機・腕は同じ指示を新しく出す。**`MEASURE` で止まったときは、昇降機を `LIFT_UP` の高さへ `goto` してから `TURN_BACK` へ**（腕の制御器は自分から上げ戻さないため）。続ける前に、その段の関門をもう一度通す。
 - **「中止」**: `IDLE` に戻る。何も動かさず、`meas.done` も送らない（人が腕を格納し、「停止を解く」で解く）。
 
 ---
@@ -81,14 +81,14 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | 出すもの | 通す条件（どれか 1 つでも欠ければ出さない） |
 | --- | --- |
 | 始める（画面の「測定」） | th が `AT_PANEL`/`WORKING`・様子が読める・自己位置が有効／腕の制御器と繋がり、`stowed`・`FAULT`／`ESTOP` でない／昇降機の高さが読める／自律測定の `Runner` が `IDLE`／画面の 3 つの値が範囲内（§5） |
-| `meas.turn`（この流れ） | th が `AT_PANEL`/`WORKING`／腕の制御器と繋がっている／**腕が `stowed`、または `deployed` で測定の流れが `idle`・先端が止まっている・`meas.tip_clear` が `true`**（spec §1「先端を上げていれば」。2026-12-06 確認で足した）／昇降機が動いていない |
+| `meas.turn`（この流れ） | th が `AT_PANEL`/`WORKING`／腕の制御器と繋がっている／**腕が `stowed`、または `deployed` で測定の流れが `idle`・先端が止まっている・`meas.tip_clear` が `true`**（spec §1「先端を上げていれば」。2026-12-06 確認で足した）／昇降機が動いていない／**腕が `stowed` でなければ、昇降機の高さが読めて `LIFT_UP` の高さ − `witness_height_tol_mm` 以上**（spec Spec-arm §1「十分に上げられないときは旋回しない」。2026-12-07 `WP-WIT-05`） |
 | `meas.done` | th が `AT_PANEL`/`WORKING`／**腕が `stowed`**（腕の制御器から読めて） |
 | `meas.stop` | いつでも通す |
-| 昇降機の `goto`（`LIFT_UP`） | th が `WORKING`（`ADJUST` でない）／腕が `stowed`／腕の制御器と繋がっている |
+| 昇降機の `goto`（`LIFT_UP`） | th が `WORKING`（`ADJUST` でない）／腕が `stowed`／腕の制御器と繋がっている／**向きが側の向き（`yaw0 ± 90°`）から `witness_turn_tol_rad` 以内**（2026-12-07 `WP-WIT-05`） |
 | 昇降機の `goto`（「続ける」で `MEASURE` のあと上げ戻す） | 腕が `deployed` で測定の流れが `idle`・先端が止まっている |
 | 昇降機の `goto`（`LIFT_HOME`） | 腕が `stowed` |
-| 腕の `goto deploy` | th が `WORKING`／昇降機が `LIFT_UP` の高さから `witness_height_tol_mm` 以内／直前の問い合わせが `CLEAR` で `witness_clear_max_age_ms` 以内 |
-| 腕の `goto stow` | th が `WORKING`／直前の問い合わせが `CLEAR` で `witness_clear_max_age_ms` 以内 |
+| 腕の `goto deploy` | th が `WORKING`／昇降機が `LIFT_UP` の高さから `witness_height_tol_mm` 以内／直前の問い合わせが `CLEAR` で `witness_clear_max_age_ms` 以内／**向きが側の向きから `witness_turn_tol_rad` 以内**（2026-12-07 `WP-WIT-05`） |
+| 腕の `goto stow` | th が `WORKING`／直前の問い合わせが `CLEAR` で `witness_clear_max_age_ms` 以内／**向きが側の向きから `witness_turn_tol_rad` 以内**（2026-12-07 `WP-WIT-05`） |
 | 腕の `measure` | th が `WORKING`／`deployed`・`meas_ready`／向きが `yaw0` から `witness_turn_tol_rad` 以内 |
 | 腕・昇降機の `stop` | いつでも通す |
 
@@ -109,7 +109,7 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 
 | 名前 | 値 | 意味 |
 | --- | --- | --- |
-| `witness_arm_region` | x 0〜1.0 m・y −0.275〜+0.275 m | 腕が振れる範囲（th §3.5 の暫定と同じ） |
+| `witness_arm_region` | x 0〜**2.0** m・y −0.275〜+0.275 m | 腕が振れる範囲（**2026-12-07 ユーザー決定で 2 m**。腕の 1760 mm より長くとる。[DetailedDesign.md](DetailedDesign.md) の「腕が振れる範囲」と同じ） |
 | `witness_turn_tol_rad` | 0.035（約 2°） | 向きが合ったとみなす |
 | `witness_turn_retry_max` | 2 | 残りを出し直す回数 |
 | `witness_raise_height_mm` | 既定なし（画面で毎回入れる。0 < 値 ≤ `witness_raise_height_max_mm`） | 腕を起こす前に上げる高さ。**昇降機の下端からの位置**（昇降部の `goto` の `target_mm` そのもの）。画面の欄名と昇降機の高さの表示に「下端から」と書く（hve の画面の「カメラの高さ（床から）」と取り違えないため。spec Spec-arm §5。2026-12-07） |
@@ -176,3 +176,19 @@ th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/
 | 入れた値が戻る | 0.5 秒ごとの更新で「天面までの距離」「下げる量の上限」を既定値で上書きしている。**既定値を入れるのは最初の 1 回だけ** |
 | 在席 | §4 のとおり**前面にある間だけ**送る（`document.visibilityState`）。rosbridge のポートは `defaults.th_rosbridge_port` を使う。切れたら 1 秒後につなぎ直す |
 | 「下端から」 | 欄名を「昇降機を上げる高さ（下端から mm）」、表示を「昇降機の高さ（下端から）」にする。`docs/使い方.md` にも、hve の画面の高さ（カメラの高さ・床から）とは違うことを書く |
+
+---
+
+## 9. 腕まわりの守りの直し（`WP-WIT-05`。2026-12-07）
+
+実機なしの見直し（2026-12-07。偽物の口で再現した）で見つかったもの。**どれも腕を当てうる・腕を出したまま止まって戻せなくなる穴**なので、実機で腕を動かす前に入れる。
+
+| # | 見つかったこと | 直し |
+| --- | --- | --- |
+| 1 | `LIFT_UP`・`CHECK_DEPLOY`・`DEPLOY` で止まり、その間に向きが変わる（人のジョグなど）と、「続ける」で**盤に正対したまま腕を起こす**。腕を起こす関門が向きを見ておらず、直前の問い合わせの範囲（1.0 m）は盤の面まで届かない。格納も同じ（盤の上へ腕が下りる） | §3 の表のとおり、昇降機の `goto`（`LIFT_UP`）・腕の `goto deploy`・`goto stow` の関門に**側の向き**（`yaw0 ± 90°`。`WitnessCtx` に渡す）の確かめを足す（理由 `yaw_mismatch`）。**`DEPLOY`・`STOW` で腕が動いている間も、向きが外れたら止まる** |
+| 2 | 測定のあと、昇降機が `LIFT_UP` の高さより低いまま（人が昇降部の画面で下げた・腕の制御器の上げ戻しの戻り先が低いなど）でも、**腕を起こしたまま `TURN_BACK` の旋回を出す**（再現: 400 mm 低いまま） | §3 の表のとおり、`meas.turn` の関門に「腕が `stowed` でなければ高さが `LIFT_UP` の高さ − `witness_height_tol_mm` 以上」を足す（理由 `lift_too_low`。高さが読めなければ `state_unreadable`）。止まったあとの「続ける」は、`TURN_FRONT`・`TURN_BACK` で腕が `deployed` かつ高さが足りなければ、`MEASURE` のあとと同じく**昇降機を `LIFT_UP` の高さへ `goto` してから旋回する** |
+| 3 | `DEPLOY`・`STOW` は関門を通した `goto` を**毎回の `step` で出し直す**。関門は直前の問い合わせが 2 秒以内を求めるので、**腕が 2 秒より長くかけて動くと必ず `clearance_not_clear` で止まり**、「続ける」も問い合わせをやり直さないので通らない（腕が半分出たまま戻せない）。腕の制御器へは `goto` が 100 ms ごとに届く | `goto deploy`・`goto stow` は**段に入って 1 回だけ**関門を通して出し、あとは `deployed`・`stowed` を待つ（締め切り・切れた・`FAULT`・向き〈#1〉で止まる）。`W-4` の `STOW` の分かれ（`stow_sw` オフ）も同じ 1 回の出し方にそろえる。「続ける」は §2.3 のとおり問い合わせからやり直す |
+| 4 | 腕が振れる範囲が前に 1.0 m で、腕（1760 mm）より短い | §5 のとおり **2.0 m**（2026-12-07 ユーザー決定） |
+
+- **試験**（ホスト。偽物の口で `WitnessRunner.step()` を回す）: 上の #1〜#3 を再現した場面をそのまま試験にする（#1: `LIFT_UP` で止めて向きを `yaw0` に戻し「続ける」→ `goto deploy` が出ない／#2: `MEASURE` のあと高さを 400 mm 下げて `done` → 旋回が出ない・止まる・「続ける」で上げてから回る／#3: 腕が 5 秒かけて動く → 止まらずに `TURN_FRONT`・`goto` は 1 回だけ／`DEPLOY` で止めて「続ける」→ 問い合わせから通る）。関門の各行の通る直前と通らない側。
+- **実装管理担当の変異チェック**: 関門の向きの確かめを外す・`meas.turn` の高さの確かめを外す・`goto` を 1 回にする印を外す・「続ける」で問い合わせへ戻す行を外す、で落ちること。
