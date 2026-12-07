@@ -296,6 +296,32 @@ test('格納の確かめの表示（W-4）', () => {
   assert.equal(app.stowConfirmedText({}), '—');
 });
 
+/* --- ファームのネットワーク経由の更新（DetailedDesign-arm §15.5） --- */
+
+test('update フレームは状態の配信と別枠（t が update のものだけ）', () => {
+  assert.equal(app.isUpdateFrame({t: 'update', phase: 'start'}), true);
+  assert.equal(app.isUpdateFrame({t: 'update', phase: 'failed'}), true);
+  assert.equal(app.isUpdateFrame({state: 'IDLE'}), false);
+  assert.equal(app.isUpdateFrame(null), false);
+  assert.equal(app.isUpdateFrame(undefined), false);
+});
+
+test('update の文言（start は更新中、failed は元に戻す）', () => {
+  assert.equal(app.updateText('start'), 'ファームを更新中です。終わるとアームの制御器が再起動します');
+  assert.equal(app.updateText('failed'), '更新に失敗しました（前の版のまま動いています）');
+  assert.equal(app.updateText('other'), '');
+  assert.equal(app.updateText(undefined), '');
+});
+
+test('start で更新中になり、failed で元に戻る', () => {
+  assert.equal(app.applyUpdatePhase('start'), 'ファームを更新中です。終わるとアームの制御器が再起動します');
+  assert.equal(app.isUpdatingNow(), true);
+  assert.equal(app.applyUpdatePhase('failed'), '更新に失敗しました（前の版のまま動いています）');
+  assert.equal(app.isUpdatingNow(), false);
+  assert.equal(app.applyUpdatePhase('start'), 'ファームを更新中です。終わるとアームの制御器が再起動します');
+  assert.equal(app.isUpdatingNow(), true);
+});
+
 /* --- 既定のタイマ（ブラウザの Illegal invocation） --- */
 
 test('タイマを渡さないときも、setInterval を大域の関数として呼ぶ（HoldSender・PingSender）', () => {

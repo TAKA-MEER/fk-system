@@ -14,6 +14,7 @@
 #include "faults.h"
 #include "range_gp2y0e03.h"
 #include "measure_machine.h"
+#include "ota_gate.h"
 #include "tip_machine.h"
 
 namespace {
@@ -176,6 +177,7 @@ void test_config_defaults_match_config_h() {
   TEST_ASSERT_EQUAL_STRING("/ws/pc", ARM_WS_PC_PATH);
   TEST_ASSERT_EQUAL_STRING("fk-arm", ARM_MODULE_NAME);
   TEST_ASSERT_EQUAL_STRING("arm", ARM_MODULE_ROLE);
+  TEST_ASSERT_EQUAL_INT(3232, ARM_OTA_PORT);
 }
 
 // --- drum_step（§3）---
@@ -2941,6 +2943,165 @@ void test_waiver_encode_ui_state_fields() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"touched\":null"));
 }
 
+// --- ファームのネットワーク経由の更新（§15.2・§15.7）---
+// 純関数の真偽（手で作った値）
+void test_ota_allowed_truth_table() {
+  ArmOutput arm;
+  TipOutput tip;
+  // BOOT・IDLE・HOLD（duty == 0）・FAULT・ESTOP は真
+  for (ArmState s : {ArmState::BOOT, ArmState::IDLE, ArmState::HOLD, ArmState::FAULT, ArmState::ESTOP}) {
+    arm.state = s;
+    arm.duty = 0.0;
+    tip.moving = false;
+    TEST_ASSERT_TRUE(ota_allowed(arm, tip, false));
+  }
+  // PRECHECK・MOVING は偽（duty が 0 でも）
+  for (ArmState s : {ArmState::PRECHECK, ArmState::MOVING}) {
+    arm.state = s;
+    arm.duty = 0.0;
+    TEST_ASSERT_FALSE(ota_allowed(arm, tip, false));
+  }
+  // HOLD で duty != 0 は偽（ずれを戻している最中）
+  arm.state = ArmState::HOLD;
+  arm.duty = 0.30;
+  TEST_ASSERT_FALSE(ota_allowed(arm, tip, false));
+  arm.duty = -0.30;
+  TEST_ASSERT_FALSE(ota_allowed(arm, tip, false));
+  arm.duty = 0.0;
+  // 先端が動いている間は偽
+  tip.moving = true;
+  TEST_ASSERT_FALSE(ota_allowed(arm, tip, false));
+  tip.moving = false;
+  // 測定の流れの途中は偽
+  TEST_ASSERT_FALSE(ota_allowed(arm, tip, true));
+  TEST_ASSERT_TRUE(ota_allowed(arm, tip, false));
+}
+
+namespace {
+bool ota_now(MeasRig& r) {
+  return ota_allowed(r.rig.out, r.tout, r.meas.active());
+}
+void settle_meas(MeasRig& r, double deg, bool stow) {
+  r.cur_deg_ = deg;
+  r.stow_ = stow;
+  r.deploy_ = false;
+  for (int i = 0; i < 50; ++i) r.tick();
+}
+}  // namespace
+
+// 本番（main.cpp）と同じ順で ArmMachine・TipMachine・MeasureMachine を回して出した出力で確かめる。
+// 手で作った値だけで済ませない（§15.7）。
+void test_ota_production_order_idle_and_hold_are_allowed() {
+  MeasRig r;
+  settle_meas(r, 30.0, true);
+  assert_state(ArmState::IDLE, r.rig.out);
+  TEST_ASSERT_TRUE(ota_now(r));
+  r.deploy();
+  assert_state(ArmState::HOLD, r.rig.out);
+  TEST_ASSERT_TRUE(near(r.rig.out.duty, 0.0, 0.001));  // 展開して保っている（出力 0）
+  TEST_ASSERT_TRUE(ota_now(r));
+}
+
+void test_ota_production_order_goto_precheck_and_moving_are_rejected() {
+  MeasRig r;
+  settle_meas(r, 30.0, true);
+  r.rig.lift_out = ArmTri::NO;  // PRECHECK が続く形にする
+  UiMsg go = ui_msg(UiKind::GOTO, true);
+  r.tick(&go);
+  assert_state(ArmState::PRECHECK, r.rig.out);
+  TEST_ASSERT_FALSE(ota_now(r));
+  r.rig.lift_out = ArmTri::YES;
+  r.tick();  // PRECHECK を通って MOVING へ
+  assert_state(ArmState::MOVING, r.rig.out);
+  TEST_ASSERT_FALSE(ota_now(r));
+  r.cur_deg_ = 31.0;
+  r.tick();
+  assert_state(ArmState::MOVING, r.rig.out);
+  TEST_ASSERT_TRUE(r.rig.out.duty != 0.0);
+  TEST_ASSERT_FALSE(ota_now(r));
+}
+
+void test_ota_production_order_hold_and_jog_are_rejected() {
+  // 押している間だけ動く操作（hold）の途中
+  {
+    MeasRig r;
+    settle_meas(r, 50.0, false);
+    UiMsg hold = ui_msg(UiKind::HOLD, true);
+    r.tick(&hold);
+    r.tick(&hold);  // PRECHECK を通って MOVING
+    assert_state(ArmState::MOVING, r.rig.out);
+    TEST_ASSERT_FALSE(ota_now(r));
+    for (int i = 0; i < 5; ++i) {
+      r.cur_deg_ = 50.0 + i * 0.1;
+      r.tick(i % 2 == 0 ? &hold : nullptr);
+    }
+    assert_state(ArmState::MOVING, r.rig.out);
+    TEST_ASSERT_FALSE(ota_now(r));
+  }
+  // 寸動（jog）の途中
+  {
+    MeasRig r;
+    settle_meas(r, 50.0, false);
+    UiMsg jog = ui_msg(UiKind::JOG, true);
+    r.tick(&jog);
+    assert_state(ArmState::PRECHECK, r.rig.out);
+    TEST_ASSERT_FALSE(ota_now(r));
+    r.tick(&jog);  // MOVING へ
+    r.tick(&jog);  // MOVING の周期で最小のデューティが出る
+    assert_state(ArmState::MOVING, r.rig.out);
+    TEST_ASSERT_TRUE(r.rig.out.duty != 0.0);
+    TEST_ASSERT_FALSE(ota_now(r));
+  }
+}
+
+void test_ota_production_order_tip_and_measure_are_rejected() {
+  // 先端の寸動の途中（腕は IDLE・出力 0。先端だけが動いている）
+  {
+    MeasRig r;
+    settle_meas(r, 30.0, true);
+    UiMsg down = tip_msg(true);
+    r.tick(&down);
+    TEST_ASSERT_TRUE(r.tout.moving);
+    assert_state(ArmState::IDLE, r.rig.out);
+    TEST_ASSERT_FALSE(ota_now(r));
+  }
+  // 測定の流れの途中（腕は HOLD・出力 0。流れだけが途中）
+  {
+    MeasRig r;
+    r.deploy();
+    r.range_mm = 500;
+    r.start();
+    TEST_ASSERT_TRUE(r.meas.active());
+    assert_state(ArmState::HOLD, r.rig.out);
+    TEST_ASSERT_TRUE(near(r.rig.out.duty, 0.0, 0.001));
+    TEST_ASSERT_FALSE(ota_now(r));
+  }
+}
+
+void test_ota_production_order_fault_and_estop_are_allowed() {
+  // FAULT（角度が範囲の外。止めて解除待ち。出力 0）
+  {
+    MeasRig r;
+    settle_meas(r, 30.0, true);
+    r.cur_deg_ = 120.0;
+    r.stow_ = false;
+    for (int i = 0; i < 10 && r.rig.out.state != ArmState::FAULT; ++i) r.tick();
+    assert_state(ArmState::FAULT, r.rig.out);
+    TEST_ASSERT_TRUE(near(r.rig.out.duty, 0.0, 0.001));
+    TEST_ASSERT_TRUE(ota_now(r));
+  }
+  // ESTOP（非常停止。解除待ち。出力 0）
+  {
+    MeasRig r;
+    settle_meas(r, 30.0, true);
+    UiMsg estop = ui_msg(UiKind::ESTOP);
+    r.tick(&estop);
+    assert_state(ArmState::ESTOP, r.rig.out);
+    TEST_ASSERT_TRUE(near(r.rig.out.duty, 0.0, 0.001));
+    TEST_ASSERT_TRUE(ota_now(r));
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_config_defaults_match_config_h);
@@ -3062,6 +3223,12 @@ int main() {
   RUN_TEST(test_gp2y0e03_out_of_range_is_invalid);
   RUN_TEST(test_gp2y0e03_lo_upper_bits_discarded);
   RUN_TEST(test_gp2y0e03_shift_one);
+  RUN_TEST(test_ota_allowed_truth_table);
+  RUN_TEST(test_ota_production_order_idle_and_hold_are_allowed);
+  RUN_TEST(test_ota_production_order_goto_precheck_and_moving_are_rejected);
+  RUN_TEST(test_ota_production_order_hold_and_jog_are_rejected);
+  RUN_TEST(test_ota_production_order_tip_and_measure_are_rejected);
+  RUN_TEST(test_ota_production_order_fault_and_estop_are_allowed);
   RUN_TEST(test_gp2y0e03_shift_uses_lower_bits);
   UNITY_END();
   return 0;

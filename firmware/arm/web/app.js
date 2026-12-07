@@ -175,6 +175,36 @@ function canSendDrum(state) {
   return !isMeasuring(state);
 }
 
+/* --- ファームのネットワーク経由の更新（DetailedDesign-arm §15.5） --- */
+
+// 更新の途中（ArduinoOTA が loop を止めている間）は操作のボタンを無効にする。
+// 再起動のあとは通常の再接続で消える
+let isUpdating = false;
+let updateNoteText = '';
+
+function isUpdateFrame(msg) {
+  return !!(msg && msg.t === 'update');
+}
+
+// update フレーム（{"t":"update","phase":"start"|"failed"}）の文言。
+// start なら更新中、failed なら元に戻す
+function updateText(phase) {
+  if (phase === 'start') return 'ファームを更新中です。終わるとアームの制御器が再起動します';
+  if (phase === 'failed') return '更新に失敗しました（前の版のまま動いています）';
+  return '';
+}
+
+// update フレームを受け取ったら状態を変え、出す文言を返す
+function applyUpdatePhase(phase) {
+  isUpdating = phase === 'start';
+  updateNoteText = updateText(phase);
+  return updateNoteText;
+}
+
+function isUpdatingNow() {
+  return isUpdating;
+}
+
 function holdKindMessage(kind, dir) {
   if (kind === 'jog') return jogMessage(dir);
   if (kind === 'tip') return tipMessage(dir);
@@ -368,11 +398,24 @@ function render(state) {
   setText('measTouch', measTouchText(state.meas_touch));
   setText('measTouched', measTouchedText(meas.touched));
   setText('stowConfirmed', stowConfirmedText(state));
+  // ファームの更新中（§15.5）は画面の上に「更新中」を出し、操作のボタンを無効にする。
+  // failed なら文言を出して元に戻す
+  const updateNote = document.getElementById('updateNote');
+  if (updateNote) {
+    updateNote.textContent = updateNoteText;
+    updateNote.className = 'stopbar' + (isUpdating ? ' warn' : (updateNoteText ? ' ng' : ''));
+    updateNote.hidden = !updateNoteText;
+  }
   // 測定の流れの間はドラムのボタンと先端のボタンを押せなくする（判定はファーム側 §13.2）
-  const drumOk = canSendDrum(state);
+  // 更新中も全部押せなくする（再起動のあとは通常の再接続で消える）
+  const drumOk = canSendDrum(state) && !isUpdating;
   for (const id of ['btnDeploy', 'btnStow', 'holdRaise', 'holdStow', 'jogUp', 'jogDown']) {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = !drumOk;
+  }
+  for (const id of ['btnStop', 'btnEstop', 'btnClear', 'btnCalStow', 'btnCalLevel']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = isUpdating;
   }
   const measNote = document.getElementById('measNote');
   if (measNote) {
@@ -397,7 +440,7 @@ function render(state) {
   if (tipCard) tipCard.style.opacity = tipDriven === false ? '0.55' : '';
   for (const id of ['tipUp', 'tipDown']) {
     const btn = document.getElementById(id);
-    if (btn) btn.disabled = tipDriven === false || !canSendDrum(state);
+    if (btn) btn.disabled = tipDriven === false || !canSendDrum(state) || isUpdating;
   }
   // 付いていない機器の上端の表示（§11.4）。全部付いていなければ色を変えて出し続ける
   const banner = document.getElementById('equipBanner');
@@ -410,7 +453,7 @@ function render(state) {
   // 動いている間は「切り替える」を押せなくする（§11.4）
   const btnEquip = document.getElementById('btnEquip');
   if (btnEquip) {
-    btnEquip.disabled = !canSendEquip(state);
+    btnEquip.disabled = !canSendEquip(state) || isUpdating;
   }
   const equipNote = document.getElementById('equipNote');
   if (equipNote) {
@@ -468,7 +511,20 @@ function initDom() {
     });
     ws.addEventListener('message', (event) => {
       try {
-        render(JSON.parse(event.data));
+        const msg = JSON.parse(event.data);
+        if (isUpdateFrame(msg)) {
+          // 更新の途中（§15.5）。状態の配信とは別枠なので render しない
+          applyUpdatePhase(msg.phase);
+          const updateNote = document.getElementById('updateNote');
+          if (updateNote) {
+            updateNote.textContent = updateNoteText;
+            updateNote.className = 'stopbar' + (isUpdating ? ' warn' : (updateNoteText ? ' ng' : ''));
+            updateNote.hidden = !updateNoteText;
+          }
+          if (lastState) render(lastState);  // ボタンの無効をすぐ効かせる
+          return;
+        }
+        render(msg);
       } catch (e) { /* 読めないものは捨てる */ }
     });
   };
@@ -522,6 +578,7 @@ if (typeof module !== 'undefined' && module.exports) {
     EQUIP_KEYS, EQUIP_LABELS, missingEquip, missingEquipText, canSendEquip,
     isMeasuring, measPhaseText, measResultText, canSendDrum,
     measTouchText, measTouchedText, stowConfirmedText,
+    isUpdateFrame, updateText, applyUpdatePhase, isUpdatingNow,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
   };
