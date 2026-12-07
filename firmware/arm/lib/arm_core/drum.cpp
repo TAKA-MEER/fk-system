@@ -21,16 +21,24 @@ double drum_step(const ArmConfig& cfg, const DrumInput& in) {
     }
   }
 
+  // 上限・最小・減速を始める誤差は向きで別（§3・§8）。起こす向きは
+  // duty_max_raise・duty_min・slow_zone_deg、下ろす向き（格納と NORMAL で e<0）は
+  // duty_max_lower・duty_min_lower・slow_zone_lower_deg。
+  const bool lowering = stow || e < 0.0;
+  const double dmax = lowering ? cfg.duty_max_lower : cfg.duty_max_raise;
+  const double dmin = lowering ? cfg.duty_min_lower : cfg.duty_min;
+  const double slow_zone = lowering ? cfg.slow_zone_lower_deg : cfg.slow_zone_deg;
+
   double desired = 0.0;
   if (stow) {
     // 格納では不感帯で止めない（§3）。stow_angle_deg + ARM_STOW_CREEP_DEG より下は
-    // 角度によらず下向きに ARM_DUTY_MIN で、スイッチが押されるまで下ろす。
+    // 角度によらず下向きに ARM_DUTY_MIN_LOWER で、スイッチが押されるまで下ろす。
     // 行き過ぎて角度が下がっても上へ戻さない（下がり過ぎは SW_MISMATCH が止める）。
     if (in.angle_deg < in.stow_angle_deg + cfg.stow_creep_deg) {
-      desired = -cfg.duty_min;
+      desired = -dmin;
     } else {
-      double mag = cfg.duty_min + (cfg.duty_max - cfg.duty_min) * std::fabs(e) / cfg.slow_zone_deg;
-      mag = std::min(mag, cfg.duty_max);
+      // 比例の値（上限への押しつけは最後にまとめて行う。§3 の 2. の「小さい方」と同じ）
+      double mag = dmin + (dmax - dmin) * std::fabs(e) / slow_zone;
       desired = -mag;
     }
   } else {
@@ -38,9 +46,8 @@ double drum_step(const ArmConfig& cfg, const DrumInput& in) {
     if (std::fabs(e) <= cfg.deadband_deg) {
       return 0.0;
     }
-    // 2. 大きさ: 上限と、近づいたら比例で減速する値の小さい方
-    double mag = cfg.duty_min + (cfg.duty_max - cfg.duty_min) * std::fabs(e) / cfg.slow_zone_deg;
-    mag = std::min(mag, cfg.duty_max);
+    // 2. 大きさ: 近づいたら比例で減速する値（上限への押しつけは最後にまとめて行う）
+    double mag = dmin + (dmax - dmin) * std::fabs(e) / slow_zone;
     desired = (e > 0.0 ? mag : -mag);
   }
 
@@ -56,7 +63,14 @@ double drum_step(const ArmConfig& cfg, const DrumInput& in) {
       desired = (desired > 0.0 ? limit : -limit);
     }
   }
-  // 最後に上限を再び押しつける（ramp の足し算で越えないように）
+  // 最後に上限を再び押しつける（ramp の足し算で越えないように）。
+  // どの向きでも duty_max（0.50）を超えず、向きごとの上限も越えない（§3）。
+  if (desired > dmax) {
+    desired = dmax;
+  }
+  if (desired < -dmax) {
+    desired = -dmax;
+  }
   if (desired > cfg.duty_max) {
     desired = cfg.duty_max;
   }

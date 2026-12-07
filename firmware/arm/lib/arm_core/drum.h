@@ -6,7 +6,7 @@
 // 目標へ動かす向き
 enum class MoveKind : int {
   NORMAL = 0,  // 目標の角度へ（展開は水平 90°）
-  STOW = 1,    // 格納位置へ。stow_angle + ARM_STOW_CREEP_DEG より下では ARM_DUTY_MIN で
+  STOW = 1,    // 格納位置へ。stow_angle + ARM_STOW_CREEP_DEG より下では ARM_DUTY_MIN_LOWER で
 };
 
 struct DrumInput {

@@ -42,10 +42,14 @@ constexpr uint8_t ARM_PWM_RESOLUTION = 10;
 
 // --- 値（DetailedDesign-arm.md §8。すべて仮。実機で決める）---
 
-constexpr double ARM_DUTY_MAX = 0.50;            // 24 V → 12 V。上げない
-constexpr double ARM_DUTY_MIN = 0.30;            // 動き出す最小（実機で合わせる）
+constexpr double ARM_DUTY_MAX = 0.50;            // 24 V → 12 V。上げない（どの向きでも越えない絶対の上限 §3）
+constexpr double ARM_DUTY_MIN = 0.30;            // 動き出す最小（実機で合わせる）。起こす向きと寸動
+constexpr double ARM_DUTY_MAX_RAISE = 0.38;      // 起こす向きの上限（§8。2026-12-07）
+constexpr double ARM_DUTY_MAX_LOWER = 0.30;      // 下ろす向きの上限（§8。2026-12-07）
+constexpr double ARM_DUTY_MIN_LOWER = 0.20;      // 下ろす向きの最小と格納の最後の低速区間（§8）
 constexpr double ARM_DUTY_RAMP_PER_S = 1.0;      // 0 → 50 % を 0.5 s
-constexpr double ARM_SLOW_ZONE_DEG = 15.0;       // 減速を始める誤差
+constexpr double ARM_SLOW_ZONE_DEG = 15.0;       // 減速を始める誤差（起こす向き）
+constexpr double ARM_SLOW_ZONE_LOWER_DEG = 30.0; // 下ろす向きの減速を始める誤差（§8）
 constexpr double ARM_DEADBAND_DEG = 1.0;         // 到着
 constexpr double ARM_REHOLD_DEG = 3.0;           // 保持から戻し始める
 constexpr double ARM_STOW_CREEP_DEG = 5.0;       // 格納の最後の低速区間

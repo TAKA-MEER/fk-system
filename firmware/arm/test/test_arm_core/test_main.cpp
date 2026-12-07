@@ -140,8 +140,12 @@ void test_config_defaults_match_config_h() {
   ArmConfig cfg;
   TEST_ASSERT_TRUE(near(cfg.duty_max, ARM_DUTY_MAX, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_min, ARM_DUTY_MIN, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.duty_max_raise, ARM_DUTY_MAX_RAISE, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.duty_max_lower, ARM_DUTY_MAX_LOWER, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.duty_min_lower, ARM_DUTY_MIN_LOWER, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_ramp_per_s, ARM_DUTY_RAMP_PER_S, 0.001));
   TEST_ASSERT_TRUE(near(cfg.slow_zone_deg, ARM_SLOW_ZONE_DEG, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.slow_zone_lower_deg, ARM_SLOW_ZONE_LOWER_DEG, 0.001));
   TEST_ASSERT_TRUE(near(cfg.deadband_deg, ARM_DEADBAND_DEG, 0.001));
   TEST_ASSERT_TRUE(near(cfg.rehold_deg, ARM_REHOLD_DEG, 0.001));
   TEST_ASSERT_TRUE(near(cfg.stow_creep_deg, ARM_STOW_CREEP_DEG, 0.001));
@@ -199,9 +203,10 @@ void test_drum_slows_near_target_and_caps_at_max() {
   in.target_deg = 90.0;
   in.angle_deg = 82.5;  // 誤差 7.5 = slow_zone の半分
   in.prev_duty = 0.5;   // ramp の邪魔をしないため前回は大きく
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.30 + 0.20 * 0.5, 0.001));
-  in.angle_deg = 0.0;   // 誤差 90 → 上限
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.50, 0.001));
+  // 起こす向き: 最小 0.30 と上限 0.38 の間で誤差 7.5（slow_zone 15 の半分）→ 0.34
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.30 + 0.08 * 0.5, 0.001));
+  in.angle_deg = 0.0;   // 誤差 90 → 起こす向きの上限 0.38（§8）
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.38, 0.001));
   in.angle_deg = 89.0 + 20.0 - 20.0;  // 誤差 1.0 ちょうどは 0（不感帯）
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
 }
@@ -216,7 +221,7 @@ void test_drum_ramp_limits_rise_but_not_fall() {
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.01, 0.001));
   in.prev_duty = 0.5;  // 減らすのは即時（比例の値へ）
   in.angle_deg = 82.5;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.40, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.34, 0.001));
 }
 
 void test_drum_switch_ahead_is_zero_and_stow_creep() {
@@ -227,14 +232,85 @@ void test_drum_switch_ahead_is_zero_and_stow_creep() {
   in.prev_duty = 0.5;
   in.deploy_sw_pressed = true;
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
-  // 格納の低速区間: stow=30、creep=5 → 34° では DUTY_MIN
+  // 格納の低速区間: stow=30、creep=5 → 34° では DUTY_MIN_LOWER（0.20 §8）
   DrumInput st;
   st.target_deg = 30.0;
   st.angle_deg = 34.0;
   st.prev_duty = -0.5;
   st.kind = MoveKind::STOW;
   st.stow_angle_deg = 30.0;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.20, 0.001));
+}
+
+// --- 向きごとの上限・最小・減速（§3・§8。WP-ARM-08）---
+
+void test_drum_direction_caps_raise_and_lower() {
+  ArmConfig cfg;
+  DrumInput raise;
+  raise.target_deg = 90.0;
+  raise.angle_deg = 0.0;  // 誤差 90 → 起こす向きの上限
+  raise.prev_duty = 0.5;  // ramp の邪魔をしない
+  TEST_ASSERT_TRUE(near(drum_step(cfg, raise), 0.38, 0.001));
+  DrumInput lower;
+  lower.target_deg = 30.0;
+  lower.angle_deg = 90.0;  // NORMAL で e<0 → 下ろす向きの上限
+  lower.prev_duty = -0.5;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, lower), -0.30, 0.001));
+  DrumInput stow = lower;
+  stow.kind = MoveKind::STOW;
+  stow.stow_angle_deg = 30.0;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, stow), -0.30, 0.001));
+}
+
+void test_drum_lower_slows_from_30_to_min_020() {
+  ArmConfig cfg;
+  DrumInput in;
+  in.target_deg = 30.0;
+  in.angle_deg = 45.0;  // 誤差 15 = slow_zone_lower 30 の半分 → 0.20+0.10*0.5
+  in.prev_duty = -0.5;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.25, 0.001));
+  in.angle_deg = 33.0;  // 誤差 3 → 0.20+0.10*0.1
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.21, 0.001));
+  in.angle_deg = 60.0;  // 誤差 30 → 下ろす向きの上限 0.30
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
+  // 格納の低速区間（stow 30 + creep 5 より下）も 0.20
+  DrumInput st;
+  st.kind = MoveKind::STOW;
+  st.target_deg = 30.0;
+  st.angle_deg = 34.0;
+  st.prev_duty = -0.5;
+  st.stow_angle_deg = 30.0;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, st), -0.20, 0.001));
+}
+
+void test_drum_direction_never_exceeds_duty_max() {
+  ArmConfig cfg;
+  cfg.duty_max_raise = 0.60;  // 向きごとの上限を絶対上限より大きくしても
+  cfg.duty_max_lower = 0.60;
+  DrumInput raise;
+  raise.target_deg = 90.0;
+  raise.angle_deg = 0.0;
+  raise.prev_duty = 0.5;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, raise), 0.50, 0.001));  // duty_max で押しつける
+  DrumInput lower;
+  lower.target_deg = 30.0;
+  lower.angle_deg = 90.0;
+  lower.prev_duty = -0.5;
+  TEST_ASSERT_TRUE(near(drum_step(cfg, lower), -0.50, 0.001));
+}
+
+void test_jog_both_directions_stays_duty_min() {
+  // 寸動はどちらの向きも duty_min（0.30）のまま（§3。WP-ARM-08 で変えない）
+  Rig rig;
+  rig.settle(50.0);
+  UiMsg jog_down = ui_msg(UiKind::JOG, false);  // 格納する向きの寸動
+  rig.tick(adc_for_angle(50.0), false, false, &jog_down);
+  assert_state(ArmState::MOVING, rig.out);
+  TEST_ASSERT_TRUE(near(rig.out.duty, -0.30, 0.001));
+  UiMsg stop = ui_msg(UiKind::STOP);
+  rig.tick(adc_for_angle(50.0), false, false, &stop);
+  assert_state(ArmState::IDLE, rig.out);
+  // 起こす向きの寸動は test_uncalibrated_goto_does_not_move_but_jog_does で 0.30 を確かめる
 }
 
 // --- goto 展開・格納（§5・§9）---
@@ -1055,9 +1131,10 @@ void test_drum_ramp_both_directions_and_zero_crossing() {
   in.angle_deg = 29.5;
   in.kind = MoveKind::STOW;
   in.prev_duty = -0.30;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
+  // 格納の低速区間は下ろす向きの最小 0.20（§8）
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.20, 0.001));
   in.angle_deg = 25.0;  // 行き過ぎても下向きのまま（上へ戻さない）
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.20, 0.001));
 }
 
 // --- 差し戻し（4）起こす前はどこからでも lift.out == YES を PRECHECK で確かめる ---
@@ -3109,6 +3186,10 @@ int main() {
   RUN_TEST(test_drum_slows_near_target_and_caps_at_max);
   RUN_TEST(test_drum_ramp_limits_rise_but_not_fall);
   RUN_TEST(test_drum_switch_ahead_is_zero_and_stow_creep);
+  RUN_TEST(test_drum_direction_caps_raise_and_lower);
+  RUN_TEST(test_drum_lower_slows_from_30_to_min_020);
+  RUN_TEST(test_drum_direction_never_exceeds_duty_max);
+  RUN_TEST(test_jog_both_directions_stays_duty_min);
   RUN_TEST(test_goto_deploy_reaches_and_holds);
   RUN_TEST(test_goto_stow_stops_at_stow_switch);
   RUN_TEST(test_precheck_waits_for_lift_state);
