@@ -203,10 +203,10 @@ void test_drum_slows_near_target_and_caps_at_max() {
   in.target_deg = 90.0;
   in.angle_deg = 82.5;  // 誤差 7.5 = slow_zone の半分
   in.prev_duty = 0.5;   // ramp の邪魔をしないため前回は大きく
-  // 起こす向き: 最小 0.30 と上限 0.38 の間で誤差 7.5（slow_zone 15 の半分）→ 0.34
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.30 + 0.08 * 0.5, 0.001));
-  in.angle_deg = 0.0;   // 誤差 90 → 起こす向きの上限 0.38（§8）
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.38, 0.001));
+  // 起こす向き: 最小 duty_min と上限 duty_max_raise の間で誤差 7.5（slow_zone 15 の半分）→ 中間値
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), cfg.duty_min + (cfg.duty_max_raise - cfg.duty_min) * 0.5, 0.001));
+  in.angle_deg = 0.0;   // 誤差 90 → 起こす向きの上限 duty_max_raise（§8）
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), cfg.duty_max_raise, 0.001));
   in.angle_deg = 89.0 + 20.0 - 20.0;  // 誤差 1.0 ちょうどは 0（不感帯）
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.0, 0.001));
 }
@@ -221,7 +221,7 @@ void test_drum_ramp_limits_rise_but_not_fall() {
   TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.01, 0.001));
   in.prev_duty = 0.5;  // 減らすのは即時（比例の値へ）
   in.angle_deg = 82.5;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), 0.34, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), cfg.duty_min + (cfg.duty_max_raise - cfg.duty_min) * 0.5, 0.001));
 }
 
 void test_drum_switch_ahead_is_zero_and_stow_creep() {
@@ -250,29 +250,29 @@ void test_drum_direction_caps_raise_and_lower() {
   raise.target_deg = 90.0;
   raise.angle_deg = 0.0;  // 誤差 90 → 起こす向きの上限
   raise.prev_duty = 0.5;  // ramp の邪魔をしない
-  TEST_ASSERT_TRUE(near(drum_step(cfg, raise), 0.38, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, raise), cfg.duty_max_raise, 0.001));
   DrumInput lower;
   lower.target_deg = 30.0;
   lower.angle_deg = 90.0;  // NORMAL で e<0 → 下ろす向きの上限
   lower.prev_duty = -0.5;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, lower), -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, lower), -cfg.duty_max_lower, 0.001));
   DrumInput stow = lower;
   stow.kind = MoveKind::STOW;
   stow.stow_angle_deg = 30.0;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, stow), -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, stow), -cfg.duty_max_lower, 0.001));
 }
 
 void test_drum_lower_slows_from_30_to_min_020() {
   ArmConfig cfg;
   DrumInput in;
   in.target_deg = 30.0;
-  in.angle_deg = 45.0;  // 誤差 15 = slow_zone_lower 30 の半分 → 0.20+0.10*0.5
+  in.angle_deg = 45.0;  // 誤差 15 = slow_zone_lower 30 の半分
   in.prev_duty = -0.5;
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.25, 0.001));
-  in.angle_deg = 33.0;  // 誤差 3 → 0.20+0.10*0.1
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.21, 0.001));
-  in.angle_deg = 60.0;  // 誤差 30 → 下ろす向きの上限 0.30
-  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -(cfg.duty_min_lower + (cfg.duty_max_lower - cfg.duty_min_lower) * 0.5), 0.001));
+  in.angle_deg = 33.0;  // 誤差 3 → 0.1
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -(cfg.duty_min_lower + (cfg.duty_max_lower - cfg.duty_min_lower) * 0.1), 0.001));
+  in.angle_deg = 60.0;  // 誤差 30 → 下ろす向きの上限 duty_max_lower
+  TEST_ASSERT_TRUE(near(drum_step(cfg, in), -cfg.duty_max_lower, 0.001));
   // 格納の低速区間（stow 30 + creep 5 より下）も 0.20
   DrumInput st;
   st.kind = MoveKind::STOW;
@@ -594,19 +594,22 @@ void test_lift_link_on_stale_state_boundary() {
     rig.tick(adc_for_angle(50.0 + i * 0.3), false, false);
   }
   assert_state(ArmState::MOVING, rig.out);
-  rig.lift_ready = false;  // state の時刻は進めない（1000 ms で古くなる）
+  rig.lift_ready = false;  // state の時刻は進めない（lift_state_timeout_ms で古くなる）
   const uint32_t last_state_t = rig.lift_at;
+  const uint32_t timeout_ms = rig.cfg.lift_state_timeout_ms;
   ArmOutput o;
-  for (int i = 0; i < 200; ++i) {
+  // 途切れの境界の直前（差が timeout ちょうど）はまだ止まらない（elapsed は > で判定）
+  while (rig.t - last_state_t < timeout_ms) {
     o = rig.tick(adc_for_angle(68.0), false, false);
-    if (o.state == ArmState::FAULT) {
-      break;
-    }
   }
+  TEST_ASSERT_EQUAL_UINT32(timeout_ms, rig.t - last_state_t);
+  assert_state(ArmState::MOVING, o);
+  // 境界を越えたら止まる
+  o = rig.tick(adc_for_angle(68.0), false, false);
   assert_state(ArmState::FAULT, o);
   assert_reason(FaultReason::LIFT_LINK, o);
-  TEST_ASSERT_TRUE(rig.t - last_state_t > 1000);
-  TEST_ASSERT_TRUE(rig.t - last_state_t < 1060);
+  TEST_ASSERT_TRUE(rig.t - last_state_t > timeout_ms);
+  TEST_ASSERT_TRUE(rig.t - last_state_t < timeout_ms + 60);
 }
 
 void test_fault_latches_duty_zero_until_clear() {
@@ -2492,14 +2495,17 @@ void test_measure_abort_lift_state_stale() {
   for (int i = 0; i < 3; ++i) r.tick();  // contact まで進める（下げる量の上限に当たらないように）
   assert_phase(MeasPhase::CONTACT, r.mout);
   r.rig.lift_ready = false;  // 昇降部の state が届かなくなる
+  const uint32_t last_state_t = r.rig.lift_at;
+  const uint32_t timeout_ms = r.rig.cfg.lift_state_timeout_ms;
   MeasureOutput o;
-  for (int i = 0; i < 99; ++i) {
+  // 途切れの境界の直前（差が timeout ちょうど）はまだ contact
+  while (r.rig.t - last_state_t < timeout_ms) {
     o = r.tick();
   }
+  TEST_ASSERT_EQUAL_UINT32(timeout_ms, r.rig.t - last_state_t);
   assert_phase(MeasPhase::CONTACT, o);
-  for (int i = 0; i < 10 && o.phase != MeasPhase::IDLE; ++i) {
-    o = r.tick();  // やめた周期の出力をそのまま見る（後の idle は命令を出さない）
-  }
+  // 境界を越えたらやめる
+  o = r.tick();  // やめた周期の出力をそのまま見る（後の idle は命令を出さない）
   assert_phase(MeasPhase::IDLE, o);
   assert_result(MeasResult::FAULT, o);
   TEST_ASSERT_TRUE(has_stop_release(o));
