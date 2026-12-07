@@ -82,6 +82,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 保持（`HOLD`）: モータを切る。`|e| > ARM_REHOLD_DEG` になったら `MOVING` に戻して目標へ戻す。
 格納は「格納位置の角度まで動かし、`stow_angle_deg + ARM_STOW_CREEP_DEG` より下では `ARM_DUTY_MIN` で、格納位置のスイッチが押されるまで下ろす」。**格納では不感帯で止めない**（スイッチが基準の角度より下で押されることがある。行き過ぎて角度が下がっても上へ戻さず、下ろし続ける。下がり過ぎは `SW_MISMATCH` が止める）。
 **加速の上限は向きによらず効く**（0 から下ろし始めるときも、向きが変わるときも。向きが変わるときは一度 0 を通す）。
+**上限・最小・減速を始める誤差は、起こす向きと下ろす向きで別の値にする**（2026-12-07 ユーザー: 展開・格納を今の倍くらいの時間に。実機で、下ろす向きは重力で速くなり、45° より下では同じデューティでも毎秒約 60° になって格納位置の当たりで跳ね返った）。2. の式の `ARM_DUTY_MAX`・`ARM_DUTY_MIN`・`ARM_SLOW_ZONE_DEG` を、起こす向きは `ARM_DUTY_MAX_RAISE`・`ARM_DUTY_MIN`・`ARM_SLOW_ZONE_DEG`、下ろす向き（格納と、展開の途中から下げる動き）は `ARM_DUTY_MAX_LOWER`・`ARM_DUTY_MIN_LOWER`・`ARM_SLOW_ZONE_LOWER_DEG` に置き換える。格納の最後の低速区間は `ARM_DUTY_MIN_LOWER`。**`ARM_DUTY_MAX`（0.50）はどの向きでも越えない絶対の上限のまま**。寸動は今のまま `ARM_DUTY_MIN`。
 
 ## 4. 止める条件（`arm_core` の `check_faults`）
 
@@ -152,9 +153,13 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | 名前 | 値 | 意味 |
 | --- | --- | --- |
 | `ARM_DUTY_MAX` | 0.50 | 24 V → 12 V。**上げない** |
-| `ARM_DUTY_MIN` | 0.30 | 動き出す最小（実機で合わせる。2026-12-06 に 0.15 では寸動で腕が動かなかったので上げた） |
+| `ARM_DUTY_MIN` | 0.30 | 動き出す最小（実機で合わせる。2026-12-06 に 0.15 では寸動で腕が動かなかったので上げた）。起こす向きと寸動 |
+| `ARM_DUTY_MAX_RAISE` | 0.38 | 起こす向きの上限（2026-12-07。0.50 で毎秒約 40°、0.34 付近で約 20°） |
+| `ARM_DUTY_MAX_LOWER` | 0.30 | 下ろす向きの上限（2026-12-07。0.30 の寸動で 90°→65° を毎秒約 20°） |
+| `ARM_DUTY_MIN_LOWER` | 0.20 | 下ろす向きの最小と格納の最後の低速区間（重力が手伝う） |
 | `ARM_DUTY_RAMP_PER_S` | 1.0 | 0 → 50 % を 0.5 s |
 | `ARM_SLOW_ZONE_DEG` | 15 | 減速を始める誤差 |
+| `ARM_SLOW_ZONE_LOWER_DEG` | 30 | 下ろす向きの減速を始める誤差（45° より下で重力で速くなるため広げる） |
 | `ARM_DEADBAND_DEG` | 1.0 | 到着 |
 | `ARM_REHOLD_DEG` | 3.0 | 保持から戻し始める |
 | `ARM_STOW_CREEP_DEG` | 5 | 格納の最後の低速区間 |
