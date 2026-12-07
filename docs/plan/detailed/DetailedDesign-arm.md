@@ -173,7 +173,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `ARM_UI_HOLD_TIMEOUT_MS` | 300 | 画面の `hold` の途切れ |
 | `ARM_UI_LINK_TIMEOUT_MS` | 1000 | 画面の `ping` の途切れ（接続が切れた） |
 | `ARM_PRECHECK_TIMEOUT_MS` | 3000 | 昇降部の確かめ待ち |
-| `ARM_LIFT_STATE_TIMEOUT_MS` | 1000 | 昇降部の `state` の途切れ |
+| `ARM_LIFT_STATE_TIMEOUT_MS` | 2500 | 昇降部の `state` の途切れ（**2026-12-07 ユーザー決定で 1000 → 2500**。昇降部 → 腕の WebSocket は、腕を止めていても 1〜2 分に 1〜3 回、TCP の再送で 1.15〜1.8 秒詰まる。1000 では 1 回の詰まりで起こしている途中に `LIFT_LINK` で止まった。代わりに、本当に切れたときに止まるのが最大 2.5 秒遅れる（その間、腕は毎秒約 20° 起き続ける）） |
 | `ARM_ARM_PERIOD_MS` | 100 | `arm` を送る周期（hve `LIFT_ARM_PERIOD_MS` と同じ） |
 
 ## 9. 試験（`pio test -d firmware/arm -e native`）
