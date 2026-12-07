@@ -231,6 +231,26 @@ class WitnessRunner:
             return WitnessReply(False, "arm_link_lost")
         hp = self._halted_phase
         self._halt_reason = ""
+        # WP-WIT-05（§9 #2）: TURN_FRONT/TURN_BACK で腕が deployed かつ高さが足りなければ、
+        # MEASURE のあとと同じく昇降機を LIFT_UP の高さへ上げてから旋回する。
+        if hp in ("TURN_FRONT", "TURN_BACK"):
+            arm = self._snap.arm
+            low = False
+            if arm is not None and arm.deployed is True and self._raise is not None:
+                if not core._witness_lift_height_ok(self._snap, self.p):
+                    low = True
+                elif (self._snap.lift is not None and self._snap.lift.height_mm is not None
+                      and self._snap.lift.height_mm < self._raise - self.p.witness_height_tol_mm):
+                    low = True
+            if low:
+                g = core.gate(core.CMD_LIFT_GOTO_RESUME, self._snap, self.p, self._make_ctx())
+                if not g.allowed:
+                    self._gate_reason = g.reason or ""
+                    return WitnessReply(False, g.reason or "state_unreadable")
+                self._halted_phase = ""
+                self._resume_lift_pending = True
+                self._enter(hp, reset_turn=True)
+                return WitnessReply(True)
         if hp == "MEASURE":
             # MEASURE で止まったあとは、昇降機を LIFT_UP の高さへ上げてから TURN_BACK へ。
             # 先端が下がったまま（tip_clear でない）では旋回の関門で通らない
@@ -246,23 +266,24 @@ class WitnessRunner:
             self._resume_lift_pending = True
             self._enter("TURN_BACK", reset_turn=True)
             return WitnessReply(True)
+        # WP-WIT-05（§9 #3）: DEPLOY → CHECK_DEPLOY、STOW → CHECK_STOW からやり直す
+        target = {"DEPLOY": "CHECK_DEPLOY", "STOW": "CHECK_STOW"}.get(hp, hp)
         # その段の関門をもう一度通す（CHECK 系は問い合わせ直しのため素通し）
         check = {"TURN_OUT": core.CMD_WITNESS_TURN, "TURN_FRONT": core.CMD_WITNESS_TURN,
                  "TURN_BACK": core.CMD_WITNESS_TURN, "TURN_HOME": core.CMD_WITNESS_TURN,
                  "LIFT_UP": core.CMD_LIFT_GOTO_UP, "LIFT_HOME": core.CMD_LIFT_GOTO_HOME,
-                 "DEPLOY": core.CMD_ARM_GOTO_DEPLOY, "STOW": core.CMD_ARM_GOTO_STOW,
                  # WAIVER(demo): W-4 STOW_CONFIRM の待ちへ戻るときも関門をもう一度通す（§2.3）
-                 "STOW_CONFIRM": core.CMD_ARM_STOW_CONFIRM}.get(hp)
+                 "STOW_CONFIRM": core.CMD_ARM_STOW_CONFIRM}.get(target)
         if check is not None:
             g = core.gate(check, self._snap, self.p, self._make_ctx())
             if not g.allowed:
                 self._gate_reason = g.reason or ""
                 return WitnessReply(False, g.reason or "state_unreadable")
         self._halted_phase = ""
-        self._enter(hp, reset_turn=hp in _TURN_PHASES)
+        self._enter(target, reset_turn=target in _TURN_PHASES)
         # WAIVER(demo): W-4 STOW_CONFIRM の待ちへ戻る（「続ける」は待ちへ戻る。§8.2）
         # CHECK / CLEAR は問い合わせからやり直す
-        if hp in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
+        if target in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
             self._clear_results = {}
             self._clear_asked = False
         return WitnessReply(True)
@@ -310,8 +331,11 @@ class WitnessRunner:
                 clear_result = None
         elif self._phase in ("CHECK_DEPLOY", "CHECK_STOW", "DEPLOY", "STOW"):
             clear_result = self._clear_results.get("CURRENT")
+        side_yaw = None
+        if self._yaw0 is not None and self._side in ("LEFT", "RIGHT"):
+            side_yaw = core.wrap_angle(self._yaw0 + (math.pi / 2.0 if self._side == "LEFT" else -math.pi / 2.0))
         return core.WitnessCtx(
-            yaw0=self._yaw0,
+            yaw0=self._yaw0, side_yaw=side_yaw,
             raise_height_mm=raise_height_mm if raise_height_mm is not None else self._raise,
             range_target_mm=range_target_mm if range_target_mm is not None else self._range_target,
             lower_max_mm=lower_max_mm if lower_max_mm is not None else self._lower_max,
@@ -524,6 +548,13 @@ class WitnessRunner:
         if s.arm is not None and s.arm.state == "ESTOP":
             self._halt("arm_fault")
             return
+        # WP-WIT-05（§9 #1）: DEPLOY・STOW で腕が動いている間も向きが外れたら止まる
+        if self._phase in ("DEPLOY", "STOW"):
+            sy = self._make_ctx().side_yaw
+            if sy is None or abs(core.angle_diff(s.th.yaw, sy)) > self.p.witness_turn_tol_rad:
+                self._gate_reason = "yaw_mismatch"
+                self._halt("yaw_mismatch")
+                return
         dl = self._deadline_ms()
         # WAIVER(demo): W-4 押してからの締め切りは押した時刻から数える（入った時刻からでない）
         dl_from = (self._stow_confirm_sent_ms
@@ -675,10 +706,12 @@ class WitnessRunner:
         self._do_check(s, "STOW")
 
     def _do_arm_move(self, s, pos: str, done_flag: str, nxt: str) -> None:
-        if not self._emit(core.CMD_ARM_GOTO_DEPLOY if pos == "deploy" else core.CMD_ARM_GOTO_STOW,
-                          pos=pos):
-            self._halt(self._gate_reason or "gate")
-            return
+        # WP-WIT-05（§9 #3）: 段に入って 1 回だけ関門を通して goto を出す。あとは到着を待つ
+        if not self._arm_sent:
+            if not self._emit(core.CMD_ARM_GOTO_DEPLOY if pos == "deploy" else core.CMD_ARM_GOTO_STOW,
+                              pos=pos):
+                self._halt(self._gate_reason or "gate")
+                return
         arm = s.arm
         if done_flag == "deployed" and arm is not None and arm.deployed is True:
             self._enter(nxt)
@@ -733,6 +766,19 @@ class WitnessRunner:
         self._do_turn(s, "TURN_OUT")
 
     def _do_turn_front(self, s):
+        # WP-WIT-05（§9 #2）: 「続ける」で昇降機を上げてから旋回（TURN_BACK と同じ）
+        if self._resume_lift_pending:
+            if not self._emit(core.CMD_LIFT_GOTO_RESUME, target_mm=self._raise):
+                self._halt(self._gate_reason or "gate")
+                return
+            st = self._lift.goto_status() if self._lift is not None else None
+            if st == "ARRIVED":
+                self._lift_sent = False
+                self._resume_lift_pending = False
+            elif st in ("NOT_ARRIVED", "PREEMPTED"):
+                self._lift_sent = False
+                self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
+            return
         self._do_turn(s, "TURN_FRONT")
 
     def _do_turn_back(self, s):
