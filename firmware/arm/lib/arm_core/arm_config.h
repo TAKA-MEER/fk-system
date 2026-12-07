@@ -9,8 +9,8 @@ struct ArmConfig {
 
   double duty_max = 0.50;           // 24 V → 12 V。上げない（どの向きでも越えない絶対の上限 §3）
   double duty_min = 0.30;           // 動き出す最小（実機で合わせる）。起こす向きと寸動
-  double duty_max_raise = 0.38;     // 起こす向きの上限（§8。2026-12-07）
-  double duty_max_lower = 0.30;     // 下ろす向きの上限（§8。2026-12-07）
+  double duty_max_raise = 0.34;     // 起こす向きの上限（§8。2026-12-07）
+  double duty_max_lower = 0.26;     // 下ろす向きの上限（§8。2026-12-07）
   double duty_min_lower = 0.20;     // 下ろす向きの最小と格納の最後の低速区間（§8）
   double duty_ramp_per_s = 1.0;     // 0 → 50 % を 0.5 s
   double slow_zone_deg = 15.0;      // 減速を始める誤差（起こす向き）
@@ -31,7 +31,7 @@ struct ArmConfig {
   uint32_t ui_hold_timeout_ms = 300;    // 画面の hold の途切れ
   uint32_t ui_link_timeout_ms = 1000;   // 画面の ping の途切れ（接続が切れた）
   uint32_t precheck_timeout_ms = 3000;  // 昇降部の確かめ待ち
-  uint32_t lift_state_timeout_ms = 1000; // 昇降部の state の途切れ
+  uint32_t lift_state_timeout_ms = 2500; // 昇降部の state の途切れ
   uint32_t arm_period_ms = 100;     // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
   double deploy_angle_deg = 90.0;   // 展開＝水平（§2）。水平の角度は 90° で固定
   double over_raise_deg = 5.0;      // 展開位置のスイッチが付いていないときの起こし過ぎ（§11.3）
