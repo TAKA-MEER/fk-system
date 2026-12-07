@@ -45,8 +45,12 @@ ArmConfig make_cfg() {
   ArmConfig cfg;
   cfg.duty_max = ARM_DUTY_MAX;
   cfg.duty_min = ARM_DUTY_MIN;
+  cfg.duty_max_raise = ARM_DUTY_MAX_RAISE;
+  cfg.duty_max_lower = ARM_DUTY_MAX_LOWER;
+  cfg.duty_min_lower = ARM_DUTY_MIN_LOWER;
   cfg.duty_ramp_per_s = ARM_DUTY_RAMP_PER_S;
   cfg.slow_zone_deg = ARM_SLOW_ZONE_DEG;
+  cfg.slow_zone_lower_deg = ARM_SLOW_ZONE_LOWER_DEG;
   cfg.deadband_deg = ARM_DEADBAND_DEG;
   cfg.rehold_deg = ARM_REHOLD_DEG;
   cfg.stow_creep_deg = ARM_STOW_CREEP_DEG;
