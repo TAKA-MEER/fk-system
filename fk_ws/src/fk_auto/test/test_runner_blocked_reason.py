@@ -19,6 +19,21 @@ def _is_waypoint(args):
     return abs(args.get("x", 0) - FRONT_X) > 0.05 and abs(args.get("x", 0) - BACK_X) > 0.05
 
 
+def _reroutes_while_destination(w, bad_xy):
+    # 塞がれた候補が目的地だった間に出た meas.reroute の回数（WP-AUTO-34。列の端の
+    # 裏側の点は偽の th では path_unknown で止まり再計算が出るが、それは別の目的地の
+    # 話で、この試験の意図（塞がれた候補を再計算として数えない）とは別）。
+    n = 0
+    last_goal = None
+    for c in w.th.sent:
+        if c.command == "meas.goal":
+            last_goal = (c.x, c.y)
+        elif c.command == "meas.reroute" and last_goal is not None \
+                and abs(last_goal[0] - bad_xy[0]) < 1e-9 and abs(last_goal[1] - bad_xy[1]) < 1e-9:
+            n += 1
+    return n
+
+
 def test_waypoint_goal_obstacle_is_tried_and_next_candidate_is_sent():
     """中継の目的地で goal_obstacle: その候補が「試した」になり、次の候補へ meas.goal が出る。"""
     w = World([WPanel(3.0, 0.0, d=2.0)])
@@ -48,7 +63,8 @@ def test_waypoint_goal_obstacle_is_tried_and_next_candidate_is_sent():
     gs = goals(w)
     assert gs[-1].x > 4.3                       # 次の候補を経て背面側の立ち位置へ
     assert "meas.abort" in w.th_cmds()          # 止めてから次へ
-    assert w.th_cmds().count("meas.reroute") == 0   # 再計算として数えていない
+    # 塞がれた候補が目的地だった間は再計算として数えていない（WP-AUTO-34）
+    assert _reroutes_while_destination(w, bad[0]) == 0
 
 
 def test_stand_goal_obstacle_skips_with_stand_blocked():
@@ -94,7 +110,8 @@ def test_waypoint_corner_obstacle_is_tried_and_next_candidate_is_sent():
     ]
     assert goals(w)[-1].x > 4.3
     assert "meas.abort" in w.th_cmds()
-    assert w.th_cmds().count("meas.reroute") == 0
+    # 塞がれた候補が目的地だった間は再計算として数えていない（WP-AUTO-34）
+    assert _reroutes_while_destination(w, bad[0]) == 0
 
 
 def test_stand_corner_obstacle_counts_as_reroute_until_no_path():
