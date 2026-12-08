@@ -826,7 +826,11 @@ class PanelWorker(ArmPort):
         """
         arm = s.arm
         # 腕が格納して止まっているときだけ即 CANCELLED（動いている途中の stowed は偽物に出る）
-        if arm is not None and arm.stowed is True and arm.state != "MOVING":
+        # goto deploy を出した直後は、腕の配信が 100 ms ほど遅れて前の stowed・IDLE が残ることがある。
+        # その場合は即 CANCELLED を取らず、deployed になるのを待つ（締め切りは歩く）。
+        deploy_sent = self._phase == "DEPLOY" and self._arm_sent
+        if (arm is not None and arm.stowed is True and arm.state != "MOVING"
+                and not deploy_sent):
             self._finish("CANCELLED")
             return
         # TURN_STOW 以降は通常の段（_do_*）で格納する（_do_stow が CANCELLED を返す）
