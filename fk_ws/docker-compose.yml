@@ -17,8 +17,9 @@ services:
       - ./th_ref:/root/fk_ws/th_ref
       - ./ss_import:/root/fk_ws/ss_import
       - ./ss_ref:/root/fk_ws/ss_ref
-      # WP-AUTO-05 の試験が hve の偽物（tools/fake_lift_server.py）を起こす。読み取り専用
-      # （Windows のこの PC の置き場。旧 Ubuntu の置き場 /home/yisahia787/... は Docker Desktop の Windows では解決しない）
-      - C:/Users/yisah/Documents/code/MIRS-local/TM/hve-system:/root/hve-system:ro
+      # WP-AUTO-05 の試験が hve の偽物（tools/fake_lift_server.py）を起こす。読み取り専用。
+      # 置き場は環境変数 HVE_REPO で渡す（無い環境は既定の自 PC へ。旧 Ubuntu の置き場
+      # /home/yisahia787/... は Docker Desktop の Windows では解決しない）
+      - ${HVE_REPO:-C:/Users/yisah/Documents/code/MIRS-local/TM/hve-system}:/root/hve-system:ro
     stdin_open: true
     tty: true
