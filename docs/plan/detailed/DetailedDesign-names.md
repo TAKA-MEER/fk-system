@@ -198,6 +198,10 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `explore_view_rays` | 本 | 72 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しで数える光線の数） |
 | `explore_view_min_cells` | マス | 40 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補にする、見える分からないマスの数の下限） |
 | `explore_view_sep_m` | m | 1.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補どうしの間隔の下限） |
+| `explore_row_front_m` | m | 1.0 | 暫定（2026-12-09。[-auto.md](DetailedDesign-auto.md) §2.10。列の端の見通しの点を、端の盤の正面の面から正面の向きにどれだけ離すか） |
+| `explore_row_end_m` | m | 0.6 | 暫定（2026-12-09。同。列の端から最初の点までの、列に沿った距離） |
+| `explore_row_step_m` | m | 0.5 | 暫定（2026-12-09。同。列の端の先に並べる点の間隔） |
+| `explore_row_range_m` | m | 3.0 | 暫定（2026-12-09。同。列の端から最も遠い点までの、列に沿った距離の上限） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
 | `explore_max_goals` | 回 | 8 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
