@@ -1034,7 +1034,16 @@ class Runner:
         if grid is None or th is None or g.stand_target is None:
             self._skip(SkipEvent.PATH_NOT_FOUND)
             return
-        cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
+        cands = []
+        if self._cur_side == "back":
+            # 背面側の訪問の中継では、まず列の端の見通しの点を試す（§2.10・WP-AUTO-33）
+            row_ids = next((r for r in self._rows if self._cur in r), [])
+            row_panels = [self._core_panels[i] for i in row_ids
+                          if i in self._core_panels]
+            cands = core.row_end_waypoints(grid, row_panels, (th.x, th.y),
+                                           g.stand_target, g.tried, self.p)
+        if not cands:
+            cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
         if not cands:
             # 境の候補を出し尽くしたら見通しの候補を試す（§2.10。同じ数え方で数える）
             cands = core.view_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
