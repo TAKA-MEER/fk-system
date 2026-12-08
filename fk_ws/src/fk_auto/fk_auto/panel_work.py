@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from fk_auto import core
-from fk_auto.ports import ArmCtlPort, ArmPort, ArmResult, LiftPort, ThPort
+from fk_auto.ports import ArmCtlPort, ArmPort, ArmResult, LiftPort, NoMechanism, ThPort
 
 _TURN_PHASES = ("TURN_OUT", "TURN_FRONT", "AIM", "TURN_STOW")
 _TOL = math.pi
@@ -101,6 +101,11 @@ class PanelWorker(ArmPort):
         self._paused_emitted = False
         self._resume_lift_pending = False
         self._cancel_pending = False
+        self._cancel_stop_sent = False
+        # 止まった理由を外から読める（ArmResult の reason は arm_stuck のまま）
+        self._halt_reason = ""
+        self.last_halt_reason = ""
+        self.halt_seq = 0
         # 背面側の center の要否（§2.4）。Runner が配置図を作り直したら捨てるのが本当だが、
         # 盤の ID は auto_runner の起動中使い回さないので残しても混ざらない。
         self._center_measured: Dict[str, bool] = {}
@@ -133,6 +138,8 @@ class PanelWorker(ArmPort):
         if s.lift is None or s.lift.height_mm is None:
             return False
         self._panel_id, self._panel = panel_id, panel
+        self._halt_reason = ""
+        self.last_halt_reason = ""
         self._visit_side = side or "front"
         depth_known = panel.depth_measured if depth_known is None else depth_known
         if not depth_known:
@@ -165,6 +172,7 @@ class PanelWorker(ArmPort):
         self._stow_retried = False
         self._cover_total = 0.0
         self._cancel_pending = False
+        self._cancel_stop_sent = False
         self._paused = False
         self._paused_emitted = False
         self._resume_lift_pending = False
@@ -415,8 +423,10 @@ class PanelWorker(ArmPort):
         self._emit(core.CMD_ARM_STOP)
         if s.th is not None and s.th.state == "ADJUST":
             self._emit("meas.stop")
-        self._queue_result("HALT", "arm_stuck")
         self._halt_reason = reason
+        self.last_halt_reason = reason
+        self.halt_seq += 1
+        self._queue_result("HALT", "arm_stuck")
 
     def _deadline_ms(self) -> Optional[float]:
         p = self.p
@@ -566,7 +576,10 @@ class PanelWorker(ArmPort):
                 if st2 == "done":
                     self._align_iters += 1
                 elif st2.startswith("halt:"):
-                    self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否は SKIPPED
+                    if self._act_rejected:
+                        self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
+                        return
+                    self._halt(st2.split(":", 1)[1])
                     return
             elif st.startswith("halt:"):
                 self._halt(st.split(":", 1)[1])
@@ -583,8 +596,8 @@ class PanelWorker(ArmPort):
             st = self._translate_logic(s, side, abs(diff))
             if st.startswith("halt:"):
                 r = st.split(":", 1)[1]
-                if r != "move_not_aligned":
-                    self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否は SKIPPED
+                if self._act_rejected:
+                    self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
                     return
                 self._halt(r)
             elif st == "done" and abs(self._st()[0] - pt.s_r) <= tol_s:
@@ -719,7 +732,8 @@ class PanelWorker(ArmPort):
                 return
         arm = s.arm
         same = (arm is not None and self._current_meas_id is not None
-                and arm.meas_id == self._current_meas_id)
+                and arm.meas_id == self._current_meas_id
+                and arm.meas_phase == "idle")
         if same and arm.meas_result in ("done", "not_reached", "no_contact"):
             self._record_point(arm.meas_result)
             if self._next_point():
@@ -775,12 +789,25 @@ class PanelWorker(ArmPort):
         self._advance_turn(s, tgt, "CHECK_STOW")
 
     def _resume_lift(self, s) -> bool:
-        """昇降機を「十分に上げる」高さへ戻す。戻り終えたら True。"""
+        """昇降機を「十分に上げる」高さへ戻す。戻り終えたら True。
+        ARRIVED だけでなく、現在の高さが raise_mm − tol 以上であることも確かめる
+        （降りた昇降機では、前の goto の ARRIVED で先へ進まない）。
+        """
+        cur = s.lift.height_mm if s.lift is not None else None
+        if (cur is not None and self._raise_mm is not None
+                and cur >= self._raise_mm - self.p.witness_height_tol_mm):
+            self._lift_sent = False
+            self._resume_lift_pending = False
+            return True
         if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
             self._halt(self._gate_reason or "gate")
             return True
         st = self._lift.goto_status() if self._lift is not None else None
         if st == "ARRIVED":
+            cur = s.lift.height_mm if s.lift is not None else None
+            if cur is not None and self._raise_mm is not None:
+                if not (cur >= self._raise_mm - self.p.witness_height_tol_mm):
+                    return True
             self._lift_sent = False
             self._resume_lift_pending = False
             return True
@@ -797,32 +824,42 @@ class PanelWorker(ArmPort):
         if arm is not None and arm.stowed is True:
             self._finish("CANCELLED")
             return
-        # 測定の流れ・昇降機を止める（止める側は関門がいつでも通す）
-        if self._phase not in ("TURN_STOW", "CHECK_STOW", "STOW"):
-            if self._measure_sent:
-                self._emit(core.CMD_ARM_STOP)
-            self._emit(core.CMD_LIFT_STOP)
-            if arm is not None and arm.deployed is not True and arm.stowed is not True:
-                # 腕が半分動いているなど、格納の流れへ
-                pass
-            # 昇降機が「十分に上げる」高さに無ければ先に上げる（§2.3）
-            if self._raise_mm is not None:
-                cur = s.lift.height_mm if s.lift is not None else None
-                if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
-                    if self._resume_lift_pending or True:
-                        if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
-                            self._halt(self._gate_reason or "gate")
-                            return
-                        st = self._lift.goto_status() if self._lift is not None else None
-                        if st == "ARRIVED":
-                            self._lift_sent = False
-                        elif st in ("NOT_ARRIVED", "PREEMPTED"):
-                            self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
-                            return
-                        else:
-                            return
-            self._stow_side_yaw = self._side_yaw
-            self._enter("TURN_STOW")
-            return
         # TURN_STOW 以降は通常の段で格納する（_do_stow が CANCELLED を返す）
-        getattr(self, "_do_" + self._phase.lower())(s)
+        if self._phase in ("TURN_STOW", "CHECK_STOW", "STOW"):
+            getattr(self, "_do_" + self._phase.lower())(s)
+            return
+        # 止める側は 1 回だけ出す（毎周期の止めは、昇降機の goto を毎回打ち消してしまう）。
+        if not self._cancel_stop_sent:
+            self._emit(core.CMD_ARM_STOP)
+            self._emit(core.CMD_LIFT_STOP)
+            self._cancel_stop_sent = True
+        # 測定の流れの stop の直後は idle でないので、上げ戻さず待つ
+        if not (arm is not None and arm.deployed is True
+                and arm.meas_phase == "idle" and not arm.tip_moving):
+            return
+        # 昇降機が「十分に上げる」高さに無い間は上げ戻しを出し続ける（§2.3）
+        if self._raise_mm is not None:
+            cur = s.lift.height_mm if s.lift is not None else None
+            if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
+                if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+                    self._halt(self._gate_reason or "gate")
+                    return
+                st = self._lift.goto_status() if self._lift is not None else None
+                if st in ("NOT_ARRIVED", "PREEMPTED"):
+                    self._lift_sent = False
+                    self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
+                    return
+                return
+        self._stow_side_yaw = self._side_yaw
+        self._enter("TURN_STOW")
+
+
+def make_arm_port(cp, th_factory, lift, arm_ctl, lookup, command_id_prefix=None):
+    """mechanism_bypass で NoMechanism か PanelWorker を作る。
+    th の口は呼ばれたとき（false のとき）だけ作る。
+    """
+    if getattr(cp, "mechanism_bypass", False):
+        return NoMechanism(cp)
+    th = th_factory()
+    return PanelWorker(th, lift, arm_ctl, lookup, params=cp,
+                       command_id_prefix=command_id_prefix)
