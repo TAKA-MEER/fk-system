@@ -122,45 +122,6 @@ class CeilingReporter:
         self._stop.set()
 
 
-class _StickyLift:
-    """WsLiftPort の ARRIVED 取りこぼしを試験側で拾う薄い継ぎ目。
-
-    本来の WsLiftPort は到着後に受信側が結果を保持するが、PanelWorker が次の
-    step で goto を出し直すと、その呼び出しが結果を消すため、ARRIVED を見落とす
-    ことがある（fk_auto の goto/goto_status の相互作用）。欠陥は fk_auto 側にある
-    ため直さず、偽物側で合わせる試験の継ぎ目として、同じ目標の goto は一度だけ
-    内側へ渡し、卸した press の結果が来るまで待つ。
-    """
-
-    def __init__(self, ws_lift):
-        self._ws = ws_lift
-        self._target = None
-
-    def status(self):
-        return self._ws.status()
-
-    def lower(self):
-        return self._ws.lower()
-
-    def goto(self, target_mm):
-        target = float(target_mm)
-        if self._target != target:
-            self._ws.goto(target)
-            self._target = target
-
-    def stop(self):
-        self._ws.stop()
-        self._target = None
-
-    def close(self):
-        return self._ws.close()
-
-    def goto_status(self):
-        if self._target is None:
-            return None
-        return self._ws.goto_status()
-
-
 def _overrides(params):
     return [Parameter(k, value=v) for k, v in params.items()]
 
@@ -202,14 +163,11 @@ class PanelHarness:
                  interface_version="1", nav_time_ms=300)))
         self.ss = FakeSs(responder=_respond_factory(self.fake, self.panels))
         self._pre = [self.ss.advance]
-        params = dict(RUNNER_PARAMS, mechanism_bypass=False, fk_web_port=0,
-                      # hve fake lift の着き window（10 mm）で raise_back の戻りが毎点少し
-                      # 下へ積れるため、この試験だけ高さ tol を広げる（5 点の積み上げ 50 mm まで）
-                      witness_height_tol_mm=60.0)
+        params = dict(RUNNER_PARAMS, mechanism_bypass=False, fk_web_port=0)
         self.runner = AutoRunner(
-            lift=_StickyLift(WsLiftPort(host="127.0.0.1", port=self.lift.port, cmd_period_ms=100,
+            lift=WsLiftPort(host="127.0.0.1", port=self.lift.port, cmd_period_ms=100,
                             state_stale_ms=500, lower_speed_mmps=100,
-                            goto_speed_mmps=40)),
+                            goto_speed_mmps=40),
             ss=self.ss,
             arm_ctl=WsArmPort(host="127.0.0.1", port=self.pc_port,
                               state_stale_ms=1000),
