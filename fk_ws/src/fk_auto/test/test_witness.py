@@ -602,6 +602,20 @@ def test_continue_after_measure_lift_lowered_raises_with_new_goto():
     assert w.wit.view().result == "fault" or w.wit.view().phase == "IDLE"
 
 
+def test_lift_goto_resume_emit_is_new_intention():
+    # _emit の CMD_LIFT_GOTO_RESUME（上げ戻し）は、その意図の最初の 1 回で新しい指示にする。
+    # 前の goto が ARRIVED で残っている状態で出すと、新しい goto が記録され結果は None に戻る。
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+    assert w.lift.goto_status() == "ARRIVED" and w.wit._lift_sent is False
+    before = list(w.lift.gotos)
+    assert w.wit._emit(core.CMD_LIFT_GOTO_RESUME, target_mm=1000.0)
+    assert w.lift.gotos == before + [(1000.0, w.lift._now)] or len(w.lift.gotos) == len(before) + 1
+    assert w.lift.goto_status() is None
+
+
 def test_continue_rechecks_gate():
     w = Wit()
     w.enter()
