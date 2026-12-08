@@ -9,7 +9,9 @@ from conftest import begin, wait_until
 from test_integration_ss import SsHarness, ids_of
 from fk_auto.core import Grid
 
-LONG_S = 30.0
+# WP-AUTO-34: 列の端の裏側の点（分からないマス）へ出すと、偽の th では path_unknown で
+# 止まり、見回し（8 s）・再計算の待ちを経て次の候補へ進むため、30 s では足りない。
+LONG_S = 120.0
 
 
 def _unknown_beyond(h, x_from=4.05):
