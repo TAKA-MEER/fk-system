@@ -128,6 +128,33 @@ def test_end_nearest_to_destination_comes_first():
     assert xy(out)[0] == (-1.3, -3.0)
 
 
+def test_row_end_point_on_unknown_cell_is_returned():
+    # 通り道の正面の点（-1.3,1.0）と前後の点のマスを分からないマス（-1）にする。
+    # 分からないマスの上の点は捨てない（背面側が地図に見えていないのがこの直しの前提）。
+    g = scene_grid()
+    data = list(g.data)
+    for y in (0.5, 1.0, 1.5):
+        col = int((-1.3 - OX) / RES)
+        row = int((y - OY) / RES)
+        data[row * W + col] = -1
+    g = Grid(RES, OX, OY, W, H, data)
+    out = core.row_end_waypoints(g, panels_a(), CUR, DEST, [], Params())
+    got = xy(out)
+    assert got == MAX_END + MIN_END
+    assert (-1.3, 1.0) in got
+
+
+def test_point_exactly_at_range_is_included():
+    # end_m=0.5・step 0.5・range 2.0: 距離 0.5・1.0・1.5・2.0 の 4 点。
+    # ちょうど range の点（最大の端: y=0.4+2.0=2.4）は含める。
+    g = scene_grid()
+    out = core.row_end_waypoints(g, panels_a(), CUR, DEST, [],
+                                 Params(explore_row_end_m=0.5, explore_row_step_m=0.5,
+                                        explore_row_range_m=2.0))
+    assert xy(out) == [(-1.3, 0.9), (-1.3, 1.4), (-1.3, 1.9), (-1.3, 2.4),
+                       (-1.3, -2.9), (-1.3, -3.4), (-1.3, -3.9), (-1.3, -4.4)]
+
+
 def test_row_params_move_the_points():
     # 値の通し: front_m を 2.0 にすると x=-2.3、end_m を 1.1 にすると最初の点が y=1.5
     g = scene_grid()
