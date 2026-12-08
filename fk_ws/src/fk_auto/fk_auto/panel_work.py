@@ -102,6 +102,7 @@ class PanelWorker(ArmPort):
         self._resume_lift_pending = False
         # 点ごとの上げ直し（§3。TURN_FRONT の頭）
         self._point_raise_pending = False
+        self._point_raise_done = False   # 今の点で上げ直しを出し終えた（1 回だけ）
         self._cancel_pending = False
         # 止まった理由を外から読める（ArmResult の reason は arm_stuck のまま）
         self._halt_reason = ""
@@ -177,6 +178,7 @@ class PanelWorker(ArmPort):
         self._paused_emitted = False
         self._resume_lift_pending = False
         self._point_raise_pending = False
+        self._point_raise_done = False
         self._skip_unreachable()
         self._enter("ALIGN")
         return True
@@ -260,6 +262,8 @@ class PanelWorker(ArmPort):
     def _next_point(self) -> bool:
         self._idx += 1
         self._cover_total = 0.0
+        self._point_raise_pending = False
+        self._point_raise_done = False   # 次の点の TURN_FRONT では上げ直しを 1 回してよい
         self._skip_unreachable()
         if self._idx >= len(self._points):
             return False
@@ -415,6 +419,7 @@ class PanelWorker(ArmPort):
         self._cancel_pending = False
         self._resume_lift_pending = False
         self._point_raise_pending = False
+        self._point_raise_done = False
 
     def _finish(self, result: str, reason: str = "") -> None:
         self._queue_result(result, reason)
@@ -714,6 +719,10 @@ class PanelWorker(ArmPort):
         ``raise_mm - witness_height_tol_mm / 2`` より下なら ``raise_mm`` へ上げ直す
         （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。
         """
+        if self._point_raise_done:
+            # 今の点の上げ直しは 1 回だけ（ARRIVED が来たら高さを再び見ない）。
+            # 着いたとみなす幅の端で止まっても繰り返さず、先へ進む。
+            return False
         cur = s.lift.height_mm if s.lift is not None else None
         if cur is None:
             self._halt("lift_height_unreadable")
@@ -732,6 +741,7 @@ class PanelWorker(ArmPort):
         if st == "ARRIVED":
             self._lift_sent = False
             self._point_raise_pending = False
+            self._point_raise_done = True   # ARRIVED で終わり。高さの再確認はしない
             return True   # 次の step で旋回へ（この step は上げ直しで終わる）
         if st in ("NOT_ARRIVED", "PREEMPTED"):
             self._lift_sent = False
@@ -830,8 +840,9 @@ class PanelWorker(ArmPort):
 
     def _resume_lift(self, s) -> bool:
         """昇降機を「十分に上げる」高さへ戻す。戻り終えたら True。
-        ARRIVED だけでなく、現在の高さが raise_mm − tol 以上であることも確かめる
-        （降りた昇降機では、前の goto の ARRIVED で先へ進まない）。
+        上げ戻しは 1 回だけ: ARRIVED が来たらそこで終わりにし、高さを再び見ない
+        （着いたとみなす幅の端で止まっても繰り返さない。足りなければ旋回・並進の
+        関門が lift_too_low で止める）。
         """
         cur = s.lift.height_mm if s.lift is not None else None
         if (cur is not None and self._raise_mm is not None
@@ -844,10 +855,7 @@ class PanelWorker(ArmPort):
             return True
         st = self._lift.goto_status() if self._lift is not None else None
         if st == "ARRIVED":
-            cur = s.lift.height_mm if s.lift is not None else None
-            if cur is not None and self._raise_mm is not None:
-                if not (cur >= self._raise_mm - self.p.witness_height_tol_mm):
-                    return True
+            # 1 回だけ: ARRIVED で終わり。高さの再確認はしない（繰り返さない）
             self._lift_sent = False
             self._resume_lift_pending = False
             return True
@@ -918,7 +926,8 @@ class PanelWorker(ArmPort):
             # 起き上がりきっていない（止まったが展開していない）姿勢では格納へ進めない
             self._halt("arm_not_deployed")
             return
-        # 昇降機が「十分に上げる」高さに無い間は上げ戻しを出し続けて待つ（§2.3）
+        # 昇降機が「十分に上げる」高さに無い間は上げ戻しを出しつづけて待つ（§2.3）。
+        # 上げ戻しは 1 回だけ: ARRIVED が来たらそこで終わりにし、高さを再び見ない。
         if self._raise_mm is not None:
             cur = s.lift.height_mm if s.lift is not None else None
             if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
@@ -930,7 +939,10 @@ class PanelWorker(ArmPort):
                     self._lift_sent = False
                     self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
                     return
-                return
+                if st == "ARRIVED":
+                    self._lift_sent = False   # 1 回だけ: ARRIVED で終わり
+                else:
+                    return
         if self._side_yaw is None:
             self._halt("yaw_mismatch")
             return

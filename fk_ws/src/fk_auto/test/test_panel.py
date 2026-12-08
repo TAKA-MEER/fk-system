@@ -947,6 +947,45 @@ def test_point_raise_between_points_when_lift_drops_cumulatively():
     assert all(g[0] == 1000.0 for g in w.lift.gotos)
 
 
+class ShortLift(FakeLift):
+    """goto が目標より 15 mm 手前で着いたとみなす昇降機（着き精度の端）。"""
+
+    def advance(self, now_ms):
+        self._now = now_ms
+        if self.height_readable:
+            self._height_ms = now_ms
+        if self.arm_readable:
+            self._arm_ms = now_ms
+        if self._goto_target is not None and self._goto_status is None:
+            if not self.human_operating and not self.goto_never_arrives:
+                cap = self._goto_target - 15.0
+                diff = cap - self.height_mm
+                if abs(diff) <= self.goto_step_mm + 1e-9:
+                    self.height_mm = cap
+                    self._goto_status = "ARRIVED"
+                else:
+                    self.height_mm += self.goto_step_mm if diff > 0 else -self.goto_step_mm
+
+
+def test_point_raise_once_per_point_when_lift_stops_short():
+    # 昇降機が raise_mm - 15 mm で着く（tol/2=10 より下、tol=20 より上）。
+    # 点ごとに上げ直しは 1 回だけ。ARRIVED のあと高さを再び見て繰り返さず、5 点を測り終える。
+    w = PW()
+    w.enter()
+    w.lift = ShortLift(height_mm=0.0)
+    w.worker._lift = w.lift
+    w.arm = LoweringArmCtl(w.lift, absolute=985.0)   # 測るたび raise_mm - 15 mm へ下がる
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "DONE", "",
+                             (("center", "done"), ("near_left", "done"),
+                              ("near_right", "done"), ("far_left", "done"),
+                              ("far_right", "done")))]
+    # LIFT_UP 1 回 + 点ごとの上げ直し 5 回（各点の TURN_FRONT で 1 回だけ）
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 6
+
+
 def test_point_raise_not_sent_when_height_above_half_tol():
     # 高さが raise - tol/2 以上（995）なら上げ直さない（goto の数で縛る）。
     w = PW()
