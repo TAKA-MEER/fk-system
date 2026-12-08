@@ -346,7 +346,7 @@ class FakeArmModel:
                     self._abort("stopped", "PC_LINK", now_ms)
                 elif self._lift_stale(now_ms):
                     self._abort("fault", "LIFT_LINK", now_ms)
-                elif self._owner_lost():
+                elif self._owner_lost() and not self._raise_back_arrived():
                     self._abort("stopped", "owner", now_ms)
             if self._move_from_pc and self.state in ("PRECHECK", "MOVING") and not link:
                 # 起こしている途中で PC_LINK なら止めて IDLE（§13.3）
@@ -377,6 +377,14 @@ class FakeArmModel:
                     self._move_from_pc = False
             # --- 測定の流れ ---
             self._step_measure(now_ms)
+
+    def _raise_back_arrived(self) -> bool:
+        # 自分の raise_back の goto が着いた周期は、昇降部が持ち主を離す（owner が null）と
+        # 同じ state に ARRIVED を出す。自分の離し方と同じく正常として、先に流れを終える。
+        return (self.meas_phase == "raise_back"
+                and self._lift_goto_by == "fk-arm"
+                and self._lift_goto_press == self._press
+                and self._lift_goto_status == "ARRIVED")
 
     def _owner_lost(self) -> bool:
         # measure_machine.cpp と同じ見方（差し戻し）。昇降部の state が古い間は「やめる」側
@@ -464,6 +472,7 @@ class FakeArmModel:
     def _start_raise_back(self, now_ms: float) -> None:
         self.meas_phase = "raise_back"
         self._phase_since_ms = now_ms
+        self._saw_owner_arm = False   # 新しい press のたびに見た印を戻す（measure_machine.cpp 差し戻し）
         self._press += 1
         self._outbox.append({"t": "goto", "press": self._press,
                              "target_mm": int(self.start_height_mm),
@@ -707,7 +716,15 @@ def run_server(model: FakeArmModel, cfg: FakeArmConfig) -> None:
     app.on_cleanup.append(on_cleanup)
     print(f"fake_arm: /ws/pc を {cfg.pc_port} で待ち、昇降部 {cfg.lift_host}:{cfg.lift_port} に繋ぎます",
           flush=True)
-    web.run_app(app, host="0.0.0.0", port=cfg.pc_port, access_log=None)
+    # `web.run_app` はシグナル処理を入れるので、試験のスレッドでは回らない。
+    # AppRunner で直接回す（main でも同じ始動。互換のためここに寄せる）。
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    runner = web.AppRunner(app)
+    loop.run_until_complete(runner.setup())
+    site = web.TCPSite(runner, "0.0.0.0", cfg.pc_port)
+    loop.run_until_complete(site.start())
+    loop.run_until_complete(asyncio.sleep(1e9))
 
 
 def build_config(args=None) -> FakeArmConfig:
