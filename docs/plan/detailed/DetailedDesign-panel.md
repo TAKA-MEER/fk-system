@@ -93,7 +93,7 @@
 
 - **止まる**（どの段からでも）: 各段の締め切り（`witness_*_timeout_ms`）・関門を通らない・th の拒否や `CANCELLED`（`ALIGN` と `COVER_BACK` の並進の拒否は上の表のとおり）・昇降機の `NOT_ARRIVED`／`PREEMPTED`・腕の制御器の `FAULT`／`ESTOP`・測定の流れの `stopped`／`fault`／`rejected`・腕の制御器と切れた（`witness_arm_stale_ms`）・th が「座っている」（下の §4 の注）か `ADJUST` でなくなった（一時停止を除く）。止まるときは昇降機へ `stop`・腕の制御器へ `stop`・th が `ADJUST` なら `meas.stop` を出し、`ArmResult(HALT, arm_stuck)` を返す。
 - **一時停止**（`set_paused(True)`。th の `PAUSE`）: 昇降機・腕の制御器へ `stop` を出して待つ。`set_paused(False)` で、止まっていた段の頭から出し直す（旋回・並進は今の位置から残り。**`MEASURE` の途中だったら、昇降機を「十分に上げる」高さへ `goto` してから同じ点を測り直す**）。
-- **中止**（`cancel_work`）: 測定の流れ・昇降機を止め、腕が起きていれば `TURN_STOW` → `CHECK_STOW` → `STOW`（昇降機が「十分に上げる」高さに無ければ先に `goto`）。格納できたら `ArmResult(CANCELLED)`。できなければ止まる。
+- **中止**（`cancel_work`）: **動いている途中のものは止めずに終わらせてから**格納する（2026-12-09 改。WP-PANEL-01 の検証で直した）。測定の流れが動いていれば終わるのを待つ（`done`・`not_reached`・`no_contact`・`cover` はその点の結果にする。`stopped`／`fault`／`rejected` なら止まる）。腕が起き上がる途中なら起き上がりきるのを待つ。旋回・並進が動いていれば終わるのを待つ。そのあと、腕が起きていれば `TURN_STOW` → `CHECK_STOW` → `STOW`（昇降機が「十分に上げる」高さに無ければ先に `goto`）。格納できて腕が止まっていれば `ArmResult(CANCELLED)`。**中止の間も段の締め切りを効かせ**、越えたら止まる。理由: ファームは測定の流れを `stop` でやめると先端を下げたままにし（`tip_clear` が `false`。人が腕の画面で上げるまで戻らない。[-arm.md](DetailedDesign-arm.md) §13.2）、先端が下がっている間は旋回できない（§4）。起き上がりの途中で止めると、格納も展開もできない姿勢で残る。初版の「測定の流れ・昇降機を止めてから格納」では、中止がほぼ必ず止まる（人を待つ）になっていた。
 
 ### 2.4 結果
 
