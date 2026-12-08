@@ -22,6 +22,7 @@ setup(
         'console_scripts': [
             'fake_th = fk_sim.fake_th:main',
             'fake_ss = fk_sim.fake_ss:main',
+            'fake_arm = fk_sim.fake_arm:main',
             'fk_sim_render = fk_sim.render.__main__:main',
             'sim_render = fk_sim.sim_render:main',
         ],
