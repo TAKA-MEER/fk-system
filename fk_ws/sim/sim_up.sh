@@ -20,6 +20,11 @@
 #   BLENDER   シーン生成に使う Blender の実行ファイル（生成するのに要る。記述に assets の .glb があるときは要らない）
 #   SCENE_OUT_DIR  生成物の出力先（あればそこ。無ければ public は sim_out/scenes/<名前>/、
 #               site は <記述のあるフォルダ>/out/<名前>/）
+#   FK_SIM_ARM  1 のとき腕ありの選び（WP-PANEL-02）。sim_fk の中で偽物のアームの制御器
+#               （fk_sim.fake_arm）を起こして auto_runner の mechanism_bypass を false にする。
+#               既定（0）は腕なし・mechanism_bypass: true のまま。FAKE_ARM_PC_PORT・
+#               FAKE_ARM_MOVE_S・FAKE_ARM_PHASE_S・FAKE_ARM_LOWER_MM・FAKE_ARM_COVER_COUNT も
+#               compose へ渡す（既定は docker-compose.yml のとおり）
 #
 # 前提: パイプされていないこと（docker が使えること）。ROS_DOMAIN_ID は 78 固定。
 set -euo pipefail
@@ -134,8 +139,19 @@ export WORLD_SRC="$OUT_DIR/world.world"
 export SCENE_DIR_SRC="$OUT_DIR"
 export FK_REPO FK_WS HVE_REPO SS_REPO
 
+# FK_SIM_ARM を渡す（compose の sim_fk の環境変数で読む。腕ありの選び WP-PANEL-02）
+FK_SIM_ARM="${FK_SIM_ARM:-0}"
+FAKE_ARM_PC_PORT="${FAKE_ARM_PC_PORT:-}"
+FAKE_ARM_MOVE_S="${FAKE_ARM_MOVE_S:-}"
+FAKE_ARM_PHASE_S="${FAKE_ARM_PHASE_S:-}"
+FAKE_ARM_LOWER_MM="${FAKE_ARM_LOWER_MM:-}"
+FAKE_ARM_COVER_COUNT="${FAKE_ARM_COVER_COUNT:-}"
+export FK_SIM_ARM FAKE_ARM_PC_PORT FAKE_ARM_MOVE_S FAKE_ARM_PHASE_S FAKE_ARM_LOWER_MM FAKE_ARM_COVER_COUNT
 echo "== compose で sim_th・sim_hve・sim_fk を起こす =="
 echo "注意: th の像（fk-sim-stack/th:latest）のビルドは時間がかかります（初回）"
+if [ "$FK_SIM_ARM" = "1" ]; then
+  echo "腕ありの選び（FK_SIM_ARM=1）: sim_fk の中で偽物のアームの制御器を起こし、mechanism_bypass: false にします"
+fi
 docker compose -p fk-sim-stack -f "$SIM_DIR/docker-compose.yml" up -d
 
 # --- 5. th と hve の準備を待つ ----------------------------------------------------
