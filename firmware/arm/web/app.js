@@ -342,10 +342,97 @@ function reasonText(reason) {
   return REASON_TEXT[reason] || ('止まりました（理由が分かりません: ' + reason + ')');
 }
 
+/* --- 画面の並び（DetailedDesign-arm §5.1） --- */
+
+const STATE_TEXT = {
+  BOOT: '起動中',
+  IDLE: '止まっている',
+  PRECHECK: '昇降部の確かめ待ち',
+  MOVING: '動いている',
+  HOLD: '保持している',
+  FAULT: '止まりました（解除が要ります）',
+  ESTOP: '非常停止中（解除が要ります）',
+};
+
+// 状態の帯の大きな言葉。IDLE で格納していれば「格納位置で待機」。知らない値はそのまま
+function stateText(state) {
+  const s = state && state.state;
+  if (!s) return '—';
+  if (s === 'IDLE' && state.stowed) return '格納位置で待機';
+  return STATE_TEXT[s] || s;
+}
+
+// 解除が要るか（FAULT・ESTOP の間だけ帯の中に「解除」を出す）
+function needsClear(state) {
+  const s = state && state.state;
+  return s === 'FAULT' || s === 'ESTOP';
+}
+
+// 状態の帯の色の種類
+function statusKind(state) {
+  const s = state && state.state;
+  if (needsClear(state)) return 'fault';
+  if (s === 'MOVING' || s === 'PRECHECK') return 'moving';
+  if (s === 'IDLE' || s === 'HOLD') return 'ready';
+  return '';
+}
+
+// 角度の棒の割合（0〜100°をそのまま 0〜100 %。読めなければ 0）
+function angleFillPercent(state) {
+  if (!state || !state.angle_ok) return 0;
+  const a = Number(state.angle_deg);
+  if (!Number.isFinite(a)) return 0;
+  return Math.max(0, Math.min(100, a));
+}
+
+function angleText(state) {
+  if (!state || !state.angle_ok) return '読めない';
+  return Number(state.angle_deg).toFixed(1) + '°';
+}
+
+// 格納／展開しているか（状態の帯の小さな言葉）
+function posText(state) {
+  if (!state) return '';
+  if (state.stowed) return '格納している';
+  if (state.deployed) return '展開している';
+  return '';
+}
+
+// 測定の流れの欄を出すか（流れの間・結果がある・格納の確かめ待ち／確かめ済み）
+function showMeasCard(state) {
+  if (!state) return false;
+  if (isMeasuring(state)) return true;
+  if (state.meas && state.meas.result) return true;
+  return !!(state.stow_confirm_wait || state.stow_confirmed);
+}
+
+// 最初に状態を受けたとき、予備の操作と基準合わせを開くか（基準合わせが済んでいない）
+function shouldOpenCalFolds(state) {
+  return !!state && state.calibrated === false;
+}
+
+function liftLinkWord(value) {
+  if (value === true) return 'つながっている';
+  if (value === false) return '切れ';
+  return '分からない';
+}
+
+// 見出しの昇降部の印
+function liftBadgeText(state) {
+  const link = state ? state.link : null;
+  let text = '昇降部 ' + liftLinkWord(link);
+  if (link === true) {
+    if (state.out === true) text += '・腕が出ていると覚えている';
+    else if (state.out === false) text += '・腕は格納と覚えている';
+  }
+  return text;
+}
+
 /* --- DOM の結び付け（ブラウザだけ） --- */
 
 let lastState = null;
 let lastEquipKey = null;  // チェックへ書き写した配信の equip（人が触っている途中では書き換えない）
+let foldsInitialized = false;  // 折りたたみを最初に開くかを決めたか（その後は人の開け閉めを上書きしない）
 
 function setText(id, text) {
   const el = document.getElementById(id);
@@ -365,11 +452,21 @@ function render(state) {
   setText('stCal', state.calibrated ? '済んでいる' : '済んでいない');
   setText('stLiftLink', triText(state.link));
   setText('stLiftOut', triText(state.out));
-  const stopbar = document.getElementById('stopbar');
-  if (stopbar) {
-    stopbar.textContent = state.reason && state.reason !== 'NONE' ? reasonText(state.reason) : '';
-    stopbar.className = 'stopbar' + (state.reason && state.reason !== 'NONE' ? ' ng' : '');
+  // 状態の帯（§5.1）
+  setText('stateText', stateText(state));
+  setText('posText', posText(state));
+  setText('angleText', angleText(state));
+  const fill = document.getElementById('angleFill');
+  if (fill) fill.style.width = angleFillPercent(state) + '%';
+  const band = document.getElementById('statusBand');
+  if (band) {
+    const kind = statusKind(state);
+    band.className = 'statusband' + (kind ? ' ' + kind : '');
   }
+  const faultLine = document.getElementById('faultLine');
+  if (faultLine) faultLine.hidden = !needsClear(state);
+  setText('faultReason', reasonText(state.reason));
+  setText('calSummary', state.calibrated ? '済んでいる' : '済んでいない');
   const precheck = document.getElementById('precheckNote');
   if (precheck) {
     precheck.textContent = state.precheck_failed ? '昇降部が腕を覚えていない（昇降部に繋がっていないと起こせません）' : '';
@@ -377,7 +474,19 @@ function render(state) {
   }
   const liftBadge = document.getElementById('bLift');
   if (liftBadge) {
-    liftBadge.textContent = '昇降部 link ' + triText(state.link) + ' / out ' + triText(state.out);
+    liftBadge.textContent = liftBadgeText(state);
+    liftBadge.className = 'badge' + (state.link === true ? ' ok' : (state.link === false ? ' ng' : ''));
+  }
+  const measCard = document.getElementById('measCard');
+  if (measCard) measCard.hidden = !showMeasCard(state);
+  if (!foldsInitialized) {
+    foldsInitialized = true;
+    if (shouldOpenCalFolds(state)) {
+      for (const id of ['foldSpare', 'foldCal']) {
+        const el = document.getElementById(id);
+        if (el) el.open = true;
+      }
+    }
   }
   const pcBadge = document.getElementById('bPc');
   if (pcBadge) {
@@ -397,7 +506,7 @@ function render(state) {
   setText('measTipClear', meas.tip_clear === undefined ? '—' : (meas.tip_clear ? '上がっています' : '下がったまま'));
   setText('measTouch', measTouchText(state.meas_touch));
   setText('measTouched', measTouchedText(meas.touched));
-  setText('stowConfirmed', stowConfirmedText(state));
+  setText('stowConfirmed', state.stow_confirmed || state.stow_confirm_wait ? stowConfirmedText(state) : '');
   // ファームの更新中（§15.5）は画面の上に「更新中」を出し、操作のボタンを無効にする。
   // failed なら文言を出して元に戻す
   const updateNote = document.getElementById('updateNote');
@@ -420,13 +529,13 @@ function render(state) {
   const measNote = document.getElementById('measNote');
   if (measNote) {
     measNote.textContent = isMeasuring(state)
-      ? '測定の流れの間は、ドラムと先端のボタンは押せません（止める・非常停止は受け付けます）。'
+      ? '本システムが測定の流れを行っています。ドラムと先端のボタンは押せません（止める・非常停止は受け付けます）。'
       : '';
     measNote.className = 'stopbar' + (isMeasuring(state) ? ' warn' : '');
   }
   // 先端の欄（§12.5）。tip_drive オフならボタンを押せなくする
   const tip = state.tip || {};
-  setText('tipState', tip.dir || '止まっている');
+  setText('tipState', tip.dir === 'up' ? '上げている' : (tip.dir === 'down' ? '下げている' : '止まっている'));
   setText('stTipContact', tipContactText(tip.contact));
   setText('stTipRange', tipRangeText(tip.range_mm));
   setText('stTipSteps', String(tip.steps === undefined ? '—' : tip.steps));
@@ -498,7 +607,7 @@ function initDom() {
     ws.addEventListener('open', () => {
       const badge = document.getElementById('bWs');
       if (badge) badge.className = 'badge ok';
-      setText('bWs', '接続中');
+      setText('bWs', '画面 つながっている');
       pingSender.start();
     });
     ws.addEventListener('close', () => {
@@ -506,7 +615,7 @@ function initDom() {
       holdSender.stop();
       const badge = document.getElementById('bWs');
       if (badge) badge.className = 'badge ng';
-      setText('bWs', '接続切れ（つなぎ直しています）');
+      setText('bWs', '画面 切れ（つなぎ直しています）');
       setTimeout(connect, RECONNECT_MS);
     });
     ws.addEventListener('message', (event) => {
@@ -559,6 +668,15 @@ function initDom() {
   hold('jogDown', 'jog', 'stow');
   hold('tipUp', 'tip', 'up');
   hold('tipDown', 'tip', 'down');
+
+  // 予備の操作の折りたたみを閉じたら、押している途中でも止める（§5.1）
+  const spare = document.getElementById('foldSpare');
+  if (spare) spare.addEventListener('toggle', () => {
+    if (!spare.open) {
+      holdSender.stop();
+      for (const el of spare.querySelectorAll('.held')) el.classList.remove('held');
+    }
+  });
 }
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
@@ -581,5 +699,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isUpdateFrame, updateText, applyUpdatePhase, isUpdatingNow,
     HoldSender, PingSender, attachHoldButton,
     triText, boolText, reasonText,
+    STATE_TEXT, stateText, needsClear, statusKind, angleFillPercent, angleText,
+    posText, showMeasCard, shouldOpenCalFolds, liftBadgeText,
   };
 }
