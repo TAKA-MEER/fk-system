@@ -701,6 +701,23 @@ def test_cancel_mid_deploy_waits_for_deployed_then_stows():
     assert w.arm.stops == 0
     assert any(p == "deploy" for p, _ in w.arm.gotos)
 
+def test_cancel_right_after_deploy_goto_with_stale_status():
+    w = PW()
+    w.enter()
+    w.start()
+    # goto deploy を出した直後。この周期の status は配信遅れで stowed・IDLE のまま。
+    w.run(lambda: w.worker._phase == "DEPLOY" and w.worker._arm_sent)
+    w.arm.stowed = True
+    w.arm.state = "IDLE"
+    w.arm.deployed = False
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert any(p == "deploy" for p, _ in w.arm.gotos)
+    assert w.arm.gotos[-1][0] == "stow"      # 即 CANCELLED ではなく格納の流れを通った
+    assert w.arm.stowed is True
+    assert w.arm.state != "MOVING"            # 結果の時点で腕は格納して止まっている
+
 def test_cancel_mid_measure_never_result_times_out():
     p = core.Params(witness_measure_timeout_ms=1000.0)
     w = PW(params=p)
