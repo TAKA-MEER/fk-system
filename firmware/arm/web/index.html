@@ -7,46 +7,55 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<!-- 並びは DetailedDesign-arm.md §5.1 -->
 <header>
   <span class="title">腕（アーム）</span>
-  <span class="badge" id="bWs"><span class="dot"></span><span>接続 —</span></span>
-  <span class="badge" id="bLift"><span>昇降部 —</span></span>
-  <span class="badge" id="bPc"><span>本システム —</span></span>
+  <span class="badge" id="bWs"><span class="dot"></span><span>画面 —</span></span>
+  <span class="badge" id="bLift">昇降部 —</span>
+  <span class="badge" id="bPc">本システム —</span>
 </header>
 <main>
   <div class="equipbar" id="equipBanner" hidden></div>
   <div class="stopbar" id="updateNote" hidden></div>
-  <section class="card">
-    <h2><span>操作</span><span class="st" id="opState">—</span></h2>
-    <div class="btnrow">
-      <button class="primary" id="btnDeploy">展開</button>
-      <button class="primary" id="btnStow">格納</button>
-      <button id="btnStop">止める</button>
+
+  <!-- 状態の帯 -->
+  <section class="statusband" id="statusBand">
+    <div class="stateline">
+      <span class="statetext" id="stateText">—</span>
+      <span class="posline" id="posText"></span>
     </div>
-    <div class="sub">押している間だけ動く（予備）</div>
-    <div class="btnrow">
-      <button class="hold" id="holdRaise">起こす</button>
-      <button class="hold" id="holdStow">格納する</button>
+    <div class="angleline">
+      <span class="anglebig" id="angleText">—</span>
+      <div class="gauge" aria-hidden="true">
+        <div class="gaugefill" id="angleFill"></div>
+        <div class="gaugemark" style="left: 90%"><span>展開 90°</span></div>
+      </div>
     </div>
-    <div class="sub">寸動（押している間だけ。基準合わせ用）</div>
-    <div class="btnrow">
-      <button class="hold" id="jogUp">寸動 ↑</button>
-      <button class="hold" id="jogDown">寸動 ↓</button>
-    </div>
-    <div class="btnrow danger">
-      <button id="btnEstop">非常停止</button>
+    <div class="faultline" id="faultLine" hidden>
+      <span class="faultreason" id="faultReason"></span>
       <button id="btnClear">解除</button>
     </div>
-    <div class="stopbar" id="stopbar"></div>
+    <div class="stopbar" id="precheckNote"></div>
   </section>
 
+  <!-- 主な操作 -->
+  <section class="card">
+    <div class="mainops">
+      <button class="primary big" id="btnDeploy">展開</button>
+      <button class="primary big" id="btnStow">格納</button>
+      <button class="big stopbtn" id="btnStop">止める</button>
+    </div>
+    <div class="stopbar" id="measNote"></div>
+  </section>
+
+  <!-- 先端 -->
   <section class="card" id="tipCard">
     <h2><span>先端</span><span class="st" id="tipState">—</span></h2>
-    <div class="sub">押している間だけ動く（↑ 先端を上げる・↓ 先端を下げる）</div>
     <div class="btnrow">
       <button class="hold" id="tipUp">↑ 上げる</button>
       <button class="hold" id="tipDown">↓ 下げる</button>
     </div>
+    <div class="sub">押している間だけ動く</div>
     <dl class="stat">
       <div><dt>接触</dt><dd id="stTipContact">—</dd></div>
       <div><dt>距離</dt><dd id="stTipRange">—</dd></div>
@@ -55,27 +64,43 @@
     <div class="stopbar" id="tipNote"></div>
   </section>
 
-  <section class="card">
-    <h2><span>本システムからの指示と測定の流れ</span></h2>
-    <div class="sub">本システムが測定の流れを行っているときは、ドラムと先端のボタンは押せなくなります。止める・非常停止は受け付けます。</div>
-    <dl class="stat">
+  <!-- 測定の流れ（流れの間・結果があるとき・格納の確かめのときだけ出す） -->
+  <section class="card" id="measCard" hidden>
+    <h2><span>本システムからの測定の流れ</span></h2>
+    <dl class="stat main">
       <div><dt>工程</dt><dd id="measPhase">—</dd></div>
       <div><dt>結果</dt><dd id="measResult">—</dd></div>
       <div><dt>理由</dt><dd id="measReason">—</dd></div>
+    </dl>
+    <div class="stowconfirm" id="stowConfirmed"></div>
+    <dl class="stat small">
       <div><dt>始めの高さ</dt><dd id="measStart">—</dd></div>
       <div><dt>下げた量</dt><dd id="measLowered">—</dd></div>
       <div><dt>接触で下げた歩数</dt><dd id="measTipSteps">—</dd></div>
       <div><dt>指示の id</dt><dd id="measId">—</dd></div>
       <div><dt>先端</dt><dd id="measTipClear">—</dd></div>
-      <div><dt>当てる</dt><dd id="measTouch">—</dd></div>
       <div><dt>当てたか</dt><dd id="measTouched">—</dd></div>
-      <div><dt>格納の確かめ</dt><dd id="stowConfirmed">—</dd></div>
     </dl>
-    <div class="stopbar" id="measNote"></div>
+    <div class="sub" id="measTouch"></div>
   </section>
 
-  <section class="card">
-    <h2><span>基準合わせ</span></h2>
+  <!-- 折りたたみ -->
+  <details class="card fold" id="foldSpare">
+    <summary>予備の操作（押している間だけ動く・寸動）</summary>
+    <div class="sub">押している間だけ動く</div>
+    <div class="btnrow">
+      <button class="hold" id="holdRaise">起こす</button>
+      <button class="hold" id="holdStow">格納する</button>
+    </div>
+    <div class="sub">寸動（最小の出力。基準合わせ用）</div>
+    <div class="btnrow">
+      <button class="hold" id="jogUp">寸動 ↑</button>
+      <button class="hold" id="jogDown">寸動 ↓</button>
+    </div>
+  </details>
+
+  <details class="card fold" id="foldCal">
+    <summary>基準合わせ <span class="st" id="calSummary"></span></summary>
     <div class="btnrow">
       <button id="btnCalStow">今を格納位置にする</button>
       <button id="btnCalLevel">今を水平にする</button>
@@ -85,10 +110,10 @@
       <input type="number" id="stowAngle" step="1" value="30" inputmode="decimal">
     </div>
     <div class="sub" id="calNote">格納位置は格納位置のスイッチが押されているときだけ保存できます（格納位置のスイッチを「付いている機器」でオフにしているときは、押されていなくても保存します。格納位置にあることを目で確かめてから押してください）。</div>
-  </section>
+  </details>
 
-  <section class="card">
-    <h2><span>付いている機器</span></h2>
+  <details class="card fold" id="foldEquip">
+    <summary>付いている機器</summary>
     <div class="sub">いまのハードウェアに付いている機器だけにチェックを入れる。オフにした機器の判定は外れる。</div>
     <div class="equiprows">
       <label><input type="checkbox" id="eq_stow_sw"> 格納位置のスイッチ</label>
@@ -101,10 +126,10 @@
       <button class="primary" id="btnEquip">切り替える</button>
     </div>
     <div class="stopbar" id="equipNote"></div>
-  </section>
+  </details>
 
-  <section class="card">
-    <h2><span>状態</span></h2>
+  <details class="card fold" id="foldDetail">
+    <summary>詳しい状態</summary>
     <dl class="stat">
       <div><dt>状態</dt><dd id="stState">—</dd></div>
       <div><dt>角度</dt><dd id="stAngle">—</dd></div>
@@ -119,9 +144,12 @@
       <div><dt>格納</dt><dd id="stStowed">—</dd></div>
       <div><dt>展開</dt><dd id="stDeployed">—</dd></div>
     </dl>
-    <div class="stopbar" id="precheckNote"></div>
-  </section>
+  </details>
 </main>
+<!-- 非常停止は画面の下に貼り付けて常に見せる -->
+<footer class="estopbar">
+  <button id="btnEstop">非常停止</button>
+</footer>
 <script src="app.js"></script>
 </body>
 </html>

@@ -353,3 +353,68 @@ test('タイマを渡さないときも、setInterval を大域の関数とし�
     globalThis.clearInterval = origClear;
   }
 });
+
+/* --- 画面の並び（DetailedDesign-arm §5.1） --- */
+
+test('状態の帯の言葉（IDLE で格納していれば格納位置で待機・知らない値はそのまま）', () => {
+  assert.equal(app.stateText({state: 'IDLE', stowed: true}), '格納位置で待機');
+  assert.equal(app.stateText({state: 'IDLE', stowed: false}), '止まっている');
+  assert.equal(app.stateText({state: 'MOVING'}), '動いている');
+  assert.equal(app.stateText({state: 'FAULT'}), '止まりました（解除が要ります）');
+  assert.equal(app.stateText({state: 'ESTOP'}), '非常停止中（解除が要ります）');
+  assert.equal(app.stateText({state: 'WHAT'}), 'WHAT');
+  assert.equal(app.stateText(null), '—');
+});
+
+test('解除は FAULT・ESTOP の間だけ出す', () => {
+  assert.equal(app.needsClear({state: 'FAULT'}), true);
+  assert.equal(app.needsClear({state: 'ESTOP'}), true);
+  for (const s of ['BOOT', 'IDLE', 'PRECHECK', 'MOVING', 'HOLD']) {
+    assert.equal(app.needsClear({state: s}), false, s);
+  }
+  assert.equal(app.needsClear(null), false);
+});
+
+test('状態の帯の色の種類', () => {
+  assert.equal(app.statusKind({state: 'FAULT'}), 'fault');
+  assert.equal(app.statusKind({state: 'ESTOP'}), 'fault');
+  assert.equal(app.statusKind({state: 'MOVING'}), 'moving');
+  assert.equal(app.statusKind({state: 'PRECHECK'}), 'moving');
+  assert.equal(app.statusKind({state: 'IDLE'}), 'ready');
+  assert.equal(app.statusKind({state: 'HOLD'}), 'ready');
+  assert.equal(app.statusKind({state: 'BOOT'}), '');
+});
+
+test('角度の棒は 0〜100 % に収め、読めなければ 0', () => {
+  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 45.5}), 45.5);
+  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: -3}), 0);
+  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 120}), 100);
+  assert.equal(app.angleFillPercent({angle_ok: false, angle_deg: 50}), 0);
+  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 'x'}), 0);
+  assert.equal(app.angleText({angle_ok: true, angle_deg: 30}), '30.0°');
+  assert.equal(app.angleText({angle_ok: false}), '読めない');
+});
+
+test('測定の流れの欄は流れの間・結果がある・格納の確かめのときだけ出す', () => {
+  assert.equal(app.showMeasCard({meas: {phase: 'idle'}}), false);
+  assert.equal(app.showMeasCard({meas: {phase: 'lower'}}), true);
+  assert.equal(app.showMeasCard({meas: {phase: 'idle', result: 'done'}}), true);
+  assert.equal(app.showMeasCard({meas: {phase: 'idle'}, stow_confirm_wait: true}), true);
+  assert.equal(app.showMeasCard({meas: {phase: 'idle'}, stow_confirmed: true}), true);
+  assert.equal(app.showMeasCard({}), false);
+  assert.equal(app.showMeasCard(null), false);
+});
+
+test('基準合わせが済んでいなければ最初に予備の操作と基準合わせを開く', () => {
+  assert.equal(app.shouldOpenCalFolds({calibrated: false}), true);
+  assert.equal(app.shouldOpenCalFolds({calibrated: true}), false);
+  assert.equal(app.shouldOpenCalFolds({}), false);
+});
+
+test('見出しの昇降部の印は言葉で出す', () => {
+  assert.equal(app.liftBadgeText({link: true, out: true}), '昇降部 つながっている・腕が出ていると覚えている');
+  assert.equal(app.liftBadgeText({link: true, out: false}), '昇降部 つながっている・腕は格納と覚えている');
+  assert.equal(app.liftBadgeText({link: true, out: null}), '昇降部 つながっている');
+  assert.equal(app.liftBadgeText({link: false, out: true}), '昇降部 切れ');
+  assert.equal(app.liftBadgeText({link: null}), '昇降部 分からない');
+});
