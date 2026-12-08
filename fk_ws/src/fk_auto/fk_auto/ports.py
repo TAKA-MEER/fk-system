@@ -141,10 +141,15 @@ class LiftPort(ABC):
     def stop(self) -> None:
         """昇降機を止める（Runner は今のところ使わない。口の抽象として持つ）。"""
 
-    def goto(self, target_mm: float) -> None:
+    def goto(self, target_mm: float, new: bool = False) -> None:
         """昇降機を目標の高さへ動かす指示を出す（WP-WIT-02 の本物。既定は何もしない）。
 
-        呼ばれている間、送り続け、着いたら呼ばない（Runner が下げるのと同じ作り）。
+        昇降機の口の ``goto`` の決まり（DetailedDesign-panel.md §2.2）:
+        ``goto(target)`` は同じ行き先なら、結果（着いた・着かなかった）が出たあとも
+        新しい指示にしない（結果をそのまま返す。呼び続けてよい）。行き先が変わったとき・
+        ``stop()`` のあと・明示的に ``goto(target, new=True)`` で呼ばれたときだけ
+        新しい指示（新しい ``press``）にする。上げ戻し・上げ直しは、その意図の
+        最初の 1 回だけ ``new=True`` で出す。
         """
         pass
 

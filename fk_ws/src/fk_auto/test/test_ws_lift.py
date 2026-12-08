@@ -602,6 +602,85 @@ def test_stop_during_lowering_releases_owner():
 # goto（WP-WIT-02。hve protocol-modules §2.2）
 # ---------------------------------------------------------------------------
 
+class _FakeConn:
+    """送ったものを受ける偽の接続（ネットワーク無し）。"""
+
+    def __init__(self):
+        self.sent = []
+
+    def send_text(self, text):
+        self.sent.append(text)
+
+
+def _port_no_network():
+    """WsLiftPort をネットワーク無しで作る（スレッドを起こさない）。"""
+    import threading as _threading
+    port = WsLiftPort.__new__(WsLiftPort)
+    port._host, port._port = "127.0.0.1", 1
+    port._period_ms = 100.0
+    port._stale_ms = 500.0
+    port._speed = 100
+    port._goto_speed = 40
+    port._lock = _threading.Lock()
+    port._state, port._state_ms = None, None
+    port._lowering = False
+    port._last_lower_call_ms = 0.0
+    port._press = 0
+    port._press_active = False
+    port._last_hold_ms = 0.0
+    port._goto_target = None
+    port._goto_press = None
+    port._goto_active = False
+    port._goto_result = None
+    port._closed = False
+    return port
+
+
+def _state_arrived(press, target=1000.0):
+    return {"t": "state", "bottom": False,
+            "goto": {"by": "fk", "press": press, "target_mm": target,
+                     "status": "ARRIVED", "reason": "NONE"}}
+
+
+def test_ws_lift_goto_same_destination_preserves_arrived_no_new_press():
+    """毎周期 goto(同じ行き先) → ARRIVED → また goto(同じ行き先) でも結果を保ち、新しい press を送らない。"""
+    port = _port_no_network()
+    conn = _FakeConn()
+    port.goto(1000.0)
+    assert port.goto_status() is None
+    port._update_goto_result(_state_arrived(1))
+    assert port.goto_status() == "ARRIVED"
+    # 状態が ARRIVED のあと、毎周期 goto(同じ行き先) を呼んでも press は増えず、送らない
+    port.goto(1000.0)
+    port.goto(1000.0)
+    assert port.goto_status() == "ARRIVED"
+    port._maybe_send(conn, _state_arrived(1))
+    assert conn.sent == []
+    # new=True なら新しい press で結果は None に戻り、送る
+    port.goto(1000.0, new=True)
+    assert port.goto_status() is None
+    import json as _json
+    port._last_hold_ms = 0.0
+    port._maybe_send(conn, _state_arrived(1))
+    assert len(conn.sent) == 1
+    assert _json.loads(conn.sent[0]) == {"t": "goto", "press": 2, "target_mm": 1000, "speed": 40}
+    # 行き先を変えると新しい press
+    port.goto(1200.0)
+    assert port.goto_status() is None
+    port._update_goto_result(_state_arrived(3, 1200.0))
+    assert port.goto_status() == "ARRIVED"
+    port.goto(1200.0)
+    assert port.goto_status() == "ARRIVED"
+    # stop() のあとの同じ行き先は新しい press
+    port.stop()
+    port.goto(1200.0)
+    assert port.goto_status() is None
+    port._last_hold_ms = 0.0
+    port._maybe_send(conn, _state_arrived(3, 1200.0))
+    assert len(conn.sent) == 2
+    assert _json.loads(conn.sent[-1])["press"] == 4
+
+
 def test_goto_status_from_state_discriminates_by_and_press():
     """自分の goto の結果だけを返す。別人の goto と取り違えない（WP-ARM-05）。"""
     from fk_auto.ws_lift import goto_status_from_state
