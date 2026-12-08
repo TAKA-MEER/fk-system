@@ -100,6 +100,8 @@ class PanelWorker(ArmPort):
         self._paused = False
         self._paused_emitted = False
         self._resume_lift_pending = False
+        # 点ごとの上げ直し（§3。TURN_FRONT の頭）
+        self._point_raise_pending = False
         self._cancel_pending = False
         # 止まった理由を外から読める（ArmResult の reason は arm_stuck のまま）
         self._halt_reason = ""
@@ -174,6 +176,7 @@ class PanelWorker(ArmPort):
         self._paused = False
         self._paused_emitted = False
         self._resume_lift_pending = False
+        self._point_raise_pending = False
         self._skip_unreachable()
         self._enter("ALIGN")
         return True
@@ -341,7 +344,9 @@ class PanelWorker(ArmPort):
         if command in (core.CMD_PANEL_LIFT_UP, core.CMD_PANEL_LIFT_RESUME):
             if self._lift is None:
                 return False
-            self._lift.goto(kw["target_mm"])
+            # 昇降機の口の goto の決まり（§2.2）: その意図の最初の 1 回だけ new=True。
+            # _lift_sent が False の間が最初の 1 回（段に入ると False に戻る）。
+            self._lift.goto(kw["target_mm"], new=not self._lift_sent)
             self._lift_sent = True
             return True
         if command in (core.CMD_PANEL_DEPLOY, core.CMD_PANEL_STOW):
@@ -409,6 +414,7 @@ class PanelWorker(ArmPort):
         self._stow_side_yaw = None
         self._cancel_pending = False
         self._resume_lift_pending = False
+        self._point_raise_pending = False
 
     def _finish(self, result: str, reason: str = "") -> None:
         self._queue_result(result, reason)
@@ -701,9 +707,43 @@ class PanelWorker(ArmPort):
             if not self._emit(core.CMD_PANEL_STOW, pos="stow"):
                 self._halt(self._gate_reason or "gate")
 
+    def _point_raise(self, s) -> bool:
+        """点ごとの上げ直し（§3）。True なら上げ直しの最中で旋回しない。
+
+        1 点を測り終えて次の点へ向く前（TURN_FRONT の頭）に、昇降機の高さが
+        ``raise_mm - witness_height_tol_mm / 2`` より下なら ``raise_mm`` へ上げ直す
+        （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。
+        """
+        cur = s.lift.height_mm if s.lift is not None else None
+        if cur is None:
+            self._halt("lift_height_unreadable")
+            return True
+        if self._raise_mm is None:
+            return False
+        if not self._point_raise_pending:
+            if cur >= self._raise_mm - self.p.witness_height_tol_mm / 2.0:
+                return False
+            self._point_raise_pending = True
+        # 上げ直しを出し続けて ARRIVED を待つ（最初の 1 回は _emit が new=True を出す）
+        if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+            self._halt(self._gate_reason or "gate")
+            return True
+        st = self._lift.goto_status() if self._lift is not None else None
+        if st == "ARRIVED":
+            self._lift_sent = False
+            self._point_raise_pending = False
+            return True   # 次の step で旋回へ（この step は上げ直しで終わる）
+        if st in ("NOT_ARRIVED", "PREEMPTED"):
+            self._lift_sent = False
+            self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
+            return True
+        return True
+
     def _do_turn_front(self, s):
         if self._resume_lift_pending:
             self._resume_lift(s)
+            return
+        if self._point_raise(s):
             return
         self._advance_turn(s, self._facing, "MOVE")
 
