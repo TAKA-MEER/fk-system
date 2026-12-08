@@ -16,25 +16,49 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
 from fk_auto import core
 from fk_auto.ws_lift import WsLiftPort, _WsConnection, lift_status_from_state
 
+# hve の置き場（fk-system の隣。相対で歩く。Windows でも Ubuntu でも同じ）
+# この PC の worktree の置き場（orca/workspaces/...）でも、fk-system と hve-system の
+# 隣同士の置き場（TM/...）でも拾えるように、祖先を上から見て隣を探す
+_HERE = Path(__file__).resolve()
+
+
+def _hve_dir():
+    for anc in _HERE.parents:
+        if (anc / "hve-system" / "tools" / "fake_lift_server.py").exists():
+            return anc / "hve-system"
+        if (anc.parent / "hve-system" / "tools" / "fake_lift_server.py").exists():
+            return anc.parent / "hve-system"
+    return None
+
+
+_HVE_DIR = _hve_dir()
+
 FAKE_CANDIDATES = [
     os.environ.get("FAKE_LIFT_SERVER", ""),
+    os.environ.get("HVE_REPO", "") + "/tools/fake_lift_server.py"
+    if os.environ.get("HVE_REPO") else "",
     "/root/hve-system/tools/fake_lift_server.py",
-    "/home/yisahia787/code/MIRS-Local/TM/hve-system/tools/fake_lift_server.py",
+    str(_HVE_DIR / "tools" / "fake_lift_server.py") if _HVE_DIR else "",
 ]
-HVE_VENV_PYTHON = "/home/yisahia787/code/MIRS-Local/TM/hve-system/.venv/bin/python"
+HVE_VENV_PYTHONS = [
+    str(_HVE_DIR / ".venv" / "bin" / "python"),
+    str(_HVE_DIR / ".venv" / "Scripts" / "python.exe"),
+] if _HVE_DIR else []
 
 
 def _fake_server_python():
     if importlib.util.find_spec("aiohttp") is not None:
         return sys.executable
-    if os.path.exists(HVE_VENV_PYTHON):
-        return HVE_VENV_PYTHON
+    for p in HVE_VENV_PYTHONS:
+        if os.path.exists(p):
+            return p
     return None
 
 
@@ -729,9 +753,11 @@ def test_goto_arrives_and_status_is_recorded():
         threading.Thread(target=cam_loop, daemon=True).start()
         import json as _json
         def going_up():
-            port.goto(1200.0)
+            # target は hve の偽物の上端（LIFT_TOP_MM=1145）以内でなければならない
+            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-24 で 1145 に定めた）
+            port.goto(1100.0)
             st = port.status()
-            return st is not None and st.height_mm is not None and st.height_mm >= 1150.0
+            return st is not None and st.height_mm is not None and st.height_mm >= 1050.0
         assert _wait_until(going_up, timeout_s=25), "goto で上がらない"
         assert _wait_until(lambda: port.goto_status() == "ARRIVED", timeout_s=5), \
             "ARRIVED が goto_status() に出ない"
