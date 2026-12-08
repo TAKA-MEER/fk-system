@@ -1,42 +1,25 @@
 """結合試験の土台。auto_runner と fake_th を 1 つの pytest プロセスの中で別の実行器（別スレッド）に起こし、
 ROS 2（DDS）で通す。ROS_DOMAIN_ID は 78（scripts/test.sh が 10 では回さない）。"""
 import os
-import sys
 import threading
 import time
 
-# ホスト（素の python）で import できるようにする（fk_auto/test/conftest.py と同じ守り）。
-# コンテナでは colcon の install 済みが入っているので、入れても同じ中身に当たる。
-_SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for _p in (_SRC, os.path.join(os.path.dirname(_SRC), "fk_auto")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
 import pytest
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 import math
 
-# ROS 2 の無いホスト（素の python）でも集めるだけはできるようにする。
-# ROS の試験は HAVE_ROS が無いと各 fixture で skip になる（WP-PANEL-02）。
-try:
-    import rclpy
-    from rclpy.executors import SingleThreadedExecutor
-    from rclpy.node import Node
-    from rclpy.parameter import Parameter
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-
-    from fk_msgs.msg import AutoState, Layout, PanelResults
-    from fk_msgs.srv import AutoCommand
-    from fk_auto.auto_runner import AutoRunner
-    from fk_sim.fake_th import FakeThNode
-    from th_system_msgs.srv import MeasureCommand
-
-    HAVE_ROS = True
-except ImportError:
-    HAVE_ROS = False
-
 from fk_auto import core
+from fk_auto.auto_runner import AutoRunner
 from fk_auto.fakes import FakeLift, FakeSs, SsResponse, scene_lug_responder
+from fk_msgs.msg import AutoState, Layout, PanelResults
+from fk_msgs.srv import AutoCommand
+from fk_sim.fake_th import FakeThNode
+from th_system_msgs.srv import MeasureCommand
 
 # 試験は速く回すため、既定より短くする。待つ上限はここから計算する（固定 sleep にしない）
 # stand_margin_m=0.5 は params.yaml と同じ（立ち位置は盤の面から 0.889 m。
@@ -277,9 +260,6 @@ class Harness:
 
 @pytest.fixture(scope='session', autouse=True)
 def ros_context():
-    if not HAVE_ROS:
-        yield
-        return
     assert os.environ.get('ROS_DOMAIN_ID') not in (None, '10'), 'ROS_DOMAIN_ID が実機(10)か未設定'
     rclpy.init()
     yield
@@ -288,8 +268,6 @@ def ros_context():
 
 @pytest.fixture
 def harness():
-    if not HAVE_ROS:
-        pytest.skip('ROS 2 が無いホスト（コンテナで回す）')
     h = Harness()
     yield h
     h.close()
@@ -297,8 +275,6 @@ def harness():
 
 @pytest.fixture
 def make_harness():
-    if not HAVE_ROS:
-        pytest.skip('ROS 2 が無いホスト（コンテナで回す）')
     made = []
 
     def make(**kw):
@@ -312,8 +288,6 @@ def make_harness():
 
 @pytest.fixture
 def harness_v2():
-    if not HAVE_ROS:
-        pytest.skip('ROS 2 が無いホスト（コンテナで回す）')
     h = Harness(fake_version='2')
     yield h
     h.close()

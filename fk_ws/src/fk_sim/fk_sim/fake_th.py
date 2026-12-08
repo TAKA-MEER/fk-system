@@ -208,9 +208,7 @@ class FakeThNode(Node):
             self.model.submit(request.command_id, request.command, now,
                               map_instance_id=request.map_instance_id, x=request.x,
                               y=request.y, yaw=request.yaw,
-                              angle_rad=getattr(request, 'angle_rad', 0.0),
-                              side=getattr(request, 'side', ''),
-                              distance_m=getattr(request, 'distance_m', 0.0))
+                              angle_rad=getattr(request, 'angle_rad', 0.0))
             self.model.advance(now)       # 応答はすぐ返す（サービスの応答。結果は /measure/result）
             replies = [r for r in self.model.drain_replies() if r.command_id == request.command_id]
             self._publish_results()

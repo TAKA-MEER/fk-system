@@ -109,13 +109,6 @@ services:
       ROS_DOMAIN_ID: "78"
       # UDP だけにするプロファイル（sim_hve と同じ。th のファイルは th_src から読む）。
       FASTRTPS_DEFAULT_PROFILES_FILE: /work/fk_ws/sim/th_src/scripts/vibe_measure/fastdds_udp.xml
-      # 腕ありの選び（FK_SIM_ARM=1。WP-PANEL-02）。既定は腕なし（mechanism_bypass: true）
-      FK_SIM_ARM: ${FK_SIM_ARM:-0}
-      FAKE_ARM_PC_PORT: ${FAKE_ARM_PC_PORT:-8930}
-      FAKE_ARM_MOVE_S: ${FAKE_ARM_MOVE_S:-1.0}
-      FAKE_ARM_PHASE_S: ${FAKE_ARM_PHASE_S:-0.3}
-      FAKE_ARM_LOWER_MM: ${FAKE_ARM_LOWER_MM:-100}
-      FAKE_ARM_COVER_COUNT: ${FAKE_ARM_COVER_COUNT:-0}
     volumes:
       - type: bind
         source: ${FK_REPO:?}
@@ -167,34 +160,10 @@ services:
         source install/setup.bash
         set -u
         PARAMS="$$(python3 -c "from ament_index_python.packages import get_package_share_directory; print(get_package_share_directory('fk_bringup'))")/config/params.yaml"
-        if [ "$${FK_SIM_ARM:-0}" = "1" ]; then
-          echo "sim_fk: 腕ありの選び（FK_SIM_ARM=1）。偽物のアームの制御器を起こします"
-          python3 -m fk_sim.fake_arm \
-            --pc-port $${FAKE_ARM_PC_PORT:-8930} \
-            --lift-host 127.0.0.1 --lift-port 18080 \
-            --move-s $${FAKE_ARM_MOVE_S:-1.0} \
-            --phase-s $${FAKE_ARM_PHASE_S:-0.3} \
-            --lower-mm $${FAKE_ARM_LOWER_MM:-100} \
-            --cover-count $${FAKE_ARM_COVER_COUNT:-0} &
-          for i in $$(seq 1 50); do
-            (exec 3<>/dev/tcp/127.0.0.1/$${FAKE_ARM_PC_PORT:-8930}) 2>/dev/null && { exec 3>&- 3<&-; break; }
-            sleep 0.2
-          done
-          sed -i -e 's/^    lift_host:.*/    lift_host: "127.0.0.1"/' \
-                 -e 's/^    lift_port:.*/    lift_port: 18080/' \
-                 -e 's/^    mechanism_bypass:.*/    mechanism_bypass: false/' \
-                 -e 's|^    arm_ctl_host:.*|    arm_ctl_host: "127.0.0.1"|' \
-                 -e "s/^    arm_ctl_port:.*/    arm_ctl_port: $${FAKE_ARM_PC_PORT:-8930}/" \
-                 -e 's|^    diag_dir:.*|    diag_dir: "/tmp/fk_diag"|' \
-                 -e 's/^    diag_map:.*/    diag_map: true/' \
-                 -e 's/^    ss_status_stale_ms:.*/    ss_status_stale_ms: 3000.0/' "$$PARAMS"
-        else
-          echo "sim_fk: 腕なしの選び（既定。mechanism_bypass: true）"
-          sed -i -e 's/^    lift_host:.*/    lift_host: "127.0.0.1"/' \
-                 -e 's/^    lift_port:.*/    lift_port: 18080/' \
-                 -e 's/^    mechanism_bypass:.*/    mechanism_bypass: true/' \
-                 -e 's|^    diag_dir:.*|    diag_dir: "/tmp/fk_diag"|' \
-                 -e 's/^    diag_map:.*/    diag_map: true/' \
-                 -e 's/^    ss_status_stale_ms:.*/    ss_status_stale_ms: 3000.0/' "$$PARAMS"
-        fi
+        sed -i -e 's/^    lift_host:.*/    lift_host: "127.0.0.1"/' \
+               -e 's/^    lift_port:.*/    lift_port: 18080/' \
+               -e 's/^    mechanism_bypass:.*/    mechanism_bypass: true/' \
+               -e 's|^    diag_dir:.*|    diag_dir: "/tmp/fk_diag"|' \
+               -e 's/^    diag_map:.*/    diag_map: true/' \
+               -e 's/^    ss_status_stale_ms:.*/    ss_status_stale_ms: 3000.0/' "$$PARAMS"
         exec ros2 launch fk_bringup fk.launch.py

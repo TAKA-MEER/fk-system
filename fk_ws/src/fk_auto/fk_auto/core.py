@@ -132,15 +132,6 @@ class Params:
     witness_lift_timeout_ms: float = 60000.0
     witness_arm_move_timeout_ms: float = 30000.0
     witness_measure_timeout_ms: float = 120000.0
-    # 自律測定の盤前の作業（DetailedDesign-panel.md §5。WP-PANEL-01 で足した）
-    panel_raise_margin_mm: float = 200.0
-    panel_cover_height_mm: float = 150.0
-    arm_bottom_at_lift_bottom_mm: float = 1700.0
-    panel_align_tol_m: float = 0.03
-    panel_move_tol_m: float = 0.02
-    panel_move_retry_max: int = 2
-    panel_cover_step_m: float = 0.05
-    panel_cover_back_max_m: float = 0.30
 
 
 # ---------------------------------------------------------------------------
@@ -581,62 +572,6 @@ def order_back(panels: Sequence[Panel], current_xy: Tuple[float, float],
         cur = (stands[members[-1].panel_id].x, stands[members[-1].panel_id].y)
         remaining.remove(best_k)
     return result
-
-
-# ---------------------------------------------------------------------------
-# panel_points・point_stand・panel_raise_mm（DetailedDesign-panel.md §1・§3）
-# ---------------------------------------------------------------------------
-
-def panel_points(panel: Panel, side: str = "front", needs_back_flag: bool = False,
-                 center_measured: bool = False,
-                 params: Optional[Params] = None) -> List[Tuple[str, float, float]]:
-    """測る点（§1.2）。訪問ごとの座標 (s, t) の並び（Spec-arm §2 順 7: 中央→手前→奥）。
-    side は front / back。needs_back_flag は needs_back() の結果（正面側で奥の 2 隅を足すか）。
-    center_measured は背面側で、正規側で center を測ったか（測っていなければ先頭に center）。
-    """
-    p = params or Params()
-    d = _depth_m(panel) if panel.depth_measured else p.panel_depth_max_m
-    w_m = panel.front_length_m
-    c = p.corner_inset_m
-    half_t = w_m / 2.0 - c
-    pts = {
-        "center": (-d / 2.0, 0.0),
-        "near_left": (-c, -half_t),
-        "near_right": (-c, half_t),
-        "far_left": (-(d - c), -half_t),
-        "far_right": (-(d - c), half_t),
-    }
-    if side == "back":
-        names = [] if center_measured else ["center"]
-        names += ["near_left", "near_right"]
-    elif not panel.depth_measured:
-        names = ["near_left", "near_right"]
-    elif needs_back_flag:
-        names = ["center", "near_left", "near_right"]
-    else:
-        names = ["center", "near_left", "near_right", "far_left", "far_right"]
-    return [(n, pts[n][0], pts[n][1]) for n in names]
-
-
-def point_stand(s_p: float, t_p: float, arm_reach_m: float,
-                front_approach_min_m: float) -> Optional[Tuple[float, float]]:
-    """点ごとの機体の位置（§1.3）。(s_r, rel_yaw) を返す。届かない点は None。
-    rel_yaw は点への向きを、盤の近い面の外向き n に対する角度で表す。
-    """
-    if abs(t_p) >= arm_reach_m:
-        return None
-    s_r = s_p + math.sqrt(arm_reach_m * arm_reach_m - t_p * t_p)
-    if s_r < front_approach_min_m:
-        return None
-    return (s_r, math.atan2(t_p, s_p - s_r))
-
-
-def panel_raise_mm(panel: Panel, params: Optional[Params] = None) -> float:
-    """「十分に上げる」高さ（§3。昇降機の下端からの位置）。"""
-    p = params or Params()
-    top_m = panel.top_height_m if panel.top_height_m else TOP_HEIGHT_DEFAULT_M
-    return (top_m * 1000.0 + p.panel_cover_height_mm + p.panel_raise_margin_mm
-            - p.arm_bottom_at_lift_bottom_mm)
 
 
 # ---------------------------------------------------------------------------
@@ -2573,14 +2508,6 @@ CMD_ARM_GOTO_STOW = "arm.goto_stow"
 CMD_ARM_MEASURE = "arm.measure"
 CMD_ARM_STOP = "arm.stop"
 CMD_ARM_STOW_CONFIRM = "arm.stow_confirm"  # WAIVER(demo): W-4 格納の確かめ（§8.2）
-# 自律測定の盤前の作業（DetailedDesign-panel.md §4。WP-PANEL-01）。外には出さない関門の中だけの名前。
-CMD_PANEL_TURN = "panel.turn"
-CMD_PANEL_TRANSLATE = "panel.translate"
-CMD_PANEL_LIFT_UP = "panel.lift_up"
-CMD_PANEL_LIFT_RESUME = "panel.lift_resume"
-CMD_PANEL_DEPLOY = "panel.deploy"
-CMD_PANEL_STOW = "panel.stow"
-CMD_PANEL_MEASURE = "panel.measure"
 _MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute", "meas.turn")
 _ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish", CMD_LIFT_STOP, CMD_ARM_STOP)
 _WITNESS_ALWAYS = (CMD_LIFT_STOP, CMD_ARM_STOP)
@@ -2606,21 +2533,6 @@ class WitnessCtx:
     lift_moving: bool = False
     # WAIVER(demo): W-4 格納の確かめの関門が見る段（IDLE か STOW_CONFIRM か。§8.2）
     witness_phase: str = ""
-
-
-@dataclass(frozen=True)
-class PanelCtx:
-    """盤前の作業の関門に、Snapshot だけでは足りない物を渡す（DetailedDesign-panel.md §4）。
-    raise_mm: 「十分に上げる」高さ。side_yaw: 腕を起こす側の向き。target_yaw: 今の点への向き。
-    clearance_result / clearance_age_ms: 直前の範囲の問い合わせの結果と古さ。
-    lift_moving: 昇降機が動いているか。
-    """
-    raise_mm: Optional[float] = None
-    side_yaw: Optional[float] = None
-    target_yaw: Optional[float] = None
-    clearance_result: Optional[str] = None
-    clearance_age_ms: Optional[float] = None
-    lift_moving: bool = False
 
 
 def _witness_th_at_panel(s: Snapshot, p: Params) -> bool:
@@ -2788,103 +2700,8 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
     return GateResult(False, "not_listed")
 
 
-def _panel_th_waiting(s: Snapshot, p: Params) -> bool:
-    """th が座っている（AUTO_MEASURE/WAIT または AT_PANEL/WORKING）で、読める（古くない）。
-    自律測定は AUTO_MEASURE/WAIT のままで盤前の作業を行う（Runner の AT_PANEL は th のモードを
-    変えない。th の meas.turn・meas.translate はどちらでも受ける）。
-    """
-    if s.th is None or not _th_readable(s, p):
-        return False
-    return ((s.th.mode == "AT_PANEL" and s.th.state == "WORKING")
-            or (s.th.mode == "AUTO_MEASURE" and s.th.state == "WAIT"))
-
-
-def _panel_gate(command: str, s: Snapshot, p: Params, ctx: PanelCtx) -> GateResult:
-    """盤前の作業の関門（DetailedDesign-panel.md §4 の表）。th の座っている条件は
-    _panel_th_waiting とする（AUTO_MEASURE/WAIT も通す）。お立会試験と同じ形。"""
-    if command in _ALWAYS_COMMANDS or command in _WITNESS_ALWAYS:
-        return GateResult(True)
-    if command in (CMD_PANEL_TURN, CMD_PANEL_TRANSLATE):
-        if not _th_readable(s, p):
-            return GateResult(False, "state_unreadable")
-        if not _panel_th_waiting(s, p):
-            return GateResult(False, "th_not_at_panel")
-        if not _witness_arm_ok(s, p):
-            return GateResult(False, "arm_link_lost")
-        if s.arm.stowed is True:
-            pass
-        elif (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving
-              and s.arm.tip_clear is True):
-            if not _witness_lift_height_ok(s, p):
-                return GateResult(False, "state_unreadable")
-            if ctx.raise_mm is None or s.lift.height_mm < ctx.raise_mm - p.witness_height_tol_mm:
-                return GateResult(False, "lift_too_low")
-        else:
-            return GateResult(False, "arm_not_stowed")
-        if ctx.lift_moving:
-            return GateResult(False, "lift_moving")
-        return GateResult(True)
-    if command == CMD_PANEL_LIFT_UP:
-        if not _th_readable(s, p):
-            return GateResult(False, "state_unreadable")
-        if not _panel_th_waiting(s, p):
-            return GateResult(False, "th_not_at_panel")
-        if not _witness_arm_ok(s, p):
-            return GateResult(False, "arm_link_lost")
-        if s.arm.stowed is not True:
-            return GateResult(False, "arm_not_stowed")
-        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
-            return GateResult(False, "yaw_mismatch")
-        return GateResult(True)
-    if command == CMD_PANEL_LIFT_RESUME:
-        if not _witness_arm_ok(s, p):
-            return GateResult(False, "arm_link_lost")
-        if not (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving):
-            return GateResult(False, "arm_busy")
-        return GateResult(True)
-    if command == CMD_PANEL_DEPLOY:
-        if not _th_readable(s, p):
-            return GateResult(False, "state_unreadable")
-        if not _panel_th_waiting(s, p):
-            return GateResult(False, "th_not_at_panel")
-        if not _witness_lift_height_ok(s, p):
-            return GateResult(False, "state_unreadable")
-        if ctx.raise_mm is None or abs(s.lift.height_mm - ctx.raise_mm) > p.witness_height_tol_mm:
-            return GateResult(False, "lift_height_mismatch")
-        if not _witness_clear_ok(ctx, p):
-            return GateResult(False, "clearance_not_clear")
-        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
-            return GateResult(False, "yaw_mismatch")
-        return GateResult(True)
-    if command == CMD_PANEL_STOW:
-        if not _th_readable(s, p):
-            return GateResult(False, "state_unreadable")
-        if not _panel_th_waiting(s, p):
-            return GateResult(False, "th_not_at_panel")
-        if not _witness_clear_ok(ctx, p):
-            return GateResult(False, "clearance_not_clear")
-        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
-            return GateResult(False, "yaw_mismatch")
-        return GateResult(True)
-    if command == CMD_PANEL_MEASURE:
-        if not _th_readable(s, p):
-            return GateResult(False, "state_unreadable")
-        if not _panel_th_waiting(s, p):
-            return GateResult(False, "th_not_at_panel")
-        if not _witness_arm_ok(s, p):
-            return GateResult(False, "arm_link_lost")
-        if s.arm.deployed is not True:
-            return GateResult(False, "arm_not_deployed")
-        if s.arm.meas_ready is not True:
-            return GateResult(False, "arm_not_ready")
-        if ctx.target_yaw is None or abs(angle_diff(s.th.yaw, ctx.target_yaw)) > p.witness_turn_tol_rad:
-            return GateResult(False, "yaw_mismatch")
-        return GateResult(True)
-    return GateResult(False, "not_listed")
-
-
 def gate(command: str, snapshot: Snapshot, params: Params = Params(),
-         ctx=None) -> GateResult:
+         ctx: Optional[WitnessCtx] = None) -> GateResult:
     """th への指示と昇降機への命令の関門。通すなら allowed、通さないなら理由キー。
 
     条件が複数欠けたときは、次の順で最初に当たった 1 つを返す。
@@ -2905,11 +2722,6 @@ def gate(command: str, snapshot: Snapshot, params: Params = Params(),
     （DetailedDesign-witness.md §3 の表）。
     """
     s, p = snapshot, params
-    if isinstance(ctx, PanelCtx) or command in (CMD_PANEL_TURN, CMD_PANEL_TRANSLATE,
-                                                  CMD_PANEL_LIFT_UP, CMD_PANEL_LIFT_RESUME,
-                                                  CMD_PANEL_DEPLOY, CMD_PANEL_STOW,
-                                                  CMD_PANEL_MEASURE):
-        return _panel_gate(command, s, p, ctx or PanelCtx())
     if ctx is not None or command in (CMD_WITNESS_START, CMD_WITNESS_TURN, CMD_WITNESS_DONE,
                                       CMD_LIFT_GOTO_UP, CMD_LIFT_GOTO_RESUME, CMD_LIFT_GOTO_HOME,
                                       CMD_ARM_GOTO_DEPLOY, CMD_ARM_GOTO_STOW, CMD_ARM_MEASURE,

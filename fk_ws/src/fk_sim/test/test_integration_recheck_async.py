@@ -8,11 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-
-try:
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-except ModuleNotFoundError:
-    pytest.skip("ROS 2 (rclpy) が無い環境", allow_module_level=True)
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from conftest import Harness, begin, wait_until
 from th_system_msgs.msg import MeasureHeartbeat

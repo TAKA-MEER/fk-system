@@ -84,15 +84,6 @@ auto_runner:
     witness_lift_timeout_ms: 60000.0
     witness_arm_move_timeout_ms: 30000.0
     witness_measure_timeout_ms: 120000.0
-    # 自律測定の盤前の作業（DetailedDesign-panel.md §5。仮の値）
-    panel_raise_margin_mm: 200.0
-    panel_cover_height_mm: 150.0
-    arm_bottom_at_lift_bottom_mm: 1700.0
-    panel_align_tol_m: 0.03
-    panel_move_tol_m: 0.02
-    panel_move_retry_max: 2
-    panel_cover_step_m: 0.05
-    panel_cover_back_max_m: 0.30
     explore_cluster_m: 0.5
     explore_clear_m: 0.95
     explore_min_move_m: 0.5

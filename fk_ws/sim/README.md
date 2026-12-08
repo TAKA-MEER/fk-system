@@ -26,24 +26,9 @@ bash fk_ws/sim/sim_up.sh <記述のパス>  # .yaml で終わるときは記述�
 | `BLENDER` | シーン生成に使う Blender の実行ファイル | Windows のときだけ `C:/Program Files/Blender Foundation/Blender 4.2/blender.exe`。Ubuntu では `~/.local/opt/blender-4.2.2-linux-x64/blender` があればそれ（公式 Linux 版 4.2.2。https://download.blender.org/release/Blender4.2/）。どちらも無ければ失敗。記述に `assets` の `.glb` があるときは要らない（その `.glb` を照合して写す） |
 | `SCENE_OUT_DIR` | 生成物の出力先 | あればそこ。無ければ `visibility: public` は `sim_out/scenes/<名前>/`、`visibility: site` は `<記述のあるフォルダ>/out/<名前>/` |
 | `ROS_DOMAIN_ID` | 78 固定 | — |
-| `FK_SIM_ARM` | 1 のとき腕ありの選び（WP-PANEL-02）。偽物のアームの制御器を `sim_fk` の中で起こして `mechanism_bypass: false`（`arm_ctl_host`／`arm_ctl_port` を偽物へ向ける）。既定 0 は腕なし（今までどおり `mechanism_bypass: true`） | 0 |
-| `FAKE_ARM_PC_PORT` | 偽物のアームの制御器（`fk_sim.fake_arm`）の `/ws/pc` の待ち受け（腕ありの選びのとき。hve の偽物・描画と重ならない） | 8930 |
-| `FAKE_ARM_MOVE_S`／`FAKE_ARM_PHASE_S`／`FAKE_ARM_LOWER_MM`／`FAKE_ARM_COVER_COUNT` | 偽物の値（起こす・格納にかかる秒・測定の段の秒・下げた量で止まる mm・最初の何回 `cover`）。腕ありの選びのときだけ使う | 1.0／0.3／100／0 |
 
 `ROS_DOMAIN_ID=78`・`network_mode: host`・FastDDS は UDP だけ（th の
 プロファイル）。`th_robot` コンテナには触らない。GPU は渡さない。
-
-### 腕ありの選び（`FK_SIM_ARM=1`）
-
-```bash
-FK_SIM_ARM=1 bash fk_ws/sim/sim_up.sh       # 腕あり。既定は腕なし（何も渡さないとき）
-FK_SIM_ARM=1 FAKE_ARM_COVER_COUNT=1 bash fk_ws/sim/sim_up.sh  # 最初の点が cover の流れで通る
-```
-
-腕ありのときは、`sim_fk` の中で偽物のアームの制御器（`fk_sim.fake_arm`。
-`/ws/pc` のサーバ。昇降部は `sim_hve` の偽物（18080）へ `role: arm` で繋ぐ）が立ち上がり、
-`auto_runner` の `mechanism_bypass: false`・`arm_ctl_host: 127.0.0.1`・`arm_ctl_port`
-（`FAKE_ARM_PC_PORT` 既定 8930）で起きる。偽物は `sim_fk` が止まると一緒に止まる（別に止める手続きは要らない）。
 
 ### 何が起きるか
 
@@ -51,7 +36,7 @@ FK_SIM_ARM=1 FAKE_ARM_COVER_COUNT=1 bash fk_ws/sim/sim_up.sh  # 最初の点が 
 | --- | --- | --- |
 | `sim_th` | `fk-sim-stack/th:latest`（`fk_ws/sim/th_src/Dockerfile` から） | `ros2 launch th_bringup gazebo.launch.py sim:=true gui:=false rviz:=false world:=<生成したワールド> robot_x/y/yaw:=<記述の機体の置き場>`。`th_ws` は像の中で `colcon build` 済み（起動でビルドしない） |
 | `sim_hve` | `fk-sim:latest`（ビルド済みの描画の像） | `bash fk_ws/sim/hve_up.sh`。`pose_source: gazebo`（Gazebo の機体の真の位置で描く） |
-| `sim_fk` | `fk_ws-fk_robot:latest`（`fk_ws` の `docker compose build` でできる像） | コンテナ内で `colcon build` して `ros2 launch fk_bringup fk.launch.py`。パラメータは `lift_host: 127.0.0.1`・`lift_port: 18080`・`mechanism_bypass: true`（インストール先の `params.yaml` へ上書き。ホストの物は変えない）。起動前に `fk_ws/scripts/import_th.sh`・`import_ss.sh` で `th_import`・`ss_import` を取り込むこと。`FK_SIM_ARM=1` のときは偽物のアームの制御器（`fk_sim.fake_arm`）を同じコンテナで起こして `mechanism_bypass: false`・`arm_ctl_host`／`arm_ctl_port` を偽物へ向ける（上記「腕ありの選び」） |
+| `sim_fk` | `fk_ws-fk_robot:latest`（`fk_ws` の `docker compose build` でできる像） | コンテナ内で `colcon build` して `ros2 launch fk_bringup fk.launch.py`。パラメータは `lift_host: 127.0.0.1`・`lift_port: 18080`・`mechanism_bypass: true`（インストール先の `params.yaml` へ上書き。ホストの物は変えない）。起動前に `fk_ws/scripts/import_th.sh`・`import_ss.sh` で `th_import`・`ss_import` を取り込むこと |
 | ss | ss-system の `scripts/ss.sh start` | `start --camera-host 127.0.0.1:18000 --lift-host 127.0.0.1:18080`（`ROS_DOMAIN_ID=78` を渡す。ss の起動の作りを写さない） |
 
 シーンの生成物（`world.world`・`scene.glb`・`scene.json`）は

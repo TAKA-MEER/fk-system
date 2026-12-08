@@ -384,10 +384,7 @@ class WitnessRunner:
             if self._lift is None:
                 return False
             target = kw["target_mm"]
-            # 昇降機の口の goto の決まり（DetailedDesign-panel.md §2.2）: その意図の最初の 1 回だけ
-            # new=True。_lift_sent が False の間が最初の 1 回（段に入ると False に戻る）。
-            # 測定の流れのあとの上げ戻し（CMD_LIFT_GOTO_RESUME）も、前の結果を使わない。
-            self._lift.goto(target, new=not self._lift_sent)
+            self._lift.goto(target)
             self._lift_sent = True
             return True
         if command in (core.CMD_ARM_GOTO_DEPLOY, core.CMD_ARM_GOTO_STOW):

@@ -584,38 +584,6 @@ def test_continue_after_measure_raises_lift_first():
     assert w.lift.gotos[-1][0] == 1000.0 or any(g[0] == 1000.0 for g in w.lift.gotos)
 
 
-def test_continue_after_measure_lift_lowered_raises_with_new_goto():
-    # 測定の流れのあとの上げ戻し（CMD_LIFT_GOTO_RESUME）は、前の結果（ARRIVED）を
-    # 使わず新しい goto を出す。昇降機が下がった場面で、続けてから先へ進める。
-    w = Wit()
-    w.arm.measure_outcome = "fault"
-    w.enter()
-    assert w.start().accepted
-    assert w.run_until(lambda: w.wit.phase == "HALT")
-    assert [g[0] for g in w.lift.gotos] == [1000.0]
-    w.lift.height_mm = 985.0   # 測定の流れで下がった（raise 1000 に対して 15 下）
-    w.arm.tip_clear = True     # 人が腕の画面で先端を上げた
-    assert w.wit.continue_().accepted
-    assert w.run_all()
-    assert [g[0] for g in w.lift.gotos[:2]] == [1000.0, 1000.0]  # 上げ戻しの新しい goto
-    assert w.lift.height_mm == 100.0   # 最後に LIFT_HOME で開始高さへ戻る
-    assert w.wit.view().result == "fault" or w.wit.view().phase == "IDLE"
-
-
-def test_lift_goto_resume_emit_is_new_intention():
-    # _emit の CMD_LIFT_GOTO_RESUME（上げ戻し）は、その意図の最初の 1 回で新しい指示にする。
-    # 前の goto が ARRIVED で残っている状態で出すと、新しい goto が記録され結果は None に戻る。
-    w = Wit()
-    w.enter()
-    assert w.start().accepted
-    assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
-    assert w.lift.goto_status() == "ARRIVED" and w.wit._lift_sent is False
-    before = list(w.lift.gotos)
-    assert w.wit._emit(core.CMD_LIFT_GOTO_RESUME, target_mm=1000.0)
-    assert w.lift.gotos == before + [(1000.0, w.lift._now)] or len(w.lift.gotos) == len(before) + 1
-    assert w.lift.goto_status() is None
-
-
 def test_continue_rechecks_gate():
     w = Wit()
     w.enter()
