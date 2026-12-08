@@ -293,6 +293,33 @@ def test_pc_link_loss_aborts_measure():
     assert any(c.get("dir") == "stop" for c in d.sent)
 
 
+def test_pc_link_loss_keeps_tip_down():
+    """PC_LINK でやめても先端は下がったまま tip_clear false（§13.2）。"""
+    d = Drive(_model())
+    d.goto_deploy()
+    d.measure(7)
+    # lower が終わって contact まで進める（先端が下がっている）
+    for _ in range(600):
+        if d.m.meas_phase != "lower":
+            break
+        d.height = max(0.0, d.height - 5.0)
+        d.tick()
+    assert d.m.meas_phase == "contact"
+    d.tick(3)
+    assert d.m.tip_steps > 0
+    # ping の瞬間を 1 秒以上前に巻き戻して advance する（流れが終わる前に切断が効く）
+    steps_before = d.m.tip_steps
+    d.m._last_ping_ms = d.t - 2000.0
+    d.m.advance(d.t)
+    assert d.m.meas_phase == "idle"
+    assert d.m.meas_result == "stopped"
+    assert d.m.tip_steps == steps_before and d.m.tip_steps > 0
+    assert d.m.tip_clear is False
+    # 自分からは上げ戻さない（落ち着いても先端は下がったまま）
+    d.settle(1.0)
+    assert d.m.tip_steps == steps_before and d.m.tip_clear is False
+
+
 def test_measure_rejected_when_not_deployed():
     d = Drive(_model())
     d.feed_lift()
