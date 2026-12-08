@@ -9,6 +9,7 @@
 end_m=0.6・step 0.5・range 3.0 の点が、前面（x=-0.3）から front_m=1.0 の x=-1.3 に出る。
 """
 import math
+import os
 
 from fk_auto import core
 from fk_auto.core import Grid, Panel, Params, Pose
@@ -478,6 +479,88 @@ def test_back_point_rejected_goes_to_remaining_row_end_point():
         ("P002", "SKIPPED", "no_path", "back"),
         ("P001", "SKIPPED", "no_path", "back"),
     ]
+
+
+def test_back_point_on_unknown_cell_is_sent():
+    # (a) 裏側の点のマスが分からないマス（地図の範囲の中）でも meas.goal が出る。
+    # 本物の th は走りながら地図を広げて着く（sim で確認）。帯は無し（裏側は全部分からない）。
+    w = World([WPanel(3.0, -2.0, w=0.8, d=2.0),
+               WPanel(3.0, -1.0, w=0.8, d=2.0),
+               WPanel(3.0, 0.0, w=0.8, d=2.0)])
+    unknown_beyond(w)
+    w.to_select()
+    w.start()
+    w.until(lambda: len(wps_of(w)) >= 2)
+    wps = wps_of(w)
+    assert abs(wps[0].x - 1.0) < 0.05 and abs(wps[0].y - 1.0) < 0.05
+    assert abs(wps[1].x - 5.0) < 0.05 and abs(wps[1].y - 1.0) < 0.05, (wps[1].x, wps[1].y)
+    w.until_phase("FINISH")
+
+
+def test_back_point_is_sent_once_per_visit():
+    # (b) 裏側の点 (5.0,1.0) が断られたあと、別の列の端の見通しの点に着いても
+    # 裏側の点は出ない（訪問ごとに 1 回だけ）。次は残りの見通しの点 (1.0,3.0)
+    # （(1.0,2.5) は試した見通しの点から 0.5 m）が出る。
+    w = World([WPanel(3.0, -2.0, w=0.8, d=2.0),
+               WPanel(3.0, -1.0, w=0.8, d=2.0),
+               WPanel(3.0, 0.0, w=0.8, d=2.0)])
+    unknown_beyond(w)
+    road_band(w)
+    model = w.th.model
+    orig_reject = model._reject_by_state
+
+    def reject(cmd, args):
+        if cmd == "meas.goal" and abs(args.get("x", 0) - 5.0) < 0.05 and abs(args.get("y", 0) - 1.0) < 0.05:
+            return "corner_obstacle"
+        return orig_reject(cmd, args)
+    model._reject_by_state = reject
+    w.to_select()
+    w.start()
+    w.until(lambda: len(wps_of(w)) >= 4)
+    wps = wps_of(w)
+    assert abs(wps[0].x - 1.0) < 0.05 and abs(wps[0].y - 1.0) < 0.05
+    assert abs(wps[1].x - 5.0) < 0.05 and abs(wps[1].y - 1.0) < 0.05
+    assert abs(wps[2].x - 1.0) < 0.05 and abs(wps[2].y - 2.0) < 0.05
+    assert abs(wps[3].x - 1.0) < 0.05 and abs(wps[3].y - 3.0) < 0.05, (wps[3].x, wps[3].y)
+    assert not any(abs(g.x - 5.0) < 0.05 and abs(g.y - 2.0) < 0.05 for g in goals(w))
+    w.until_phase("FINISH")
+
+
+def unknown_from(w, x_from):
+    g = w.th.model.grid
+    data = list(g.data)
+    for row in range(g.height):
+        for col in range(g.width):
+            cx = g.origin_x + (col + 0.5) * g.resolution
+            if cx >= x_from:
+                data[row * g.width + col] = -1
+    w.th.model.grid = Grid(g.resolution, g.origin_x, g.origin_y, g.width, g.height, data,
+                           g.origin_yaw)
+
+
+def test_back_point_outside_map_is_not_sent():
+    # (c) 盤 (8.5,0) の裏側の点は (10.5,1.1) で地図の範囲（x<10.0）の外。
+    # 出ず、次は残りの列の端の見通しの点 (6.5,2.1) へ進む。
+    w = World([WPanel(8.5, 0.0, d=2.0)])
+    unknown_from(w, 9.0)
+    w.to_select()
+    w.start()
+    w.until(lambda: len([g for g in goals(w)
+                         if abs(g.x - 7.111) > 0.05 and abs(g.x - 9.889) > 0.05]) >= 2)
+    wps = [g for g in goals(w) if abs(g.x - 7.111) > 0.05 and abs(g.x - 9.889) > 0.05]
+    assert abs(wps[0].x - 6.5) < 0.05 and abs(wps[0].y + 1.1) < 0.05, (wps[0].x, wps[0].y)
+    assert abs(wps[1].x - 6.5) < 0.05 and abs(wps[1].y + 2.1) < 0.05, (wps[1].x, wps[1].y)
+    assert not any(g.x > 10.0 for g in goals(w))
+    w.until_phase("FINISH")
+
+
+def test_explore_max_goals_default_is_12():
+    # WP-AUTO-33・34 で列の端の点（最大 6 個）と裏側の点が加わり、8 では足りない。
+    assert Params().explore_max_goals == 12
+    here = os.path.dirname(__file__)
+    yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
+    text = open(yml, encoding="utf-8").read()
+    assert "    explore_max_goals: 12\n" in text
 
 
 def test_front_visit_explore_does_not_use_row_end_point():
