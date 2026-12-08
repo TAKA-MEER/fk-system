@@ -654,25 +654,75 @@ def test_cancel_stows_and_cancelled():
     out = w.wait_done()
     assert out[0].result == "CANCELLED"
     assert w.arm.gotos[-1][0] == "stow"
-    stops = [c for c, _ in w.lift.commands if c == "stop"]
-    assert stops == ["stop"]           # 昇降機への stop は 1 回だけ
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
 
-def test_cancel_with_lowered_lift_resumes_then_stows():
+def test_cancel_mid_measure_waits_for_result_without_stop():
     w = PW()
     w.enter()
     w.start()
     w.run(lambda: len(w.arm.measures) >= 1)
     w.lift.height_mm = 700.0           # raise 1000 に対して 700
     w.worker.cancel_work()
-    # 腕の制御器は stop のあと idle へ戻り、先端を上げて tip_clear になる
-    w.run(lambda: w.arm.meas_phase == "idle" and not w.arm.tip_moving)
-    w.arm.tip_clear = True
+    # 腕を止めず、その meas_id の結果を待つ（tip_clear・stowed は偽物の出たままで弄らない）
     out = w.wait_done()
     assert out[0].result == "CANCELLED"
+    assert out[0].points == (("center", "done"),)
     assert w.arm.gotos[-1][0] == "stow"
-    stops = [c for c, _ in w.lift.commands if c == "stop"]
-    assert stops == ["stop"]
     assert w.lift.height_mm >= 980.0   # raise_mm - witness_height_tol_mm 以上まで上がってから格納
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
+
+def test_cancel_mid_measure_cover_records_cover_without_remeasure():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.measure_outcome = "cover"      # 測っている最中に cover になる
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert out[0].points == (("center", "cover"),)
+    assert len(w.arm.measures) == 1     # 下げて測り直さない
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
+
+def test_cancel_mid_deploy_waits_for_deployed_then_stows():
+    w = PW()
+    w.enter()
+    w.start()
+    # 起き上がる途中（goto を出したあと deployed になる前）で中止する
+    w.run(lambda: w.worker._phase == "DEPLOY" and w.arm.state == "MOVING")
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert w.arm.state != "MOVING"      # 中止の結果が出る時点で腕は止まっている
+    assert w.arm.gotos[-1][0] == "stow"
+    assert w.arm.stops == 0
+    assert any(p == "deploy" for p, _ in w.arm.gotos)
+
+def test_cancel_mid_measure_never_result_times_out():
+    p = core.Params(witness_measure_timeout_ms=1000.0)
+    w = PW(params=p)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.never_measure = True
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+
+def test_cancel_mid_measure_fault_halts():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.measure_outcome = "fault"
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "fault"
 
 
 def test_cancel_stow_other_side():
@@ -689,9 +739,9 @@ def test_cancel_stow_other_side():
         if phase == "TURN_STOW" and state["blocked"]:
             w.th.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "CLEAR"}
         w._tick()
-    # 観測を挟みながら進める
+    # 観測を挟みながら進める（起き上がりきってから中止する）
     for _ in range(6000):
-        if w.worker._phase == "DEPLOY":
+        if w.arm.deployed:
             break
         tick_patched()
     w.worker.cancel_work()
@@ -703,6 +753,7 @@ def test_cancel_stow_other_side():
         tick_patched()
     out = got
     assert out[0].result == "CANCELLED"
+    assert out[0].points == ()          # 測定はまだ出していない
 
 
 # ---------------------------------------------------------------------------
