@@ -21,7 +21,7 @@ from fk_auto.ports import (ArmCtlPort, ArmPort, ArmResult, ClearanceResult, Lift
 # 正: th Spec-modes.md SM-3.1.2-120〜-142・th DetailedDesign-measure.md §3.1〜§3.3。
 #
 # 簡略化（段階 A。モデルが持たないもの）:
-# - 状態は WAIT・NAV・ALIGN・BLOCKED・PAUSE だけ。ADJUST（旋回・並進）・AT_PANEL は無い。
+# - 状態は WAIT・NAV・ALIGN・BLOCKED・PAUSE が基本。ADJUST は turn_time_ms・status_lag_ms を付けたときだけ出る。AT_PANEL はある。
 #   meas.translate・set_limits・done は state_not_accepting で拒否する。meas.turn は
 #   AUTO_MEASURE/WAIT で受けて向きを変え DONE を返す（WP-AUTO-20 の見回し用）。
 # - 非常停止・手押し（th §6・Spec-modes §6）は、モードごと ESTOP・CARRY（状態 NONE）で表す。
@@ -49,10 +49,16 @@ class ThModel:
                  stop_and_go_count: int = 0,
                  yaw_blocked_yaw: Optional[float] = None,
                  yaw_blocked_tol_rad: float = 0.1,
-                 turn_time_ms: float = 0):
+                 turn_time_ms: float = 0,
+                 status_lag_ms: float = 0):
         # 旋回の所要時間（WP-WIT-01）。既定 0 は今までどおり次にすぐ終わる。
         # AT_PANEL の ADJUST を見える場面ではこれを長くする。
         self.turn_time_ms = turn_time_ms
+        # 状態の配信の遅れ（WP-PANEL-04）。旋回・並進の DONE を返したあと、state が
+        # ADJUST のまま残る時間。既定 0 は今までどおり結果と状態が同時に変わる。
+        # 本物の th は結果を先に返し、状態（/measure/status）は少し遅れて変わる。
+        self.status_lag_ms = status_lag_ms
+        self._adjust_until: Optional[float] = None   # ADJUST のまま残る期限（status_lag）
         self._pending_turn = None   # (due_ms, command_id, command, angle_rad)
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
@@ -162,9 +168,22 @@ class ThModel:
             _, cid, cmd, angle = pt
             self.yaw = core.wrap_angle(self.yaw + float(angle))
             self._goal_unplannable = False
-            if self.mode == "AT_PANEL":
-                self.state = "WORKING"
+            if self.mode == "AT_PANEL" or self.mode == "AUTO_MEASURE":
+                if self.status_lag_ms > 0:
+                    # 結果は先に返し、状態は ADJUST のまま遅れて配信する（WP-PANEL-04）
+                    self.state = "ADJUST"
+                    self._adjust_until = now_ms + self.status_lag_ms
+                elif self.mode == "AT_PANEL":
+                    self.state = "WORKING"
             self.out_results.append(ThResult(cid, cmd, "DONE", ""))
+        # 状態の配信の遅れが尽きたら、ADJUST から座っている状態へ戻す（WP-PANEL-04）
+        if self._adjust_until is not None and now_ms >= self._adjust_until:
+            self._adjust_until = None
+            if self.state == "ADJUST":
+                if self.mode == "AT_PANEL":
+                    self.state = "WORKING"
+                elif self.mode == "AUTO_MEASURE":
+                    self.state = "WAIT"
         # 通信途絶: 走っている間は PAUSE（-133）。目的地は持ったまま。結果は出さない
         if self.mode == "AUTO_MEASURE" and self.state in RUNNING_STATES and not self.link_ok():
             self._pause()
@@ -348,6 +367,11 @@ class ThModel:
 
     def _reply(self, cid: str, accepted: bool, reason: str = "") -> None:
         self.out_replies.append(ThReply(cid, accepted, reason, self.mode, self.state))
+
+    def _enter_adjust_lag(self) -> None:
+        """DONE を出したあと状態の配信だけ ADJUST のまま残す（WP-PANEL-04）。"""
+        self.state = "ADJUST"
+        self._adjust_until = self._now + self.status_lag_ms
 
     _KNOWN_COMMANDS = ("meas.goal", "meas.reroute", "meas.start", "meas.stop", "meas.abort",
                        "meas.finish", "meas.turn", "meas.translate", "meas.set_limits",
@@ -538,6 +562,8 @@ class ThModel:
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
             self._goal_unplannable = False
+            if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
+                self._enter_adjust_lag()
         elif cmd == "meas.translate":
             # 並進（前後）。向きを変えずにまっすぐ進む（FakeTh.SentCommand で確かめる）。
             dist = float(args.get("distance_m", 0.0))
@@ -545,6 +571,8 @@ class ThModel:
             self.x += sign * math.cos(self.yaw) * dist
             self.y += sign * math.sin(self.yaw) * dist
             self._goal_unplannable = False
+            if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
+                self._enter_adjust_lag()
         elif cmd == "meas.stop":
             if self.mode == "AT_PANEL" and self.state == "ADJUST":
                 # 旋回を打ち切って WORKING へ戻す（進行中の旋回は CANCELLED）。

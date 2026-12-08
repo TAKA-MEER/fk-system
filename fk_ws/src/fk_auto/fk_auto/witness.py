@@ -345,6 +345,19 @@ class WitnessRunner:
             # 「続ける」は止まった段へ戻るので、HALT のときは止まった段を見る
             witness_phase=(self._halted_phase if self._phase == "HALT" else self._phase))
 
+    def _th_adjust_lag(self) -> bool:
+        """関門が通らなかった理由が、th の結果と状態の配信のずれ（WP-PANEL-04）か。
+
+        th は旋回の DONE を返したあと、状態の配信が ADJUST から WORKING へ
+        変わるまで少し遅れる。そのあいだは関門が th_not_at_panel で通らない。
+        止まらずに待つ（出さずに次の周期でもう一度。段の締め切りは効く）。
+        PAUSE・ESTOP などそれ以外の理由では止まる。PanelWorker と同じ判定で、
+        関門の通す条件自体は変えない。
+        """
+        th = self._snap.th
+        return (self._gate_reason == "th_not_at_panel"
+                and th is not None and th.state == "ADJUST")
+
     def _emit(self, command: str, **kw) -> bool:
         """関門（core.gate）を通してから口へ出す。通らなければ False。"""
         if self._phase == "HALT" and command not in ("meas.stop", core.CMD_LIFT_STOP, core.CMD_ARM_STOP):
@@ -616,6 +629,8 @@ class WitnessRunner:
                 self._advance_after_turn(phase)
                 return
             if not self._emit(core.CMD_WITNESS_TURN, angle_rad=angle):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
             return
@@ -651,6 +666,8 @@ class WitnessRunner:
 
     def _do_gap_raise(self, s, cmd: str, target: float, nxt: str) -> None:
         if not self._emit(cmd, target_mm=target):
+            if self._th_adjust_lag():
+                return
             self._halt(self._gate_reason or "gate")
             return
         st = self._lift.goto_status() if self._lift is not None else None
@@ -685,6 +702,8 @@ class WitnessRunner:
         if self._done_sent:
             return
         if not self._emit(core.CMD_WITNESS_DONE):
+            if self._th_adjust_lag():
+                return   # DONE は次の周期でもう一度出す（_do_lift_home が呼び直す）
             self._halt(self._gate_reason or "gate")
             return
         self._enter("DONE")
@@ -713,6 +732,8 @@ class WitnessRunner:
         if not self._arm_sent:
             if not self._emit(core.CMD_ARM_GOTO_DEPLOY if pos == "deploy" else core.CMD_ARM_GOTO_STOW,
                               pos=pos):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
         arm = s.arm
@@ -730,6 +751,8 @@ class WitnessRunner:
         if arm is not None and arm.stow_sw is False and arm.stowed is not True:
             if not self._arm_sent:
                 if not self._emit(core.CMD_ARM_GOTO_STOW, pos="stow"):
+                    if self._th_adjust_lag():
+                        return
                     self._halt(self._gate_reason or "gate")
                     return
             # goto を出したあとは角度で格納位置まで来るのを待つ（fake は move 後に待つ）
@@ -759,6 +782,8 @@ class WitnessRunner:
             return
         if not self._measure_sent:
             if not self._emit(core.CMD_ARM_MEASURE):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
             return

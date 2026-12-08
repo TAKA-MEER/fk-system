@@ -29,10 +29,10 @@ class PW:
     """FakeTh / FakeLift / FakeArmCtl と PanelWorker をまとめて時刻を進める。"""
 
     def __init__(self, params=None, panel=None, x=1.76, y=0.0, yaw=math.pi,
-                 turn_time_ms=0, lift_h=0.0):
+                 turn_time_ms=0, lift_h=0.0, status_lag_ms=0):
         self.p = params or core.Params()
         self.panel = panel or _panel()
-        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms))
+        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms, status_lag_ms=status_lag_ms))
         self.lift = FakeLift(height_mm=lift_h)
         self.arm = FakeArmCtl()
         self.worker = PanelWorker(self.th, self.lift, self.arm,
@@ -336,6 +336,66 @@ def test_five_points_flow(entry):
         -0.22927620321397946,                          # far_right の AIM
         1.800072530008876,                             # TURN_STOW
     ])
+
+
+# ---------------------------------------------------------------------------
+# 5b. th の結果と状態の配信のずれ（WP-PANEL-04）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("entry", ["panel", "auto"])
+def test_five_points_flow_with_status_lag(entry):
+    # th が旋回・並進の DONE を返したあと状態が ADJUST のまま 300 ms 残る偽の th で、
+    # 5 点の一通りが DONE まで通る。遅れの間に旋回・並進を出していないことも縛る。
+    w = PW(turn_time_ms=100.0, status_lag_ms=300.0)
+    w.enter(entry)
+    w.start()
+    got = []
+    lag_ticks = 0          # DONE を受けたのに状態が ADJUST のまま残る周期の数
+    sent_during_lag = 0    # その周期に出した旋回・並進の数
+    for _ in range(6000):
+        before = len(w.th.sent)
+        w._tick()
+        got.extend(w.done())
+        if got:
+            break
+        if w.worker._act_done and w.th.model.state == "ADJUST":
+            lag_ticks += 1
+            sent_during_lag += len(w.th.sent) - before
+    assert got == [ArmResult("P001", "DONE", "",
+                             (("center", "done"), ("near_left", "done"), ("near_right", "done"),
+                              ("far_left", "done"), ("far_right", "done")))]
+    assert lag_ticks > 0        # 本当に遅れの窓を踏んだ（偽の th の遅れが効いている）
+    assert sent_during_lag == 0  # 遅れの間に旋回・並進を出していない
+
+
+@pytest.mark.parametrize("how", ["pause", "estop", "exit"])
+def test_th_not_adjust_halts_during_lag(how):
+    # ADJUST の遅れのあいだに th が PAUSE・ESTOP・IDLE へ変わったら待たずに止まる
+    w = PW(turn_time_ms=100.0, status_lag_ms=300.0)
+    w.enter("panel")
+    w.start()
+    # 最初の旋回の DONE のあと、状態が ADJUST のまま残る所まで進める
+    assert w.run(lambda: w.worker._act_done and w.th.model.state == "ADJUST")
+    if how == "pause":
+        w.th.model.state = "PAUSE"       # th の配信が PAUSE へ変わった
+    elif how == "estop":
+        w.th.model.human_estop()
+    else:
+        w.th.model.human_exit()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "th_not_at_panel"
+
+
+def test_adjust_lag_past_deadline_halts_timeout():
+    # ADJUST のまま締め切りを越えたら止まる（理由 timeout）。遅れは十分に長くする。
+    p = core.Params(witness_turn_timeout_ms=10_000.0, witness_lift_timeout_ms=1_000.0)
+    w = PW(params=p, turn_time_ms=100.0, status_lag_ms=1_000_000.0)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
 
 
 # ---------------------------------------------------------------------------

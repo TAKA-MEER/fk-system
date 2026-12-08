@@ -318,6 +318,19 @@ class PanelWorker(ArmPort):
                              clearance_result=clear_result, clearance_age_ms=age,
                              lift_moving=snap_moving or own_moving)
 
+    def _th_adjust_lag(self) -> bool:
+        """関門が通らなかった理由が、th の結果と状態の配信のずれ（WP-PANEL-04）か。
+
+        th は旋回・並進の DONE を返したあと、状態の配信が ADJUST から WAIT
+        （WORKING）へ変わるまで少し遅れる。そのあいだは関門が th_not_at_panel で
+        通らない。止まらずに待つ（出さずに次の周期でもう一度。段の締め切りは効く）。
+        PAUSE・ESTOP・IDLE などそれ以外の理由では止まる。判定は関門の理由キーと
+        th の state で行い、関門の通す条件自体は変えない。
+        """
+        th = self._snap.th
+        return (self._gate_reason == "th_not_at_panel"
+                and th is not None and th.state == "ADJUST")
+
     def _emit(self, command: str, **kw) -> bool:
         g = core.gate(command, self._snap, self.p, self._make_ctx())
         if not g.allowed:
@@ -469,6 +482,8 @@ class PanelWorker(ArmPort):
             if abs(angle) <= tol:
                 return "done"
             if not self._emit(core.CMD_PANEL_TURN, angle_rad=angle):
+                if self._th_adjust_lag():
+                    return "wait"   # th の状態の配信がまだ ADJUST（WP-PANEL-04）
                 return "halt:" + (self._gate_reason or "gate")
             return "wait"
         if self._act_rejected:
@@ -499,6 +514,8 @@ class PanelWorker(ArmPort):
             if self._tr_sends > 0:
                 self._tr_retries += 1
             if not self._emit(core.CMD_PANEL_TRANSLATE, side=side, distance_m=dist):
+                if self._th_adjust_lag():
+                    return "wait"   # th の状態の配信がまだ ADJUST（WP-PANEL-04）
                 return "halt:" + (self._gate_reason or "gate")
             self._tr_sends += 1
             return "wait"
@@ -639,6 +656,8 @@ class PanelWorker(ArmPort):
 
     def _do_lift_up(self, s):
         if not self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
+            if self._th_adjust_lag():
+                return
             self._halt(self._gate_reason or "gate")
             return
         st = self._lift.goto_status() if self._lift is not None else None
@@ -688,6 +707,8 @@ class PanelWorker(ArmPort):
         if not self._arm_sent:
             cmd = core.CMD_PANEL_DEPLOY if pos == "deploy" else core.CMD_PANEL_STOW
             if not self._emit(cmd, pos=pos):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
         arm = s.arm
@@ -710,6 +731,8 @@ class PanelWorker(ArmPort):
             return
         if not self._arm_sent:
             if not self._emit(core.CMD_PANEL_STOW, pos="stow"):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
 
     def _point_raise(self, s) -> bool:
@@ -735,6 +758,8 @@ class PanelWorker(ArmPort):
             self._point_raise_pending = True
         # 上げ直しを出し続けて ARRIVED を待つ（最初の 1 回は _emit が new=True を出す）
         if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+            if self._th_adjust_lag():
+                return True
             self._halt(self._gate_reason or "gate")
             return True
         st = self._lift.goto_status() if self._lift is not None else None
@@ -800,6 +825,8 @@ class PanelWorker(ArmPort):
                     self._enter("TURN_STOW")
                 return
             if not self._emit(core.CMD_PANEL_MEASURE):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
             return
@@ -851,6 +878,8 @@ class PanelWorker(ArmPort):
             self._resume_lift_pending = False
             return True
         if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+            if self._th_adjust_lag():
+                return True
             self._halt(self._gate_reason or "gate")
             return True
         st = self._lift.goto_status() if self._lift is not None else None
@@ -932,6 +961,8 @@ class PanelWorker(ArmPort):
             cur = s.lift.height_mm if s.lift is not None else None
             if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
                 if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+                    if self._th_adjust_lag():
+                        return
                     self._halt(self._gate_reason or "gate")
                     return
                 st = self._lift.goto_status() if self._lift is not None else None
