@@ -17,9 +17,9 @@ from fk_auto.witness import WitnessRunner
 class Wit:
     """偽の口と WitnessRunner をまとめて時刻を進める。"""
 
-    def __init__(self, params=None, turn_time_ms=0, height=100.0):
+    def __init__(self, params=None, turn_time_ms=0, height=100.0, status_lag_ms=0):
         self.p = params or core.Params()
-        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms))
+        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms, status_lag_ms=status_lag_ms))
         self.lift = FakeLift(height_mm=height)
         self.arm = FakeArmCtl()
         self.auto = Runner(self.th, self.lift, None, None, self.p, command_id_prefix="t")
@@ -249,6 +249,29 @@ def test_run_left_clear():
     v = w.wit.view()
     assert v.result == "done" and v.phase == "IDLE"
     assert w.th.model.state == "IDLE_P"
+
+
+def test_run_with_status_lag():
+    # th が旋回の DONE を返したあと状態が ADJUST のまま 300 ms 残る偽の th で、
+    # お立会試験の一通りが通る（WP-PANEL-04。PanelWorker と同じ形）
+    w = Wit(turn_time_ms=100.0, status_lag_ms=300.0)
+    w.enter()
+    assert w.start().accepted
+    lag_ticks = 0
+    sent_during_lag = 0
+    for _ in range(800):
+        before = len(w.th.sent)
+        w._tick()
+        if w.wit.phase == "IDLE":
+            break
+        if w.wit._turn_done and w.th.model.state == "ADJUST":
+            lag_ticks += 1
+            sent_during_lag += len(w.th.sent) - before
+    assert w.wit.phase == "IDLE"
+    assert "meas.done" in w.th.commands()
+    assert w.wit.view().result == "done"
+    assert lag_ticks > 0         # 本当に遅れの窓を踏んだ（偽の th の遅れが効いている）
+    assert sent_during_lag == 0  # 遅れの間に旋回を出していない
 
 
 def test_run_left_blocked_right_clear():
