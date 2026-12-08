@@ -725,13 +725,19 @@ class FakeLift(LiftPort):
 
     def stop(self) -> None:
         self.commands.append(("stop", self._now))
-        if self._goto_target is not None and self._goto_status is None:
-            self._goto_status = "PREEMPTED"
+        # stop は今の goto を打ち切る。次の同じ行き先の goto は新しい押し始めになる
+        # （本物の WsLiftPort: stop で target を消す。受領したままの成功表示を残さない）。
+        if self._goto_target is not None:
+            self._goto_target = None
+            self._goto_status = None
 
     def goto(self, target_mm: float) -> None:
         target = float(target_mm)
-        if self._goto_target == target and self._goto_status in (None, "ARRIVED"):
-            # 同じ行き先の出し直し（本物が送り続ける）。着いたあとでも状態は変えない。
+        if self._goto_target == target and self._goto_status is None:
+            # 同じ行き先の出し直し（本物が送り続ける）。着いたあとに止めてから
+            # 同じ行き先を出し直した場合は、新しい押し始めとして受け直す。
+            return
+        if self._goto_target == target and self._goto_status == "ARRIVED" and self.height_mm == target:
             return
         self.gotos.append((target, self._now))
         self._goto_target = target
@@ -869,7 +875,8 @@ class FakeArmCtl(ArmCtlPort):
     def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
         self.measures.append((float(range_target_mm), float(lower_max_mm), self._now))
         self.meas_id = measure_id
-        self.meas_result = ""        # 新しい measure は前回の結果を消す（腕の制御器は最後の結果を残すので id で見る）
+        # 前回の meas_result は残す（腕の制御器は「最後の結果」を残し続ける）。
+        # 読む側は meas_id で見分ける。
         self.meas_touched = None
         self.meas_phase = "lower"
         # 前の結果は残す（腕の制御器は「最後の結果」を残し続ける）。id が新しいときだけ読む側が見る
