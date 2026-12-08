@@ -213,7 +213,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `panel_cover_back_max_m` | m | 0.30 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。1 点で下げてよい合計） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
-| `explore_max_goals` | 回 | 8 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
+| `explore_max_goals` | 回 | 12 | 暫定（2026-12-02 に 8。**2026-12-09 に 12**: 列の端の見通しの点〈最大 6 個〉と裏側の点が加わり、8 では境の候補まで届かなかった。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
 | `row_gap_max_m` | m | 0.3 | 暫定（同じ列とみなす隣との隙間） |
 | `footprint_half_m` | m | 0.275 | 先方（th の機体の外形 0.55 m 角の半分。th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md) §3.5）。`stand_blocked` が立ち位置に置く機体の形（正方形）。2026-11-11 に足した |
 | `map_occupied_min` | — | 1 | 暫定（`/map` のマスの値がこれ以上なら塞がっているとみなす。slam_toolbox は 0・100・−1 しか出さないので、0 より大きければ塞がっている。−1（分からない）は塞がっていないとみなす（[-auto.md](DetailedDesign-auto.md) §3 `stand_blocked`）。2026-11-11 に足した） |
