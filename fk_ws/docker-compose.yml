@@ -18,8 +18,9 @@ services:
       - ./ss_import:/root/fk_ws/ss_import
       - ./ss_ref:/root/fk_ws/ss_ref
       # WP-AUTO-05 の試験が hve の偽物（tools/fake_lift_server.py）を起こす。読み取り専用。
-      # 置き場は環境変数 HVE_REPO で渡す（無い環境は既定の自 PC へ。旧 Ubuntu の置き場
-      # /home/yisahia787/... は Docker Desktop の Windows では解決しない）
-      - ${HVE_REPO:-C:/Users/yisah/Documents/code/MIRS-local/TM/hve-system}:/root/hve-system:ro
+      # hve は fk-system の隣（この PC の置き場 C:/Users/yisah/Documents/code/MIRS-local/TM/hve-system）。
+      # 相対パス（compose の目録＝fk_ws から見て ../../hve-system）で渡す。
+      # 置き場が違う環境では HVE_REPO で上書きする。
+      - ${HVE_REPO:-../../hve-system}:/root/hve-system:ro
     stdin_open: true
     tty: true
