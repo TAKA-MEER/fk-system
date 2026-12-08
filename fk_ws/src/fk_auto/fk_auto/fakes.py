@@ -731,13 +731,15 @@ class FakeLift(LiftPort):
             self._goto_target = None
             self._goto_status = None
 
-    def goto(self, target_mm: float) -> None:
+    def goto(self, target_mm: float, new: bool = False) -> None:
+        # 昇降機の口の goto の決まり（DetailedDesign-panel.md §2.2）と揃える:
+        # 同じ行き先は結果が出たあとも保つ。行き先の変更・new=True・stop() のあとだけ新しい指示。
         target = float(target_mm)
-        if self._goto_target == target and self._goto_status is None:
-            # 同じ行き先の出し直し（本物が送り続ける）。着いたあとに止めてから
-            # 同じ行き先を出し直した場合は、新しい押し始めとして受け直す。
+        if not new and self._goto_target == target and self._goto_status is not None:
+            # 着いた・着かなかったの結果が出たあとの同じ行き先: 結果を保つ
             return
-        if self._goto_target == target and self._goto_status == "ARRIVED" and self.height_mm == target:
+        if not new and self._goto_target == target and self._goto_status is None:
+            # 同じ行き先の出し直し（本物が送り続ける）
             return
         self.gotos.append((target, self._now))
         self._goto_target = target
