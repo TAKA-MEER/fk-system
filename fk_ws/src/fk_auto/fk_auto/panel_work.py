@@ -101,7 +101,6 @@ class PanelWorker(ArmPort):
         self._paused_emitted = False
         self._resume_lift_pending = False
         self._cancel_pending = False
-        self._cancel_stop_sent = False
         # 止まった理由を外から読める（ArmResult の reason は arm_stuck のまま）
         self._halt_reason = ""
         self.last_halt_reason = ""
@@ -172,7 +171,6 @@ class PanelWorker(ArmPort):
         self._stow_retried = False
         self._cover_total = 0.0
         self._cancel_pending = False
-        self._cancel_stop_sent = False
         self._paused = False
         self._paused_emitted = False
         self._resume_lift_pending = False
@@ -544,12 +542,13 @@ class PanelWorker(ArmPort):
             if sy is None or abs(core.angle_diff(s.th.yaw, sy)) > self.p.witness_turn_tol_rad:
                 self._halt("yaw_mismatch")
                 return
-        if self._cancel_pending:
-            self._cancel_step(s)
-            return
         dl = self._deadline_ms()
         if dl is not None and now_ms - self._phase_since > dl:
+            # 中止の間も締め切りを効かせる（_cancel_step は締め切りより後）
             self._halt("timeout")
+            return
+        if self._cancel_pending:
+            self._cancel_step(s)
             return
         getattr(self, "_do_" + self._phase.lower())(s)
 
@@ -691,7 +690,8 @@ class PanelWorker(ArmPort):
 
     def _do_stow(self, s):
         arm = s.arm
-        if arm is not None and arm.stowed is True:
+        if (arm is not None and arm.stowed is True
+                and arm.state != "MOVING"):
             if self._cancel_pending:
                 self._finish("CANCELLED")
             else:
@@ -820,24 +820,61 @@ class PanelWorker(ArmPort):
     # ------------------------------------------------------------------ 中止
 
     def _cancel_step(self, s):
+        """中止（DetailedDesign-panel.md §2.3。2026-12-09 改）。
+        動いている途中のものを止めずに終わらせてから格納する。
+        通常の道では昇降機・腕への stop は出さない（HALT のときだけ出す）。
+        """
         arm = s.arm
-        if arm is not None and arm.stowed is True:
+        # 腕が格納して止まっているときだけ即 CANCELLED（動いている途中の stowed は偽物に出る）
+        if arm is not None and arm.stowed is True and arm.state != "MOVING":
             self._finish("CANCELLED")
             return
-        # TURN_STOW 以降は通常の段で格納する（_do_stow が CANCELLED を返す）
+        # TURN_STOW 以降は通常の段（_do_*）で格納する（_do_stow が CANCELLED を返す）
         if self._phase in ("TURN_STOW", "CHECK_STOW", "STOW"):
             getattr(self, "_do_" + self._phase.lower())(s)
             return
-        # 止める側は 1 回だけ出す（毎周期の止めは、昇降機の goto を毎回打ち消してしまう）。
-        if not self._cancel_stop_sent:
-            self._emit(core.CMD_ARM_STOP)
-            self._emit(core.CMD_LIFT_STOP)
-            self._cancel_stop_sent = True
-        # 測定の流れの stop の直後は idle でないので、上げ戻さず待つ
-        if not (arm is not None and arm.deployed is True
-                and arm.meas_phase == "idle" and not arm.tip_moving):
+        # 腕が起き上がる途中なら、deployed になるまで待つ（stop は出さない）
+        if self._phase == "DEPLOY":
+            if arm is not None and arm.deployed is True:
+                pass
+            else:
+                # まだ goto を出していなければ出し、送り済みなら動き終わりを待つ
+                self._do_deploy(s)
+                return
+        # 旋回・並進が動いていれば、終わるのを待つ（meas.stop は出さない）
+        if self._act_kind is not None:
+            if self._act_cancelled:
+                self._halt("cancelled")
+                return
+            if self._act_rejected:
+                self._halt(self._act_rejected)
+                return
+            if not self._act_done:
+                return
+            self._act_kind = None
+        # 測定を出していれば、その meas_id の結果を待つ（stop は出さない）
+        if self._phase == "MEASURE" and self._measure_sent:
+            same = (arm is not None and self._current_meas_id is not None
+                    and arm.meas_id == self._current_meas_id
+                    and arm.meas_phase == "idle")
+            if same and arm.meas_result in ("done", "not_reached", "no_contact"):
+                self._record_point(arm.meas_result)
+            elif same and arm.meas_result == "cover":
+                # cover もその点の結果にする（下げて測り直さない）
+                self._record_point("cover")
+            elif same and arm.meas_result in ("stopped", "fault", "rejected"):
+                self._halt(arm.meas_reason or arm.meas_result)
+                return
+            else:
+                return
+        # 動いている腕は、止まってから格納へ進む
+        if arm is not None and arm.state == "MOVING":
             return
-        # 昇降機が「十分に上げる」高さに無い間は上げ戻しを出し続ける（§2.3）
+        if arm is not None and arm.deployed is not True:
+            # 起き上がりきっていない（止まったが展開していない）姿勢では格納へ進めない
+            self._halt("arm_not_deployed")
+            return
+        # 昇降機が「十分に上げる」高さに無い間は上げ戻しを出し続けて待つ（§2.3）
         if self._raise_mm is not None:
             cur = s.lift.height_mm if s.lift is not None else None
             if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
@@ -850,6 +887,9 @@ class PanelWorker(ArmPort):
                     self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
                     return
                 return
+        if self._side_yaw is None:
+            self._halt("yaw_mismatch")
+            return
         self._stow_side_yaw = self._side_yaw
         self._enter("TURN_STOW")
 
