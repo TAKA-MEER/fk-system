@@ -95,3 +95,7 @@ auto_runner:
     explore_view_rays: 72
     explore_view_min_cells: 40
     explore_view_sep_m: 1.5
+    explore_row_front_m: 1.0
+    explore_row_end_m: 0.6
+    explore_row_step_m: 0.5
+    explore_row_range_m: 3.0
