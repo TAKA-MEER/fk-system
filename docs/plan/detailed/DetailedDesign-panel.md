@@ -88,6 +88,7 @@
 - **並進**は `meas.translate`。`−n` を向いた機体の今の `s` から目標の `s` を引いた差が正なら `FORWARD`、負なら `BACKWARD`、距離はその絶対値。`DONE` のあと差が `panel_move_tol_m` を越えていれば残りを出し直す（`panel_move_retry_max` 回まで）。差が `panel_move_tol_m` 以下なら出さない。
 - 今の `(s, t)` と向きは、th の `/measure/status` の位置と向き（地図の座標）を §1.1 の座標へ直して出す。**腕を起こしている間は、中心線からのずれ（`t`）を直さない**（旋回して横へ進む動きを腕を起こしたまま入れない。ずれは記録だけする）。
 - 腕を起こしたまま前へ進むとき、腕の先が何にも当たらないかは確かめない（台帳 `W-5`。コードの並進の箇所に `WAIVER(demo): W-5` を置く）。
+- **昇降機の口の `goto` の決まり**（2026-12-09 追記。本物の `WsLiftPort` と偽物 `FakeLift` で食い違っていた）: `goto(target)` は**同じ行き先なら、着いた・着かなかったの結果が出たあとも新しい指示にしない**（結果をそのまま返す。呼び続けてよい）。行き先が変わったとき・`stop()` のあと・**`goto(target, new=True)` で明示したときだけ**新しい指示（新しい `press`）にする。上げ戻し・上げ直し（一時停止のあと・中止・§3 の点ごと）は、その意図の最初の 1 回だけ `new=True` で出す。以前の `WsLiftPort` は結果が出たあとの同じ行き先の呼び出しを毎回新しい指示にして結果を消したので、毎周期 `goto` を呼ぶ `PanelWorker`・お立会試験の `WitnessRunner` は本物の昇降部では `ARRIVED` を見られなかった（ホストの試験は `FakeLift` だけで、`WsLiftPort` の結合試験は hve の偽物が見えない環境では skip だった）。
 
 ### 2.3 止まる・一時停止・中止
 
@@ -111,6 +112,7 @@
 - `arm_bottom_at_lift_bottom_mm` は**昇降機が下端にあるときの、起こした腕の下端の床からの高さ**。腕の取り付けが決まっていないので仮の値（§5）。
 - `raise_mm` が `witness_raise_height_max_mm` を越えたら、その盤は `SKIPPED`・`arm_space_blocked`（十分に上げられないときは旋回しない。spec §1）。
 - 腕を起こしたあとの旋回・並進の関門（§4）は、昇降機の高さが `raise_mm − witness_height_tol_mm` 以上を求める。
+- **点ごとに上げ直す**（2026-12-09 追記。WP-PANEL-02 の結合試験で分かった）: 測定の流れは昇降機を下げてから始めの高さへ `goto` で戻すが、昇降部は着いたとみなす幅（偽物で 10 mm）の手前で止まるので、点を重ねると少しずつ下がり、数点で関門の `raise_mm − witness_height_tol_mm` を割って止まる。**1 点を測り終えて次の点へ向く前（`TURN_FRONT` の頭）に、昇降機が `raise_mm − witness_height_tol_mm / 2` より下なら、`raise_mm` へ上げ直してから進む**（新しい `goto`。関門は一時停止のあとの上げ戻しと同じ行）。
 
 ---
 
@@ -170,3 +172,4 @@
 | --- | --- | --- |
 | **WP-PANEL-01** | §1〜§5 の全部（純関数・`PanelWorker`・関門・`ArmResult.points`・`Runner` の記録・`auto_runner` の配線・値）と §7 のホストの試験。`ArmCtlStatus` が `cover` を受ける | `WP-AUTO-34` |
 | **WP-PANEL-02** | §6 の偽物と sim の選び・コンテナの結合試験（`fake_th` と偽物で 1 面を 5 点） | WP-PANEL-01 |
+| **WP-PANEL-03** | §2.2 の昇降機の口の `goto` の決まり（`WsLiftPort`・`FakeLift`・`PanelWorker`・`WitnessRunner`）と §3 の点ごとの上げ直し。WP-PANEL-02 の結合試験の継ぎ目を外せるようにする | WP-PANEL-01 |

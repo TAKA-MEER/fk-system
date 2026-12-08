@@ -895,3 +895,147 @@ def test_fake_th_translate_moves():
     t.send("p3", "meas.translate", side="LEFT", distance_m=0.25)
     t.advance(500.0)
     assert t.poll_replies()[-1].reject_reason == "bad_argument"
+
+
+# ---------------------------------------------------------------------------
+# 14. 昇降機の口の goto の決まりと点ごとの上げ直し（WP-PANEL-03）
+# ---------------------------------------------------------------------------
+
+class LoweringArmCtl(FakeArmCtl):
+    """measure のたびに昇降機を下げる偽の腕の制御器（測定の流れが昇降機を下げる再現）。"""
+
+    def __init__(self, lift, drop_mm=10.0, absolute=None):
+        super().__init__()
+        self._lift = lift
+        self._drop_mm = drop_mm
+        self._absolute = absolute
+
+    def measure(self, r, lo, mid):
+        super().measure(r, lo, mid)
+        if self._absolute is not None:
+            self._lift.height_mm = self._absolute
+        else:
+            self._lift.height_mm -= self._drop_mm
+
+
+def test_five_points_flow_lift_up_sees_arrived():
+    # WsLiftPort と同じ振る舞いの FakeLift で、LIFT_UP が ARRIVED を見て先へ進む
+    # （goto を毎周期呼んでも結果を消さない）。
+    w = PW()
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [g[0] for g in w.lift.gotos] == [1000.0]   # 新しい指示は 1 回だけ
+
+
+def test_point_raise_between_points_when_lift_drops_cumulatively():
+    # 測るたびに 10 mm 下がり続ける（WP-PANEL-02 の結合試験の場面）。raise 1000・tol 20 のとき
+    # raise - tol/2 = 990 より下がったら点と点の間で raise へ上げ直す。5 点を DONE する。
+    w = PW()
+    w.enter()
+    w.arm = LoweringArmCtl(w.lift, drop_mm=10.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "DONE", "",
+                             (("center", "done"), ("near_left", "done"),
+                              ("near_right", "done"), ("far_left", "done"),
+                              ("far_right", "done")))]
+    # 最初の LIFT_UP に加えて、点と点の間の上げ直し（new=True の新しい goto）が少なくとも 1 回
+    assert len(w.lift.gotos) >= 2
+    assert all(g[0] == 1000.0 for g in w.lift.gotos)
+
+
+class ShortLift(FakeLift):
+    """goto が目標より 15 mm 手前で着いたとみなす昇降機（着き精度の端）。"""
+
+    def advance(self, now_ms):
+        self._now = now_ms
+        if self.height_readable:
+            self._height_ms = now_ms
+        if self.arm_readable:
+            self._arm_ms = now_ms
+        if self._goto_target is not None and self._goto_status is None:
+            if not self.human_operating and not self.goto_never_arrives:
+                cap = self._goto_target - 15.0
+                diff = cap - self.height_mm
+                if abs(diff) <= self.goto_step_mm + 1e-9:
+                    self.height_mm = cap
+                    self._goto_status = "ARRIVED"
+                else:
+                    self.height_mm += self.goto_step_mm if diff > 0 else -self.goto_step_mm
+
+
+def test_point_raise_once_per_point_when_lift_stops_short():
+    # 昇降機が raise_mm - 15 mm で着く（tol/2=10 より下、tol=20 より上）。
+    # 点ごとに上げ直しは 1 回だけ。ARRIVED のあと高さを再び見て繰り返さず、5 点を測り終える。
+    w = PW()
+    w.enter()
+    w.lift = ShortLift(height_mm=0.0)
+    w.worker._lift = w.lift
+    w.arm = LoweringArmCtl(w.lift, absolute=985.0)   # 測るたび raise_mm - 15 mm へ下がる
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "DONE", "",
+                             (("center", "done"), ("near_left", "done"),
+                              ("near_right", "done"), ("far_left", "done"),
+                              ("far_right", "done")))]
+    # LIFT_UP 1 回 + 点ごとの上げ直し 5 回（各点の TURN_FRONT で 1 回だけ）
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 6
+
+
+def test_point_raise_not_sent_when_height_above_half_tol():
+    # 高さが raise - tol/2 以上（995）なら上げ直さない（goto の数で縛る）。
+    w = PW()
+    w.enter()
+    w.arm = LoweringArmCtl(w.lift, absolute=995.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [g[0] for g in w.lift.gotos] == [1000.0]
+
+
+def test_point_raise_halts_when_height_unreadable():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.lift.connected = False   # 高さが読めなくなる
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "lift_height_unreadable"
+
+
+def test_cancel_lift_resume_sends_new_goto_when_lift_lowered():
+    # 中止の上げ戻しは、前の ARRIVED を使わず新しい goto を出す（昇降機を下げた場面）。
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    assert [g[0] for g in w.lift.gotos] == [1000.0]
+    w.lift.height_mm = 700.0   # raise 1000 に対して下げた
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert [g[0] for g in w.lift.gotos] == [1000.0, 1000.0]  # 上げ戻しの新しい goto
+    assert w.lift.height_mm >= 980.0
+
+
+def test_pause_resume_lift_sends_new_goto_when_lift_lowered():
+    # 一時停止のあとの上げ戻しも、前の ARRIVED を使わず新しい goto を出す。
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.worker.set_paused(True)
+    w._tick(3)
+    assert any(c == "stop" for c, _ in w.lift.commands)
+    w.lift.height_mm = 700.0
+    gotos_before = len(w.lift.gotos)
+    w.worker.set_paused(False)
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [g[0] for g in w.lift.gotos[gotos_before:]] == [1000.0]
