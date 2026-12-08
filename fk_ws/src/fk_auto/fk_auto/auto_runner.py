@@ -30,8 +30,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from fk_auto import core
 from fk_auto.diag import make_diag
-from fk_auto.panel_work import PanelWorker
-from fk_auto.ports import NoMechanism, ThPort, ThReply, ThResult
+from fk_auto.panel_work import PanelWorker, make_arm_port
+from fk_auto.ports import ThPort, ThReply, ThResult
 from fk_auto.ros_ss import RosSsPort
 from fk_auto.runner import Runner, _startup_prefix
 from fk_auto.witness import WitnessRunner
@@ -287,16 +287,17 @@ class AutoRunner(Node):
         # 持つ（WitnessRunner と同じ理由。返事・結果を取る口は使い分けが必要）。盤の引き方は
         # Runner の今の盤の表を読む。
         self._panel_worker = None
+        self._panel_halt_seq = 0
         arm_impl = arm
         if arm_impl is None:
-            if self._cp.mechanism_bypass:
-                arm_impl = NoMechanism(self._cp)
-            else:
-                self._th_panel = RosThPort(self, subscribe_map=False)
-                self._panel_worker = PanelWorker(self._th_panel, lift, arm_ctl,
-                                                 self._panel_lookup, params=self._cp,
-                                                 command_id_prefix=_startup_prefix())
-                arm_impl = self._panel_worker
+            arm_impl = make_arm_port(
+                self._cp,
+                lambda: RosThPort(self, subscribe_map=False),
+                lift, arm_ctl, self._panel_lookup,
+                command_id_prefix=_startup_prefix())
+            if isinstance(arm_impl, PanelWorker):
+                self._panel_worker = arm_impl
+                self._th_panel = arm_impl._th
         self.runner = Runner(self._th, lift, ss, arm_impl,
                              self._cp, command_id_prefix=_startup_prefix(),
                              estimate_proxy=self._estimate_proxy, diag=self._diag)
@@ -409,6 +410,11 @@ class AutoRunner(Node):
         self.runner.step(t)             # 例外は握りつぶさない
         if self._panel_worker is not None:
             self._panel_worker.step(t)
+            seq = getattr(self._panel_worker, "halt_seq", 0)
+            if seq != self._panel_halt_seq:
+                self.get_logger().warn(
+                    f"PanelWorker stopped: {self._panel_worker.last_halt_reason}")
+                self._panel_halt_seq = seq
         self.witness.step(t)
         self._last_run = time.monotonic()   # step を呼び終えてから記録する
         self._publish_if_changed()
