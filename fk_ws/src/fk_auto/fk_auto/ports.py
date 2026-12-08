@@ -78,10 +78,12 @@ class ClearanceResult:
 @dataclass(frozen=True)
 class ArmResult:
     """盤前の作業の結果。result は DONE / SKIPPED（reason は arm_space_blocked）/ HALT（reason は
-    arm_stuck）/ CANCELLED（Runner が中止を渡し、腕を格納し終えた）。"""
+    arm_stuck）/ CANCELLED（Runner が中止を渡し、腕を格納し終えた）。points は (名前, 結果) の並び
+    (DetailedDesign-panel.md §2.4)。"""
     panel_id: str
     result: str
     reason: str = ""
+    points: Tuple[Tuple[str, str], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -102,8 +104,9 @@ class ThPort(ABC):
     @abstractmethod
     def send(self, command_id: str, command: str, map_instance_id: str = "",
              x: float = 0.0, y: float = 0.0, yaw: float = 0.0,
-             angle_rad: float = 0.0) -> None:
-        """meas.* を出す。Runner の送り口だけが呼ぶ。angle_rad は meas.turn の旋回量。"""
+             angle_rad: float = 0.0, side: str = "", distance_m: float = 0.0) -> None:
+        """meas.* を出す。Runner の送り口だけが呼ぶ。angle_rad は meas.turn の旋回量、
+        side・distance_m は meas.translate の並進量（FORWARD / BACKWARD・正）。"""
 
     @abstractmethod
     def poll_replies(self) -> List[ThReply]: ...

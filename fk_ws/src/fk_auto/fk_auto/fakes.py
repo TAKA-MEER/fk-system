@@ -36,7 +36,7 @@ from fk_auto.ports import (ArmCtlPort, ArmPort, ArmResult, ClearanceResult, Lift
 #   3. 生存確認が途絶えている -> link_lost
 #   4. 状態に応じた拒否（このファイルの _reject_by_state）
 
-KNOWN_UNSUPPORTED = ("meas.translate", "meas.set_limits", "meas.done")
+KNOWN_UNSUPPORTED = ("meas.set_limits", "meas.done")
 RUNNING_STATES = ("NAV", "ALIGN", "BLOCKED")
 
 
@@ -363,6 +363,12 @@ class ThModel:
             a = args.get("angle_rad", 0.0)
             if not (isinstance(a, (int, float)) and math.isfinite(float(a)) and float(a) != 0.0):
                 return "bad_argument"
+        if cmd == "meas.translate":
+            if args.get("side", "") not in ("FORWARD", "BACKWARD"):
+                return "bad_argument"
+            d = args.get("distance_m", 0.0)
+            if not (isinstance(d, (int, float)) and math.isfinite(float(d)) and float(d) > 0.0):
+                return "bad_argument"
         # ② 版（版の合う受信が一度も無いときだけ。一度受けたあとは途絶の判定）
         if (not self._ever_valid_hb and self._last_hb_version is not None
                 and self._last_hb_version != self.interface_version):
@@ -433,6 +439,7 @@ class ThModel:
         self._blocked_reason = reason
 
     def _reject_by_state(self, cmd: str, args: dict) -> Optional[str]:
+        # meas.translate は AT_PANEL/WORKING と AUTO_MEASURE/WAIT で受ける（th §3.1）
         if cmd in KNOWN_UNSUPPORTED and self.mode != "AT_PANEL":
             return "state_not_accepting"  # ADJUST が無い簡略化（meas.* の未知は bad_argument で済む）
         # reentry_required を見る行は goal（WAIT）・start（PAUSE）だけ。ESTOP の間も
@@ -440,8 +447,8 @@ class ThModel:
         if cmd in ("meas.goal", "meas.start") and self.reentry_required:
             return "localization_lost"
         if self.mode == "AT_PANEL":
-            # 停止命令の間（th §3.1・§6.3）。受けるのは旋回・停止・測定を終えただけ。
-            if cmd == "meas.turn":
+            # 停止命令の間（th §3.1・§6.3）。受けるのは旋回・並進・停止・測定を終えただけ。
+            if cmd in ("meas.turn", "meas.translate"):
                 if self.state != "WORKING":
                     return "state_not_accepting"
             elif cmd == "meas.done":
@@ -468,6 +475,9 @@ class ThModel:
             if st not in ("NAV", "BLOCKED"):
                 return "state_not_accepting"
         elif cmd == "meas.turn":
+            if st != "WAIT":
+                return "state_not_accepting"
+        elif cmd == "meas.translate":
             if st != "WAIT":
                 return "state_not_accepting"
         elif cmd == "meas.start":
@@ -528,6 +538,13 @@ class ThModel:
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
             self._goal_unplannable = False
+        elif cmd == "meas.translate":
+            # 並進（前後）。向きを変えずにまっすぐ進む（FakeTh.SentCommand で確かめる）。
+            dist = float(args.get("distance_m", 0.0))
+            sign = 1.0 if args.get("side", "") == "FORWARD" else -1.0
+            self.x += sign * math.cos(self.yaw) * dist
+            self.y += sign * math.sin(self.yaw) * dist
+            self._goal_unplannable = False
         elif cmd == "meas.stop":
             if self.mode == "AT_PANEL" and self.state == "ADJUST":
                 # 旋回を打ち切って WORKING へ戻す（進行中の旋回は CANCELLED）。
@@ -568,6 +585,8 @@ class SentCommand:
     yaw: float
     at_ms: float
     angle_rad: float = 0.0
+    side: str = ""
+    distance_m: float = 0.0
 
 
 class FakeTh(ThPort):
@@ -604,11 +623,12 @@ class FakeTh(ThPort):
         return self.model.grid
 
     def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0,
-             angle_rad=0.0) -> None:
+             angle_rad=0.0, side="", distance_m=0.0) -> None:
         self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw, self._now,
-                                   angle_rad))
+                                   angle_rad, side, distance_m))
         self.model.submit(command_id, command, self._now, map_instance_id=map_instance_id,
-                          x=x, y=y, yaw=yaw, angle_rad=angle_rad)
+                          x=x, y=y, yaw=yaw, angle_rad=angle_rad, side=side,
+                          distance_m=distance_m)
 
     def poll_replies(self) -> List[ThReply]:
         out, self._replies = self._replies, []
@@ -849,6 +869,7 @@ class FakeArmCtl(ArmCtlPort):
     def measure(self, range_target_mm: float, lower_max_mm: float, measure_id: int) -> None:
         self.measures.append((float(range_target_mm), float(lower_max_mm), self._now))
         self.meas_id = measure_id
+        self.meas_result = ""        # 新しい measure は前回の結果を消す（腕の制御器は最後の結果を残すので id で見る）
         self.meas_touched = None
         self.meas_phase = "lower"
         # 前の結果は残す（腕の制御器は「最後の結果」を残し続ける）。id が新しいときだけ読む側が見る
