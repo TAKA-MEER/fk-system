@@ -88,7 +88,7 @@ auto_runner:
     explore_clear_m: 0.95
     explore_min_move_m: 0.5
     explore_tried_m: 0.5
-    explore_max_goals: 8
+    explore_max_goals: 12
     explore_known_m: 0.5
     explore_view_step_m: 0.5
     explore_view_range_m: 6.0

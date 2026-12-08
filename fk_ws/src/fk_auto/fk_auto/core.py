@@ -105,7 +105,7 @@ class Params:
     explore_clear_m: float = 0.95
     explore_min_move_m: float = 0.5
     explore_tried_m: float = 0.5
-    explore_max_goals: int = 8
+    explore_max_goals: int = 12
     # 中継に入る判定と見通しの候補（names.md §5。WP-AUTO-17 で足した。§2.10）
     explore_known_m: float = 0.5
     explore_view_step_m: float = 0.5
