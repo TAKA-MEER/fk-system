@@ -1,0 +1,897 @@
+"""自律測定の盤前の作業 PanelWorker のホストの試験（DetailedDesign-panel.md §7）。
+
+どれも試験の中で合成した架空の値で作る。FakeTh / FakeLift / FakeArmCtl で回す。
+期待値は場面の値から手で書く（実装の関数で作らない）。
+"""
+from __future__ import annotations
+
+import dataclasses
+import math
+
+import pytest
+
+from fk_auto import core
+from fk_auto.fakes import FakeArmCtl, FakeLift, FakeTh, SentCommand, ThModel
+from fk_auto.panel_work import PanelWorker, make_arm_port
+from fk_auto.ports import ArmResult, ClearanceResult, NoMechanism, ThReply, ThResult
+from fk_auto.runner import Runner
+
+R = 1.76
+FMIN = 0.58
+C_IN = 0.10
+
+
+def _panel(x=0.0, y=0.0, fyaw=0.0, half=0.4, w=1.0, measured=True, top=2.35):
+    return core.Panel("P001", x, y, fyaw, half, w, measured, 0, top)
+
+
+class PW:
+    """FakeTh / FakeLift / FakeArmCtl と PanelWorker をまとめて時刻を進める。"""
+
+    def __init__(self, params=None, panel=None, x=1.76, y=0.0, yaw=math.pi,
+                 turn_time_ms=0, lift_h=0.0):
+        self.p = params or core.Params()
+        self.panel = panel or _panel()
+        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms))
+        self.lift = FakeLift(height_mm=lift_h)
+        self.arm = FakeArmCtl()
+        self.worker = PanelWorker(self.th, self.lift, self.arm,
+                                  lambda pid: self.panel if pid == "P001" else None,
+                                  params=self.p, command_id_prefix="pw")
+        self.th.model.x, self.th.model.y, self.th.model.yaw = x, y, yaw
+        self.now = 0.0
+        self._tick()
+
+    def _tick(self, n=1, dt=100.0):
+        for _ in range(n):
+            self.now += dt
+            # worker が持つ口を進める（途中で差し替えた口も進む）
+            self.worker._th.advance(self.now)
+            self.worker._lift.advance(self.now)
+            self.worker._arm.advance(self.now)
+            self.worker.step(self.now)
+
+    def enter(self, mode="panel"):
+        if mode == "auto":
+            assert self.th.model.human_enter_auto()
+        elif mode == "panel":
+            assert self.th.model.human_enter_at_panel()
+        else:
+            raise ValueError(mode)
+        self._tick(1)
+
+    def start(self, side="front"):
+        ok = self.worker.start_work("P001", side=side, depth_known=self.panel.depth_measured)
+        assert ok
+        return ok
+
+    def run(self, pred, max_ticks=6000):
+        for _ in range(max_ticks):
+            if pred():
+                return True
+            self._tick()
+        return pred()
+
+    def done(self):
+        out = self.worker.poll_results()
+        return out
+
+    def wait_done(self, max_ticks=6000):
+        got = []
+        self.run(lambda: got.extend(self.done()) or bool(got), max_ticks)
+        return got
+
+    def translates(self):
+        return [c for c in self.th.sent if c.command == "meas.translate"]
+
+    def turns(self):
+        return [c for c in self.th.sent if c.command == "meas.turn"]
+
+
+def _snap(th=None, arm=None, lift=None, now=1000.0):
+    return core.Snapshot(now_ms=now, th=th, lift=lift, arm=arm)
+
+
+def _th(yaw=0.4, mode="AT_PANEL", state="WORKING"):
+    return core.ThStatus(read_ms=1000.0, interface_version="1", mode=mode, state=state,
+                         pose_valid=True, x=0.0, y=0.0, yaw=yaw)
+
+
+def _lift(h=1000.0, now=1000.0):
+    return core.LiftStatus(height_read_ms=now, at_bottom=h <= 0, height_mm=h,
+                           height_above_bottom_mm=h, arm_read_ms=now, arm_stowed=True,
+                           arm_link_ok=True, origin_ok=True, operator_is_human=False)
+
+
+def _arm(stowed=True, deployed=False, phase="idle", ready=True, state="IDLE", tip=False):
+    return core.ArmCtlStatus(read_ms=1000.0, state=state, stowed=stowed, deployed=deployed,
+                             meas_phase=phase, meas_ready=ready, tip_moving=tip)
+
+
+GOOD_CTX = core.PanelCtx(raise_mm=1000.0, side_yaw=0.4 + math.pi / 2.0, target_yaw=0.4,
+                         clearance_result="CLEAR", clearance_age_ms=100.0)
+
+
+def _gate(cmd, snap, ctx=GOOD_CTX):
+    return core.gate(cmd, snap, core.Params(), ctx)
+
+
+# ---------------------------------------------------------------------------
+# 1. panel_points（名前の並びと座標。§1.2）
+# ---------------------------------------------------------------------------
+
+def test_panel_points_rows():
+    p = _panel()
+    assert [n for n, _, _ in core.panel_points(p, "front", False, False)] == \
+        ["center", "near_left", "near_right", "far_left", "far_right"]
+    assert [n for n, _, _ in core.panel_points(p, "front", True, False)] == \
+        ["center", "near_left", "near_right"]
+    assert [n for n, _, _ in core.panel_points(p, "front", False, False)] == \
+        ["center", "near_left", "near_right", "far_left", "far_right"]
+    pu = _panel(measured=False)
+    assert [n for n, _, _ in core.panel_points(pu, "front", False, False)] == \
+        ["near_left", "near_right"]
+    assert [n for n, _, _ in core.panel_points(p, "back", False, True)] == \
+        ["near_left", "near_right"]
+    assert [n for n, _, _ in core.panel_points(p, "back", False, False)] == \
+        ["center", "near_left", "near_right"]
+
+
+def test_panel_points_coords_hand():
+    # D=0.8, W=1.0, c=0.10: center(-0.4,0), near(±0.4), far(-0.7,±0.4)
+    pts = dict((n, (s, t)) for n, s, t in core.panel_points(_panel(), "front", False, False))
+    assert pts["center"] == pytest.approx((-0.4, 0.0))
+    assert pts["near_left"] == pytest.approx((-0.1, -0.4))
+    assert pts["near_right"] == pytest.approx((-0.1, 0.4))
+    assert pts["far_left"] == pytest.approx((-0.7, -0.4))
+    assert pts["far_right"] == pytest.approx((-0.7, 0.4))
+
+
+def test_panel_points_map_coords_30deg():
+    # 盤の向き 30°。地図の座標に直して手で書いた値と比べる（直す式は試験側で書く）。
+    fy = math.pi / 6.0
+    p = _panel(fyaw=fy)
+    pts = dict((n, (s, t)) for n, s, t in core.panel_points(p, "front", False, False))
+    n = (math.cos(fy), math.sin(fy))
+    w = (-n[1], n[0])
+    pn = (p.x + 0.4 * n[0], p.y + 0.4 * n[1])   # P_n
+    def world(nm):
+        s, t = pts[nm]
+        return (pn[0] + s * n[0] + t * w[0], pn[1] + s * n[1] + t * w[1])
+    # center = 盤の中心
+    assert world("center") == pytest.approx((0.0, 0.0))
+    # near_right = P_n - 0.1n + 0.4w
+    assert world("near_right") == pytest.approx(
+        (0.4 * math.cos(fy) - 0.1 * math.cos(fy) - 0.4 * math.sin(fy),
+         0.4 * math.sin(fy) - 0.1 * math.sin(fy) + 0.4 * math.cos(fy)))
+
+
+# ---------------------------------------------------------------------------
+# 2. point_stand（§1.3）
+# ---------------------------------------------------------------------------
+
+def test_point_stand_hand():
+    st = core.point_stand(-0.4, 0.0, R, FMIN)
+    assert st is not None
+    assert st[0] == pytest.approx(1.36)
+    assert st[1] == pytest.approx(math.pi)
+    st = core.point_stand(-0.1, -0.4, R, FMIN)
+    assert st is not None
+    assert st[0] == pytest.approx(1.61394, abs=1e-4)
+    assert st[1] == pytest.approx(-2.91232, abs=1e-3)
+    st = core.point_stand(-0.7, 0.4, R, FMIN)
+    assert st is not None
+    assert st[0] == pytest.approx(1.01394, abs=1e-4)
+    assert st[1] == pytest.approx(2.91232, abs=1e-3)
+
+
+def test_point_stand_unreachable():
+    assert core.point_stand(-0.4, 1.76, R, FMIN) is None      # |t| >= R
+    assert core.point_stand(-0.4, -1.8, R, FMIN) is None
+    assert core.point_stand(-1.5, 0.0, R, FMIN) is None       # s_r=0.26 < 0.58
+    st = core.point_stand(-1.18, 0.0, R, FMIN)                # s_r=0.58 ちょうど
+    assert st is not None and st[0] == pytest.approx(0.58)
+
+
+# ---------------------------------------------------------------------------
+# 3. panel_raise_mm（§3）
+# ---------------------------------------------------------------------------
+
+def test_panel_raise_mm():
+    assert core.panel_raise_mm(_panel(top=2.35)) == pytest.approx(1000.0)
+    assert core.panel_raise_mm(_panel(top=0.0)) == pytest.approx(1000.0)   # 既定 2.35
+    assert core.panel_raise_mm(_panel(top=0.5)) == pytest.approx(-850.0)
+
+
+def test_raise_over_max_skips():
+    p = core.Params(witness_raise_height_max_mm=900.0)
+    w = PW(params=p)
+    w.enter()
+    assert w.start()
+    assert w.worker.poll_results() == [ArmResult("P001", "SKIPPED", "arm_space_blocked")]
+
+
+# ---------------------------------------------------------------------------
+# 4. 関門（§4 の各行）
+# ---------------------------------------------------------------------------
+
+def test_gate_turn_translate():
+    assert _gate(core.CMD_PANEL_TURN, _snap(_th(), _arm(), _lift())).allowed
+    assert _gate(core.CMD_PANEL_TRANSLATE, _snap(_th(), _arm(), _lift())).allowed
+    # 本番の自律測定（AUTO_MEASURE/WAIT）でも通る
+    auto_th = _th(mode="AUTO_MEASURE", state="WAIT")
+    assert _gate(core.CMD_PANEL_TURN, _snap(auto_th, _arm(), _lift())).allowed
+    assert _gate(core.CMD_PANEL_TRANSLATE, _snap(auto_th, _arm(), _lift())).allowed
+    # 座っていない（ESTOP・IDLE）では通らない
+    for mode, state in (("ESTOP", "NONE"), ("IDLE", "NONE"), ("AUTO_MEASURE", "NAV"), ("AT_PANEL", "ADJUST")):
+        bad = _th(mode=mode, state=state)
+        for cmd in (core.CMD_PANEL_TURN, core.CMD_PANEL_TRANSLATE):
+            g = _gate(cmd, _snap(bad, _arm(), _lift()))
+            assert not g.allowed and g.reason == "th_not_at_panel"
+    assert _gate(core.CMD_PANEL_TURN,
+                 _snap(_th(), _arm(stowed=False, deployed=True), _lift(1000.0))).allowed
+    g = _gate(core.CMD_PANEL_TURN,
+              _snap(_th(), _arm(stowed=False, deployed=True), _lift(979.0)))
+    assert not g.allowed and g.reason == "lift_too_low"     # raise(1000)-tol(20)=980 の下
+    assert _gate(core.CMD_PANEL_TURN,
+                 _snap(_th(), _arm(stowed=False, deployed=True), _lift(980.0))).allowed
+    g = _gate(core.CMD_PANEL_TURN, _snap(_th(), _arm(stowed=False, deployed=True, tip=True),
+                                         _lift(1000.0)))
+    assert not g.allowed and g.reason == "arm_not_stowed"
+
+
+def test_gate_lift_deploy_stow():
+    snap = _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), _lift(100.0))
+    assert _gate(core.CMD_PANEL_LIFT_UP, snap).allowed
+    g = _gate(core.CMD_PANEL_LIFT_UP, _snap(_th(yaw=0.0), _arm(), _lift(100.0)))
+    assert not g.allowed and g.reason == "yaw_mismatch"
+    snap = _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), _lift(1000.0))
+    assert _gate(core.CMD_PANEL_DEPLOY, snap).allowed
+    g = _gate(core.CMD_PANEL_DEPLOY, _snap(_th(yaw=GOOD_CTX.side_yaw), _arm(), _lift(979.0)))
+    assert not g.allowed and g.reason == "lift_height_mismatch"
+    ctx = core.PanelCtx(raise_mm=1000.0, side_yaw=GOOD_CTX.side_yaw, clearance_result="CLEAR",
+                        clearance_age_ms=2500.0)
+    g = _gate(core.CMD_PANEL_DEPLOY, snap, ctx)
+    assert not g.allowed and g.reason == "clearance_not_clear"
+    assert _gate(core.CMD_PANEL_STOW, snap).allowed
+
+
+def test_gate_measure_and_stops():
+    assert _gate(core.CMD_PANEL_MEASURE,
+                 _snap(_th(), _arm(stowed=False, deployed=True), _lift())).allowed
+    g = _gate(core.CMD_PANEL_MEASURE, _snap(_th(), _arm(stowed=False, deployed=True, ready=False),
+                                            _lift()))
+    assert not g.allowed and g.reason == "arm_not_ready"
+    g = _gate(core.CMD_PANEL_MEASURE, _snap(_th(yaw=1.0), _arm(stowed=False, deployed=True),
+                                            _lift()))
+    assert not g.allowed and g.reason == "yaw_mismatch"
+    g = core.gate("meas.stop", _snap(None, None, None), core.Params(), core.PanelCtx())
+    assert g.allowed
+    assert core.gate(core.CMD_LIFT_STOP, _snap(None, None, None), core.Params(),
+                     core.PanelCtx()).allowed
+
+
+def test_gate_uses_panel_ctx_not_witness():
+    g = core.gate(core.CMD_PANEL_TURN, _snap(_th(), _arm(), _lift()), core.Params(),
+                  core.PanelCtx(raise_mm=1000.0))
+    assert g.allowed
+    g = core.gate(core.CMD_WITNESS_TURN, _snap(_th(), _arm(), _lift()), core.Params())
+    assert not g.allowed or g.reason != "not_listed"
+
+
+# ---------------------------------------------------------------------------
+# 5. 一通り（正面・5 点）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("entry", ["panel", "auto"])
+def test_five_points_flow(entry):
+    w = PW()
+    w.enter(entry)
+    w.start()
+    got = []
+    def pred():
+        got.extend(w.done())
+        return bool(got)
+    assert w.run(pred)
+    assert got == [ArmResult("P001", "DONE", "",
+                             (("center", "done"), ("near_left", "done"), ("near_right", "done"),
+                              ("far_left", "done"), ("far_right", "done")))]
+    # lift と arm の指示
+    assert [g[0] for g in w.lift.gotos] == [1000.0]
+    assert [g[0] for g in w.arm.gotos] == ["deploy", "stow"]
+    assert len(w.arm.measures) == 5
+    # th の指示: 骨格の並び
+    cmds = [(c.command) for c in w.th.sent]
+    assert cmds[0] == "meas.turn"                       # TURN_OUT
+    assert cmds[1] == "meas.turn"                       # TURN_FRONT
+    assert set(cmds) == {"meas.turn", "meas.translate"}
+    assert len(w.turns()) == 10
+    tr = w.translates()
+    # 中心は ALIGN 済みで並進なし。near への並進のみ（near 同士・far 同士は s_r が同じ）
+    assert len(tr) == 2
+    assert tr[0].side == "BACKWARD"
+    assert tr[0].distance_m == pytest.approx(0.25394, abs=1e-4)   # 1.61394-1.36
+    assert tr[1].side == "FORWARD" and tr[1].distance_m == pytest.approx(0.6, abs=1e-6)
+    # 範囲の問い合わせ: CLEAR_SIDE(LEFT/RIGHT) → CHECK_DEPLOY(CURRENT) → CHECK_STOW(CURRENT)
+    q = w.th.clearance_queries
+    assert [tuple(sides) for _, sides, _, _ in q][0] == ("LEFT", "RIGHT")
+    assert ("CURRENT",) in [tuple(s) for _, s, _, _ in q]
+    assert len(w.arm.measures) == 5
+    # 旋回の角度（手で書く。場面: P001 は (0,0)、盤の向き 0、機体は x=1.76 y=0 yaw=pi から始まる）
+    # TURN_OUT は側の向きへ +pi/2、TURN_FRONT は中央線へ戻る -pi/2。
+    # center は既に盤の向き（pi）で目標 yaw=pi と同じなので meas.turn は送らない。
+    # near_left の目標 yaw は rel=-2.912316 で、pi からの差は +0.229276（atan2(0.4, -1.71394)
+    # を pi との wrap 差で手で計算した値）。以降各 AIM は y 座標の符号が逆になるため
+    # 符号が逆、TURN_FRONT への戻りも逆の符号になる。TURN_STOW は -pi/2 - 2.912316 を
+    # wrap した +1.800073。
+    angles = [c.angle_rad for c in w.turns()]
+    assert angles == pytest.approx([
+        1.5707963267948966, -1.5707963267948966,      # TURN_OUT、TURN_FRONT
+        0.22927620321397946,                           # near_left の AIM
+        -0.22927620321397946,                          # TURN_FRONT（near_left のあと）
+        -0.22927620321397946,                          # near_right の AIM
+        0.22927620321397946,                           # TURN_FRONT（near_right のあと）
+        0.22927620321397946,                           # far_left の AIM
+        -0.22927620321397946,                          # TURN_FRONT（far_left のあと）
+        -0.22927620321397946,                          # far_right の AIM
+        1.800072530008876,                             # TURN_STOW
+    ])
+
+
+# ---------------------------------------------------------------------------
+# 6. ALIGN
+# ---------------------------------------------------------------------------
+
+def test_align_corrects_offset():
+    w = PW(y=0.2)      # 中心線からのずれ 0.2 > tol 0.03
+    w.enter()
+    w.start()
+    w.run(lambda: bool(w.worker.poll_results()))
+    tr = w.translates()
+    # ALIGN の最初の並進は向いて進む（FORWARD・距離は手で 0.2）
+    assert tr[0].side == "FORWARD"
+    assert tr[0].distance_m == pytest.approx(0.2, abs=1e-6)
+
+
+def test_align_skips_small_offset():
+    w = PW(y=0.01)     # ずれ 0.01 <= tol 0.03
+    w.enter()
+    w.start()
+    # CLEAR_SIDE の問い合わせが出るまでに並進は出ない
+    w.run(lambda: len(w.th.clearance_queries) >= 1)
+    assert w.translates() == []
+
+
+class RejectTranslateOnceTh(FakeTh):
+    """最初の meas.translate だけ corner_obstacle で拒む。"""
+
+    def __init__(self, model=None):
+        super().__init__(model)
+        self.rejected_once = False
+
+    def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0,
+             angle_rad=0.0, side="", distance_m=0.0):
+        if command == "meas.translate" and not self.rejected_once:
+            self.rejected_once = True
+            self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw,
+                                         self._now, angle_rad, side, distance_m))
+            self._replies.append(ThReply(command_id, False, "corner_obstacle"))
+            return
+        return super().send(command_id, command, map_instance_id, x, y, yaw, angle_rad,
+                            side, distance_m)
+
+
+def test_align_translate_rejected_skips():
+    w = PW(y=0.2)
+    w.enter()
+    w.th = RejectTranslateOnceTh(w.th.model)
+    w.worker._th = w.th
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked")]
+
+
+class CancelledTranslateOnceTh(FakeTh):
+    """最初の meas.translate だけ CANCELLED を返す（拒否ではない）。"""
+
+    def __init__(self, model=None):
+        super().__init__(model)
+        self.cancelled_once = False
+
+    def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0,
+             angle_rad=0.0, side="", distance_m=0.0):
+        if command == "meas.translate" and not self.cancelled_once:
+            self.cancelled_once = True
+            self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw,
+                                         self._now, angle_rad, side, distance_m))
+            self._results.append(ThResult(command_id, command, "CANCELLED", ""))
+            return
+        return super().send(command_id, command, map_instance_id, x, y, yaw, angle_rad,
+                            side, distance_m)
+
+
+def test_align_translate_cancelled_halts():
+    w = PW(y=0.2)
+    w.enter()
+    w.th = CancelledTranslateOnceTh(w.th.model)
+    w.worker._th = w.th
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "cancelled"
+
+
+def test_align_translate_gate_halts():
+    w = PW(y=0.2)
+    w.enter()
+    w.start()
+    # 昇降機が動いている状態にする（関門の lift_moving で translate を通さない）
+    w.worker._lift_sent = True
+    w.lift._goto_target = 0.0
+    w.lift._goto_status = None
+    w.lift.goto_never_arrives = True
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "lift_moving"
+
+
+# ---------------------------------------------------------------------------
+# 7. 両側塞がり
+# ---------------------------------------------------------------------------
+
+def test_both_sides_blocked_skips_without_moving_arm_or_lift():
+    w = PW()
+    w.th.clearance = {"LEFT": "BLOCKED", "RIGHT": "BLOCKED", "CURRENT": "CLEAR"}
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked")]
+    assert w.lift.gotos == [] and w.arm.gotos == [] and w.arm.measures == []
+
+
+# ---------------------------------------------------------------------------
+# 8. cover
+# ---------------------------------------------------------------------------
+
+class OutcomeTh(FakeArmCtl):
+    """measure の結果を順に返す。"""
+
+    def __init__(self, outcomes):
+        super().__init__()
+        self._out = list(outcomes)
+
+    def measure(self, r, lo, mid):
+        if self._out:
+            self.measure_outcome = self._out.pop(0)
+        return super().measure(r, lo, mid)
+
+
+@pytest.mark.parametrize("entry", ["panel", "auto"])
+def test_cover_back_and_retry_done(entry):
+    w = PW()
+    w.enter(entry)
+    w.arm = OutcomeTh(["cover", "done"])
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert out[0].points[0] == ("center", "done")
+    tr = w.translates()
+    assert any(c.side == "BACKWARD" and c.distance_m == pytest.approx(0.05) for c in tr)
+
+
+def test_cover_until_limit():
+    w = PW()
+    w.enter()
+    w.arm = FakeArmCtl()
+    w.arm.measure_outcome = "cover"
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert out[0].points[0] == ("center", "cover")
+    back = [c for c in w.translates() if c.side == "BACKWARD" and
+            c.distance_m == pytest.approx(0.05)]
+    assert len(back) == 30    # 5 点それぞれ 0.30 / 0.05 = 6 まで下げて cover
+
+
+def test_cover_th_reject_becomes_cover():
+    w = PW()
+    w.enter()
+    w.th = RejectTranslateOnceTh(w.th.model)
+    w.worker._th = w.th
+    w.arm = OutcomeTh(["cover", "done"])
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].points[0] == ("center", "cover")
+
+
+# ---------------------------------------------------------------------------
+# 9. 飛ばし
+# ---------------------------------------------------------------------------
+
+def test_not_reached_no_contact_proceed():
+    w = PW()
+    w.enter()
+    w.arm = OutcomeTh(["not_reached", "no_contact", "done", "done", "done"])
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert [v for _, v in out[0].points] == ["not_reached", "no_contact", "done", "done", "done"]
+
+
+def test_not_ready_proceeds():
+    w = PW()
+    w.enter()
+    w.arm.meas_ready = False
+    w.start()
+    out = w.wait_done()
+    assert all(v == "not_ready" for _, v in out[0].points)
+    assert w.arm.measures == []
+
+
+# ---------------------------------------------------------------------------
+# 10. 止まる条件
+# ---------------------------------------------------------------------------
+
+def test_halt_timeout():
+    p = core.Params(witness_turn_timeout_ms=10.0)
+    w = PW(params=p, turn_time_ms=500)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "HALT", "arm_stuck")]
+    assert w.worker.last_halt_reason == "timeout"
+    assert ("stop", w.now) in [(c, t) for c, t in w.lift.commands] or \
+        any(c == "stop" for c, _ in w.lift.commands)
+    assert w.arm.stops > 0
+
+
+def test_halt_arm_fault():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: w.worker._phase == "DEPLOY")
+    w.arm.state = "FAULT"
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "arm_fault"
+    assert any(c == "stop" for c, _ in w.lift.commands) and w.arm.stops > 0
+
+
+def test_halt_measure_fault():
+    w = PW()
+    w.enter()
+    w.arm.measure_outcome = "fault"
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT"
+    assert w.worker.last_halt_reason == "fault"
+    assert any(c == "stop" for c, _ in w.lift.commands) and w.arm.stops > 0
+
+
+def test_halt_arm_link_lost():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: w.worker._phase == "DEPLOY")
+    w.arm.connected = False
+    out = w.wait_done()
+    assert out[0].result == "HALT"
+    assert w.worker.last_halt_reason == "arm_link_lost"
+    assert w.arm.stops == 1     # 切れていても止める側の指示は出す（口は記録する）
+
+
+def test_halt_lift_not_arrived():
+    w = PW()
+    w.enter()
+    w.lift.goto_refuse = True
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT"
+    assert w.worker.last_halt_reason == "lift_not_arrived"
+    assert w.now <= 1000.0       # 締め切り（60 秒）より十分早く止まる
+    assert any(c == "stop" for c, _ in w.lift.commands)
+
+
+def test_halt_th_leaves_waiting_mode():
+    w = PW()
+    w.enter()
+    w.start()
+    w.th.model.human_estop()      # AT_PANEL/WORKING から ESTOP へ
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "th_not_at_panel"
+
+
+def test_halt_yaw_mismatch_during_deploy():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: w.worker._phase == "DEPLOY")
+    # 腕を動かしている間に、側の向きから tol を越えてずれた（関門を迂回する形で段の判定を縛る）
+    w.worker._arm_sent = True
+    w.th.model.yaw = w.worker._side_yaw + 1.0
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert any(c == "stop" for c, _ in w.lift.commands)
+    assert w.arm.stops > 0
+
+
+# ---------------------------------------------------------------------------
+# 11. 一時停止・中止
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("entry", ["panel", "auto"])
+def test_pause_resume_remeasures(entry):
+    w = PW()
+    w.enter(entry)
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.worker.set_paused(True)
+    w._tick(3)
+    assert any(c == "stop" for c, _ in w.lift.commands)
+    # 一時停止の間に昇降機が下がった（raise 1000 に対して 700）
+    w.lift.height_mm = 700.0
+    n_before = len(w.arm.measures)
+    gotos_before = len(w.lift.gotos)
+    w.worker.set_paused(False)
+    out = w.wait_done()
+    assert out[0].result == "DONE" and out[0].points[0] == ("center", "done")
+    assert len(w.arm.measures) == n_before + 5     # 上げ戻してから同じ点を測り直して残り 4 点
+    assert [g[0] for g in w.lift.gotos[gotos_before:]] == [1000.0]  # 上げ戻しの goto が出た
+
+
+def test_cancel_stows_and_cancelled():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: bool(w.arm.deployed))
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert w.arm.gotos[-1][0] == "stow"
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
+
+def test_cancel_mid_measure_waits_for_result_without_stop():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.lift.height_mm = 700.0           # raise 1000 に対して 700
+    w.worker.cancel_work()
+    # 腕を止めず、その meas_id の結果を待つ（tip_clear・stowed は偽物の出たままで弄らない）
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert out[0].points == (("center", "done"),)
+    assert w.arm.gotos[-1][0] == "stow"
+    assert w.lift.height_mm >= 980.0   # raise_mm - witness_height_tol_mm 以上まで上がってから格納
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
+
+def test_cancel_mid_measure_cover_records_cover_without_remeasure():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.measure_outcome = "cover"      # 測っている最中に cover になる
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert out[0].points == (("center", "cover"),)
+    assert len(w.arm.measures) == 1     # 下げて測り直さない
+    assert w.arm.stops == 0
+    assert [c for c, _ in w.lift.commands if c == "stop"] == []
+
+def test_cancel_mid_deploy_waits_for_deployed_then_stows():
+    w = PW()
+    w.enter()
+    w.start()
+    # 起き上がる途中（goto を出したあと deployed になる前）で中止する
+    w.run(lambda: w.worker._phase == "DEPLOY" and w.arm.state == "MOVING")
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert w.arm.state != "MOVING"      # 中止の結果が出る時点で腕は止まっている
+    assert w.arm.gotos[-1][0] == "stow"
+    assert w.arm.stops == 0
+    assert any(p == "deploy" for p, _ in w.arm.gotos)
+
+def test_cancel_right_after_deploy_goto_with_stale_status():
+    w = PW()
+    w.enter()
+    w.start()
+    # goto deploy を出した直後。この周期の status は配信遅れで stowed・IDLE のまま。
+    w.run(lambda: w.worker._phase == "DEPLOY" and w.worker._arm_sent)
+    w.arm.stowed = True
+    w.arm.state = "IDLE"
+    w.arm.deployed = False
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "CANCELLED"
+    assert any(p == "deploy" for p, _ in w.arm.gotos)
+    assert w.arm.gotos[-1][0] == "stow"      # 即 CANCELLED ではなく格納の流れを通った
+    assert w.arm.stowed is True
+    assert w.arm.state != "MOVING"            # 結果の時点で腕は格納して止まっている
+
+def test_cancel_mid_measure_never_result_times_out():
+    p = core.Params(witness_measure_timeout_ms=1000.0)
+    w = PW(params=p)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.never_measure = True
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+
+def test_cancel_mid_measure_fault_halts():
+    w = PW()
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.arm.measures) >= 1)
+    w.arm.measure_outcome = "fault"
+    w.worker.cancel_work()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "fault"
+
+
+def test_cancel_stow_other_side():
+    w = PW()
+    w.enter()
+    w.start()
+    # CHECK_STOW で CURRENT=BLOCKED、反対の側で CLEAR にする
+    state = {"blocked": False}
+    def tick_patched():
+        phase = w.worker._phase
+        if phase == "CHECK_STOW" and not state["blocked"]:
+            state["blocked"] = True
+            w.th.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "BLOCKED"}
+        if phase == "TURN_STOW" and state["blocked"]:
+            w.th.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "CLEAR"}
+        w._tick()
+    # 観測を挟みながら進める（起き上がりきってから中止する）
+    for _ in range(6000):
+        if w.arm.deployed:
+            break
+        tick_patched()
+    w.worker.cancel_work()
+    got = []
+    for _ in range(6000):
+        got.extend(w.worker.poll_results())
+        if got:
+            break
+        tick_patched()
+    out = got
+    assert out[0].result == "CANCELLED"
+    assert out[0].points == ()          # 測定はまだ出していない
+
+
+# ---------------------------------------------------------------------------
+# 12. 背面側
+# ---------------------------------------------------------------------------
+
+def test_back_center_present_when_not_measured():
+    p = core.Params(front_approach_min_m=1.5)   # center の s_r(1.36) だけ届かない
+    w = PW(params=p)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert ("center", "unreachable") in out[0].points
+    # 背面側: center を測っていないので center を足して 3 点
+    w.th.model.x, w.th.model.y = w.th.model.x + 5.0, w.th.model.y
+    assert w.worker.start_work("P001", side="back", depth_known=True)
+    out2 = w.wait_done()
+    assert [n for n, _ in out2[0].points] == ["center", "near_left", "near_right"]
+
+
+def test_back_two_points_when_center_measured():
+    w = PW()
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert ("center", "done") in out[0].points
+    w.th.model.x, w.th.model.y = w.th.model.x + 5.0, w.th.model.y
+    assert w.worker.start_work("P001", side="back", depth_known=True)
+    out2 = w.wait_done()
+    assert [n for n, _ in out2[0].points] == ["near_left", "near_right"]
+
+
+# ---------------------------------------------------------------------------
+# 13. 配線（Runner + PanelWorker）
+# ---------------------------------------------------------------------------
+
+from test_runner_world import WPanel, World
+
+
+def test_runner_runs_panel_worker_at_panel():
+    w = World([WPanel(3.0, 0.0)], mechanism=True)
+    armctl = FakeArmCtl()
+    worker = PanelWorker(w.th, w.lift, armctl,
+                         lambda pid: w.runner._core_panels.get(pid),
+                         params=w.p, command_id_prefix="pw")
+    w.runner._arm = worker
+    # 時刻を進めながら Runner と PanelWorker の両方を回す
+    def tick2(n=1):
+        for _ in range(n):
+            w.sim.now += 100.0
+            now = w.sim.now
+            w.th.advance(now)
+            w.lift.advance(now)
+            w.ss.advance(now)
+            armctl.advance(now)
+            worker.step(now)
+            w.runner.step(now)
+    w.tick = tick2
+    w.to_select()
+    w.start()
+    # Sim.run_until は worker を回さないので、手で回す
+    ok = False
+    for _ in range(6000):
+        tick2()
+        if w.phase == "FINISH":
+            ok = True
+            break
+    assert ok
+    recs = w.results()
+    assert recs[0][1] == "DONE"
+    assert "center=done" in recs[0][2]
+    assert worker.poll_results() == []      # 結果は Runner が受けた
+
+
+def test_make_arm_port_true_is_no_mechanism():
+    calls = []
+    def factory():
+        calls.append(1)
+        return object()
+    cp = dataclasses.replace(core.Params(), mechanism_bypass=True)
+    arm = make_arm_port(cp, factory, None, None, lambda pid: None)
+    assert isinstance(arm, NoMechanism)
+    assert calls == []          # th の口は呼ばれたときだけ作る
+
+
+def test_make_arm_port_false_is_panel_worker_with_its_own_th():
+    th = FakeTh(ThModel())
+    calls = []
+    def factory():
+        calls.append(1)
+        return th
+    cp = dataclasses.replace(core.Params(), mechanism_bypass=False)
+    arm = make_arm_port(cp, factory, FakeLift(), FakeArmCtl(), lambda pid: None)
+    assert isinstance(arm, PanelWorker)
+    assert calls == [1]
+    assert arm._th is th        # PanelWorker 専用の 1 本
+
+
+def test_bypass_true_yields_no_mechanism_not_panel():
+    w = World([WPanel(3.0, 0.0)], mechanism=False)
+    w.to_select()
+    w.start()
+    w.until_phase("FINISH")
+    assert w.results() == [("P001", "SKIPPED", "no_mechanism")]
+
+
+# --- 偽の th の meas.translate（AT_PANEL で受ける） ---
+
+def test_fake_th_translate_moves():
+    t = FakeTh(ThModel())
+    t.model.x, t.model.y, t.model.yaw = 2.0, 3.0, 0.0
+    t.advance(100.0)
+    assert t.model.human_enter_at_panel()
+    t.advance(200.0)
+    t.send("p1", "meas.translate", side="FORWARD", distance_m=0.5)
+    t.advance(300.0)
+    assert t.model.x == pytest.approx(2.5) and t.model.y == pytest.approx(3.0)
+    assert t.poll_results() != []
+    t.send("p2", "meas.translate", side="BACKWARD", distance_m=0.25)
+    t.advance(400.0)
+    assert t.model.x == pytest.approx(2.25)
+    t.send("p3", "meas.translate", side="LEFT", distance_m=0.25)
+    t.advance(500.0)
+    assert t.poll_replies()[-1].reject_reason == "bad_argument"
