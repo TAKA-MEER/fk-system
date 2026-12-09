@@ -1374,3 +1374,71 @@ def test_yaw_drift_during_arm_move_still_halts(phase):
     assert w.worker.last_halt_reason == "yaw_mismatch"
     assert len(w.turns()) == n_turns["n"]          # 向き直しの旋回は出していない
     assert w.arm.stops > 0
+
+
+# ---------------------------------------------------------------------------
+# 6d. LIFT_UP の出し直しは向きの推定の流れで止めない（WP-PANEL-06 追補）
+# ---------------------------------------------------------------------------
+
+def _lifting(w):
+    return lambda: w.worker._phase == "LIFT_UP" and w.worker._lift_sent
+
+
+def test_lift_up_waits_through_yaw_drift_then_check_deploy_turns_back():
+    # LIFT_UP の間（最初の goto を出したあと）に向きが 0.05 rad ずつ流れ、許容差を越える。
+    # LIFT_UP は止まらず、ARRIVED で CHECK_DEPLOY へ進み、向き直して 5 点が done になる。
+    w = _pw_recording()
+    w.lift.goto_step_mm = 250.0                # 数周期かけて上がる
+    w.enter()
+    w.start()
+    got = []
+    assert _run_drift(w, _lifting(w), 0.5, lambda: bool(got.extend(w.done()) or got))
+    assert got[0].result == "DONE"
+    assert len(got[0].points) == 5 and all(v == "done" for _, v in got[0].points)
+    assert w.worker.last_halt_reason != "yaw_mismatch"
+    lift_at = w.lift.gotos[0][1]
+    turns = [t for t in w.turns() if t.at_ms > lift_at]
+    assert turns and turns[0].angle_rad < -0.05      # 複数周期ぶん流れた分を戻す
+    cur = _current_queries(w, "CHECK_DEPLOY")
+    assert len(cur) == 1 and cur[0][2] > turns[0].at_ms
+
+
+def test_lift_up_first_goto_still_halts_on_yaw_mismatch():
+    # 最初の goto の前に向きが許容差を越えていれば、今のとおり止まる。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    for _ in range(6000):
+        if w.worker.last_halt_reason:
+            break
+        if w.worker._phase == "LIFT_UP" and not w.worker._lift_sent:
+            w.th.model.yaw = core.wrap_angle(w.th.model.yaw + 0.1)
+        w._tick()
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert w.lift.gotos == []
+
+
+def test_lift_up_reissue_other_gate_reason_still_halts():
+    # 出し直しが向き以外の理由（arm_not_stowed）で通らなければ止まる。
+    w = _pw_recording()
+    w.lift.goto_step_mm = 250.0
+    w.enter()
+    w.start()
+    for _ in range(6000):
+        if w.worker.last_halt_reason:
+            break
+        if _lifting(w)():
+            w.arm.stowed = False
+            w.arm.deployed = False
+        w._tick()
+    assert w.worker.last_halt_reason == "arm_not_stowed"
+
+
+def test_lift_up_drift_without_arrival_times_out():
+    # 流れたまま ARRIVED が来ずに締め切りを越えたら timeout で止まる。
+    w = _pw_recording()
+    w.lift.goto_never_arrives = True
+    w.enter()
+    w.start()
+    assert _run_drift(w, _lifting(w), 0.5, lambda: bool(w.worker.last_halt_reason))
+    assert w.worker.last_halt_reason == "timeout"
