@@ -51,7 +51,13 @@ class ThModel:
                  yaw_blocked_tol_rad: float = 0.1,
                  turn_time_ms: float = 0,
                  status_lag_ms: float = 0,
-                 arrive_yaw_err_rad: float = 0):
+                 arrive_yaw_err_rad: float = 0,
+                 idle_yaw_drift_rad_per_s: float = 0.0):
+        # 止まっている間の向きの推定の流れ（WP-PANEL-06）。既定 0 は今までどおり流れない。
+        # 盤前（AT_PANEL の WORKING・AUTO_MEASURE の WAIT）で止まっているあいだだけ、
+        # 自己位置の向きがこの速さ（rad/s）で流れる。旋回・並進の最中（ADJUST）は流さない。
+        # 本物の th は昇降機を上げる約 24 秒の間に 0.025 rad 流れた（sim）。
+        self.idle_yaw_drift_rad_per_s = idle_yaw_drift_rad_per_s
         # 旋回の所要時間（WP-WIT-01）。既定 0 は今までどおり次にすぐ終わる。
         # AT_PANEL の ADJUST を見える場面ではこれを長くする。
         self.turn_time_ms = turn_time_ms
@@ -161,6 +167,10 @@ class ThModel:
         dt = 0.0 if self._last_adv is None else max(0.0, now_ms - self._last_adv)
         self._last_adv = now_ms
         self._now = now_ms
+        if (self.idle_yaw_drift_rad_per_s != 0.0 and dt > 0.0 and self._pending_turn is None
+                and ((self.mode == "AT_PANEL" and self.state == "WORKING")
+                     or (self.mode == "AUTO_MEASURE" and self.state == "WAIT"))):
+            self.yaw = core.wrap_angle(self.yaw + self.idle_yaw_drift_rad_per_s * dt / 1000.0)
         if self.expand_fn is not None:
             self.expand_fn(self)               # 機体がある所まで来たら地図が広がる（試験用）
         while self._queue and self._queue[0][0] <= now_ms:
