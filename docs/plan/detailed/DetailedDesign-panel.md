@@ -146,6 +146,7 @@
 | `panel_move_retry_max` | 2 | 暫定 |
 | `panel_cover_step_m` | 0.05 | 暫定（`FK-V6`。一度に下げる量） |
 | `panel_cover_back_max_m` | 0.30 | 暫定（`FK-V6`。1 点で下げてよい合計） |
+| `panel_reaim_max` | 3 | 暫定（1 点で向き直しの段へ戻ってよい回数。§2.3 の `AIM` の行） |
 
 ---
 

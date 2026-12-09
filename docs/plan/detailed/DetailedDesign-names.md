@@ -211,6 +211,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `panel_move_retry_max` | 回 | 2 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.2。並進の残りを出し直す回数） |
 | `panel_cover_step_m` | m | 0.05 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。排気口のカバーで一度に下げる量） |
 | `panel_cover_back_max_m` | m | 0.30 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。1 点で下げてよい合計） |
+| `panel_reaim_max` | 回 | 3 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.3 の `AIM`。1 点で向き直しの段へ戻ってよい回数） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
 | `explore_max_goals` | 回 | 12 | 暫定（2026-12-02 に 8。**2026-12-09 に 12**: 列の端の見通しの点〈最大 6 個〉と裏側の点が加わり、8 では境の候補まで届かなかった。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
