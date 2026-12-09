@@ -502,7 +502,7 @@ class PanelWorker(ArmPort):
         residual = core.angle_diff(target, s.th.yaw)
         if abs(residual) > tol:
             self._settle_since = None
-            if self._turn_retries < self.p.witness_turn_retry_max:
+            if self._turn_retries < self.p.panel_turn_retry_max:
                 self._turn_retries += 1
                 self._act_kind = None
                 return "wait"
