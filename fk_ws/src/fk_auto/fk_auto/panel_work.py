@@ -673,8 +673,12 @@ class PanelWorker(ArmPort):
         if not self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
             if self._th_adjust_lag():
                 return
-            self._halt(self._gate_reason or "gate")
-            return
+            # 向きの確かめは最初の goto を出すときだけ。出し直し（同じ目標）が向きの推定の
+            # 流れで通らないときは止めず・出さずに待つ（CHECK_DEPLOY が向きを取り直す。
+            # DetailedDesign-panel.md §2.3）。ほかの理由は今のとおり止まる。
+            if not (self._lift_sent and self._gate_reason == "yaw_mismatch"):
+                self._halt(self._gate_reason or "gate")
+                return
         st = self._lift.goto_status() if self._lift is not None else None
         if st == "ARRIVED":
             self._lift_sent = False
@@ -691,7 +695,33 @@ class PanelWorker(ArmPort):
         if v == "CLEAR":
             self._enter(nxt)
 
+    def _realign_before_check(self, s) -> bool:
+        """問い合わせの前に、向きが横向きから許容差を越えてずれていれば向き直す（WP-PANEL-06）。
+
+        True なら向き直しの最中（または止まった）で、呼ぶ側は問い合わせずに返る。
+        昇降機を上げる間などに自己位置の向きが止まったまま流れ、そのまま DEPLOY・STOW に
+        入ると向きの確かめで止まるため（DetailedDesign-panel.md §2.3）。向き直す前に出した・
+        受けた問い合わせの結果は捨て、向きが揃ってから問い直す。
+        """
+        sy = self._make_ctx().side_yaw
+        if sy is None:
+            return False
+        if (self._act_kind != "turn"
+                and abs(core.angle_diff(s.th.yaw, sy)) <= self.p.witness_turn_tol_rad):
+            return False
+        self._clear_asked = False
+        self._clear_results = {}
+        st = self._turn_logic(s, sy)
+        if st.startswith("halt:"):
+            self._halt(st.split(":", 1)[1])
+            return True
+        if st == "done":
+            return False
+        return True
+
     def _do_check_deploy(self, s):
+        if self._realign_before_check(s):
+            return
         self._ask_clearance(("CURRENT",))
         v = self._clear_results.get("CURRENT")
         if v is None:
@@ -702,6 +732,8 @@ class PanelWorker(ArmPort):
             self._halt("clearance_not_clear")
 
     def _do_check_stow(self, s):
+        if self._realign_before_check(s):
+            return
         self._ask_clearance(("CURRENT",))
         v = self._clear_results.get("CURRENT")
         if v is None:
