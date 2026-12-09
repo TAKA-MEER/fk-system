@@ -398,6 +398,50 @@ def test_adjust_lag_past_deadline_halts_timeout():
     assert w.worker.last_halt_reason == "timeout"
 
 
+def _shorten_translate(w, factor, times=None):
+    """偽の th の並進を factor 倍しか進めないようにする（並進の足りなさの場面）。
+    times は短くする並進の数（None は毎回）。"""
+    model = w.th.model
+    orig = model._handle
+    left = [times]
+
+    def handle(cid, cmd, args):
+        if cmd == "meas.translate" and (left[0] is None or left[0] > 0):
+            if left[0] is not None:
+                left[0] -= 1
+            args = dict(args, distance_m=args["distance_m"] * factor)
+        return orig(cid, cmd, args)
+    model._handle = handle
+
+
+def test_align_retry_not_counted_while_adjust_lag():
+    # WP-PANEL-08: 旋回の済みのあと状態の配信が ADJUST のまま数周期残っても、
+    # 並進を出せていない周期は出し直しの数に入らない。止まらずに並進を出し直して 5 点が済む。
+    p = core.Params(panel_move_retry_max=2)
+    w = PW(params=p, y=0.2, turn_time_ms=100.0, status_lag_ms=1000.0)
+    _shorten_translate(w, 0.5, times=1)   # 1 回目の並進が足りず、出し直しが要る
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out and out[0].result == "DONE", out
+    assert w.worker.last_halt_reason != "move_not_aligned"
+    assert len(w.translates()) >= 3   # 1 回目のあと出し直している
+
+
+def test_align_halts_after_retry_max_when_translate_always_short():
+    # 並進がずっと足りない th では、出し直しが panel_move_retry_max 回のあと move_not_aligned で止まる
+    p = core.Params(panel_move_retry_max=2)
+    w = PW(params=p, y=0.2)
+    _shorten_translate(w, 0.0001)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out and out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "move_not_aligned"
+    # 出した並進の数: 1 回目 + 出し直し 2 回 = 3
+    assert len(w.translates()) == 3
+
+
 # ---------------------------------------------------------------------------
 # 6. ALIGN
 # ---------------------------------------------------------------------------
