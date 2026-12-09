@@ -70,7 +70,7 @@
 | `ALIGN`（順 2） | 腕は格納のまま。**最初の点の `s_r`、中心線上**へ動く（§2.2 の「動き」）。`|t|` が `panel_align_tol_m` を越えていれば、中心線上の目標へ向いて進み、`−n` を向き直す。越えていなければ `−n` を向いて前後の並進だけ。**並進が要らなくても、向きが `−n` から `witness_turn_tol_rad` を越えてずれていれば向き直す**（2026-12-09。th の走行は着いた向きを細かく揃えず、sim で 26° ずれて着いた。`CLEAR_SIDE` の問い合わせは今の向きから ±90° 回した範囲なので、ずれたまま問うと盤の面にかかって `BLOCKED` になる） | 着いて**向きも揃ったら** `CLEAR_SIDE`。**並進を th が拒んだ（`corner_obstacle` など）ら `SKIPPED`・`arm_space_blocked`**（測るスペースが無い。spec の「届かず」） |
 | `CLEAR_SIDE`（順 3） | `LEFT`・`RIGHT` を問い合わせる（範囲は `witness_arm_region`） | 空いた側へ `TURN_OUT`。**両方とも `CLEAR` でなければ `SKIPPED`・`arm_space_blocked`** |
 | `TURN_OUT` | `−n` ± 90° へ旋回 | `LIFT_UP` |
-| `LIFT_UP`（順 4） | 昇降機を「十分に上げる」高さ（§3）へ `goto` | `ARRIVED` で `CHECK_DEPLOY` |
+| `LIFT_UP`（順 4） | 昇降機を「十分に上げる」高さ（§3）へ `goto`。**向きの確かめ（§4 の関門）は最初の `goto` を出すときだけ効かせる。同じ目標の出し直しが `yaw_mismatch` で通らないときは止めずに出さずに待つ**（2026-12-09。止まっている機体の向きの推定が流れるだけで盤ごと止まった。向きは `CHECK_DEPLOY` で取り直す。ほかの理由で通らなければ今のとおり止まる。締め切りは効く） | `ARRIVED` で `CHECK_DEPLOY` |
 | `CHECK_DEPLOY` | **向きが横向き（`TURN_OUT` の向き）から `witness_turn_tol_rad` を越えてずれていれば、先に横向きへ向き直す**（腕は格納のまま。2026-12-09。sim で昇降機を上げる約 24 秒の間に止まったまま自己位置の向きが 0.025 rad 流れ、`DEPLOY` の向きの確かめで止まった）。揃ってから直前の問い合わせ（`CURRENT`） | `CLEAR` で `DEPLOY`。でなければ止まる |
 | `DEPLOY` | 腕の制御器に `goto deploy` | `deployed` で `TURN_FRONT` |
 | `TURN_FRONT`（順 5） | `−n` へ旋回 | `MOVE` |
