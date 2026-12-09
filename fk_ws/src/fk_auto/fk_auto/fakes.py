@@ -765,7 +765,12 @@ class FakeLift(LiftPort):
         self.gotos: List[Tuple[float, float]] = []    # (target_mm, at_ms)
         self.goto_refuse = False            # True なら goto を NOT_ARRIVED で拒む
         self.goto_never_arrives = False     # True なら goto が着かない
-        self.goto_reason = ""               # NOT_ARRIVED の理由
+        self.goto_refuse_reason = ""        # goto_refuse のときの NOT_ARRIVED の理由
+        # 天井の距離計の一時の読み失敗（WP-PANEL-10）。次の goto のうち stale_goto_count 回は
+        # NOT_ARRIVED / CEILING_STALE で終え、その後 ceiling_recover_ms のあいだ天井は ok でない。
+        self.stale_goto_count = 0
+        self.ceiling_recover_ms = 300.0
+        self._ceiling_ok_at = 0.0
         self._goto_target: Optional[float] = None
         self._goto_status: Optional[str] = None
         self._goto_reason = ""
@@ -828,18 +833,21 @@ class FakeLift(LiftPort):
         self._goto_reason = ""
         if self.goto_refuse:
             self._goto_status = "NOT_ARRIVED"
-            self._goto_reason = self.goto_reason or "refused"
+            self._goto_reason = self.goto_refuse_reason or "refused"
+        elif self.stale_goto_count > 0:
+            self.stale_goto_count -= 1
+            self._goto_status = "NOT_ARRIVED"
+            self._goto_reason = "CEILING_STALE"
+            self._ceiling_ok_at = self._now + self.ceiling_recover_ms
 
     def goto_status(self) -> Optional[str]:
         return self._goto_status
 
-    @property
-    def goto_reason(self) -> str:
-        return self._goto_reason
+    def goto_reason(self) -> Optional[str]:
+        return self._goto_reason if self._goto_status == "NOT_ARRIVED" else None
 
-    @goto_reason.setter
-    def goto_reason(self, v: str) -> None:
-        self._goto_reason = v
+    def ceiling_ok(self) -> Optional[bool]:
+        return self._now >= self._ceiling_ok_at
 
     def lowers(self) -> int:
         return sum(1 for c, _ in self.commands if c == "lower")
