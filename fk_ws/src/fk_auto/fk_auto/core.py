@@ -142,6 +142,7 @@ class Params:
     panel_cover_step_m: float = 0.05
     panel_cover_back_max_m: float = 0.30
     panel_reaim_max: int = 3
+    panel_turn_settle_ms: float = 500.0
 
 
 # ---------------------------------------------------------------------------

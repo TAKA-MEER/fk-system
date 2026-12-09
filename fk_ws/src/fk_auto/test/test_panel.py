@@ -770,7 +770,7 @@ def test_halt_lift_not_arrived():
     out = w.wait_done()
     assert out[0].result == "HALT"
     assert w.worker.last_halt_reason == "lift_not_arrived"
-    assert w.now <= 1000.0       # 締め切り（60 秒）より十分早く止まる
+    assert w.now <= 2000.0       # 締め切り（60 秒）より十分早く止まる（旋回の落ち着き待ち 0.5 秒を含む）
     assert any(c == "stop" for c, _ in w.lift.commands)
 
 
@@ -1492,6 +1492,7 @@ def test_lift_up_drift_without_arrival_times_out():
 # 向き直しへ戻る（WP-PANEL-07）
 # ---------------------------------------------------------------------------
 
+_NO_SETTLE = core.Params(panel_turn_settle_ms=0.0)   # WP-PANEL-07 の場面（済みの直後に進む）を保つ
 _FIVE_DONE = (("center", "done"), ("near_left", "done"), ("near_right", "done"),
               ("far_left", "done"), ("far_right", "done"))
 
@@ -1524,7 +1525,7 @@ def _in(phase):
 
 def test_reaim_from_measure_after_jolt():
     # AIM の旋回の DONE の 0.1 秒後に向きが 0.05 rad 動いても、止めずに AIM へ戻って 5 点が済む。
-    w = PW()    # 揺れは 1 回だけ（既定の count=1）
+    w = PW(params=_NO_SETTLE)    # 揺れは 1 回だけ（既定の count=1）
     w.enter()
     w.start()
     got, seen = _run_jolt(w, _in("AIM"))
@@ -1553,7 +1554,7 @@ def test_reaim_from_move_after_jolt(monkeypatch):
             return core.GateResult(False, "yaw_mismatch")
         return real_gate(command, snapshot, params, ctx)
     monkeypatch.setattr(core, "gate", gate_with_yaw)
-    w = PW()
+    w = PW(params=_NO_SETTLE)
     w.enter()
     w.start()
     # 旋回のあとに並進がある所（near_right → far_left。点 index 3 の TURN_FRONT）だけ揺らす
@@ -1588,7 +1589,7 @@ def test_reaim_from_move_gives_up_after_max(monkeypatch):
 
 def test_reaim_gives_up_after_panel_reaim_max():
     # 毎回ずれる th では panel_reaim_max 回戻ったあと yaw_mismatch で止まる。
-    w = PW()
+    w = PW(params=_NO_SETTLE)
     w.th.model.turn_done_jolt_count = 0      # 毎回
     w.enter()
     w.start()
@@ -1602,7 +1603,7 @@ def test_reaim_gives_up_after_panel_reaim_max():
 
 
 def test_reaim_max_zero_halts_at_once():
-    w = PW(params=core.Params(panel_reaim_max=0))
+    w = PW(params=core.Params(panel_reaim_max=0, panel_turn_settle_ms=0.0))
     w.enter()
     w.start()
     got, seen = _run_jolt(w, _in("AIM"))
@@ -1615,7 +1616,7 @@ def test_reaim_max_zero_halts_at_once():
 def test_reaim_count_resets_per_point():
     # 4 点（near_left 〜 far_right）が 1 回ずつ揺れる。戻りの合計は 4 回で panel_reaim_max(3) を
     # 越えるが、数は点ごとに 0 へ戻るので止まらない。
-    w = PW()
+    w = PW(params=_NO_SETTLE)
     w.th.model.turn_done_jolt_count = 0
     w.enter()
     w.start()
@@ -1636,7 +1637,7 @@ def test_reaim_count_resets_per_point():
 def test_reaim_other_gate_reason_still_halts():
     # measure の関門が yaw_mismatch 以外の理由（腕が起きていない）で通らなければ、向き直さず止まる。
     # 向きもずれているが、関門で先に当たるのは arm_not_deployed。
-    w = PW()
+    w = PW(params=_NO_SETTLE)
     w.th.model.turn_done_jolt_count = 0
     w.enter()
     w.start()
@@ -1649,3 +1650,99 @@ def test_reaim_other_gate_reason_still_halts():
     assert w.worker.last_halt_reason == "arm_not_deployed"
     assert w.worker._reaims == 0
     assert seen.count("AIM") == 1 + 1
+
+
+# ---------------------------------------------------------------------------
+# 旋回の済みのあとの落ち着き待ち（WP-PANEL-09）
+# ---------------------------------------------------------------------------
+
+def test_settle_catches_jolt_without_reaim():
+    # 旋回の DONE の 0.1 秒後に向きが 0.05 rad ずれても、AIM の待つ間に見て残りを回す。
+    # MEASURE の関門で AIM へ戻ること（WP-PANEL-07）は 0 回のまま 5 点が済む。
+    w = PW()    # 揺れは 1 回だけ
+    w.enter()
+    w.start()
+    reaims = []
+
+    def rad(w):
+        reaims.append(w.worker._reaims)
+        return 0.05 if w.worker._phase == "AIM" else 0.0
+    got, seen = _run_jolt(w, rad)
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    assert max(reaims) == 0
+    assert not _has_seq(seen, ["AIM", "MEASURE", "AIM"])
+    turns = [c.angle_rad for c in w.turns()]
+    assert len(turns) == 11                      # 一通りの 10 回 + 待つ間に見た残りの 1 回
+    assert turns[3] == pytest.approx(-0.05)
+
+
+def test_settle_waits_exactly_settle_ms_before_next_phase():
+    # DONE を受けた周期から panel_turn_settle_ms 経つまで AIM に留まり、経ったら進む。
+    w = PW()
+    w.enter()
+    w.start()
+    t_done = None
+    t_left = None
+    for _ in range(600):
+        w._tick()
+        wk = w.worker
+        if wk._phase == "AIM" and wk._idx == 1:
+            if wk._act_done and t_done is None:
+                t_done = w.now
+        elif t_done is not None and t_left is None:
+            t_left = w.now
+            break
+    assert t_done is not None and t_left is not None
+    assert t_left - t_done == pytest.approx(500.0)
+    assert w.worker._phase == "MEASURE"
+
+
+def test_settle_setting_is_used():
+    w = PW(params=core.Params(panel_turn_settle_ms=1200.0))
+    w.enter()
+    w.start()
+    t_done = t_left = None
+    for _ in range(600):
+        w._tick()
+        wk = w.worker
+        if wk._phase == "AIM" and wk._idx == 1:
+            if wk._act_done and t_done is None:
+                t_done = w.now
+        elif t_done is not None and t_left is None:
+            t_left = w.now
+            break
+    assert t_left - t_done == pytest.approx(1200.0)
+
+
+def test_no_settle_wait_when_already_aligned():
+    # 呼んだ時点で向きが許容差の内（中央の点の AIM。旋回を出さない）なら待たずに次の段へ。
+    w = PW(params=core.Params(panel_turn_settle_ms=5000.0))
+    w.enter()
+    w.start()
+    ticks_in_aim0 = 0
+    turns_at_aim0 = None
+    for _ in range(600):
+        w._tick()
+        wk = w.worker
+        if wk._phase == "AIM" and wk._idx == 0:
+            ticks_in_aim0 += 1
+            turns_at_aim0 = len(w.turns())
+        if wk._phase == "MEASURE":
+            break
+    assert wk._phase == "MEASURE" and wk._idx == 0
+    assert ticks_in_aim0 == 1
+    assert turns_at_aim0 == 2 and len(w.turns()) == 2     # TURN_OUT・TURN_FRONT のみ。AIM では旋回を出さない
+
+
+def test_settle_jolt_every_time_halts_turn_not_aligned():
+    # 毎回ずれる th では witness_turn_retry_max 回の残りのあと turn_not_aligned で止まる。
+    w = PW()
+    w.th.model.turn_done_jolt_count = 0
+    w.enter()
+    w.start()
+    got, seen = _run_jolt(w, _in("AIM"))
+    assert got and got[0].result == "HALT" and got[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "turn_not_aligned"
+    assert len(w.turns()) == 2 + 1 + core.Params().witness_turn_retry_max
+    assert len(w.arm.measures) == 1
