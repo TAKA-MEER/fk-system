@@ -50,10 +50,15 @@ class ThModel:
                  yaw_blocked_yaw: Optional[float] = None,
                  yaw_blocked_tol_rad: float = 0.1,
                  turn_time_ms: float = 0,
-                 status_lag_ms: float = 0):
+                 status_lag_ms: float = 0,
+                 arrive_yaw_err_rad: float = 0):
         # 旋回の所要時間（WP-WIT-01）。既定 0 は今までどおり次にすぐ終わる。
         # AT_PANEL の ADJUST を見える場面ではこれを長くする。
         self.turn_time_ms = turn_time_ms
+        # meas.goal で着いたときの向きのずれ（WP-PANEL-05）。既定 0 は今までどおり
+        # 目的地の向きにぴったり着く。本物の th は着いた向きを細かく揃えず、sim で
+        # 26°（約 0.46 rad）ずれて着いた。その場面を作る選び。
+        self.arrive_yaw_err_rad = arrive_yaw_err_rad
         # 状態の配信の遅れ（WP-PANEL-04）。旋回・並進の DONE を返したあと、state が
         # ADJUST のまま残る時間。既定 0 は今までどおり結果と状態が同時に変わる。
         # 本物の th は結果を先に返し、状態（/measure/status）は少し遅れて変わる。
@@ -224,7 +229,8 @@ class ThModel:
                     self.yaw = core.wrap_angle(
                         syaw + core.angle_diff(gyaw, syaw) * fwd)
                 if self._remaining_ms <= 0.0:
-                    self.x, self.y, self.yaw = self._goal
+                    self.x, self.y, gyaw = self._goal
+                    self.yaw = core.wrap_angle(gyaw + self.arrive_yaw_err_rad)
                     self.state = "WAIT"
                     self._finish_pending("ARRIVED")
                 elif self._remaining_ms <= 0.2 * self.nav_time_ms:
@@ -630,6 +636,13 @@ class FakeTh(ThPort):
         # 腕が振れる範囲の問い合わせ（WP-WIT-01）。試験が側ごとの答えを置く。
         self.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "CLEAR"}
         self.clearance_reject = False      # True なら結果が来ない（拒否の想定）
+        # 向きのずれで盤の面にかかる場面（WP-PANEL-05）。clearance_facing_yaw を置くと、
+        # LEFT / RIGHT の問い合わせは今の向きが「-n の向き」から
+        # clearance_facing_tol_rad を越えてずれていれば BLOCKED になる
+        # （本物の th は今の向きから ±90° 回した範囲を確かめ、ずれたまま問うと
+        # 盤の面で塞がれる。CURRENT の問い合わせには効かない）。既定 None は今までどおり。
+        self.clearance_facing_yaw: Optional[float] = None
+        self.clearance_facing_tol_rad = 0.035
         self.clearance_queries = []        # (request_id, sides, region, at_ms)
         self._clearances: List[ClearanceResult] = []
 
@@ -671,8 +684,12 @@ class FakeTh(ThPort):
         if self.clearance_reject:
             return
         for side in sides:
-            self._clearances.append(ClearanceResult(request_id, side,
-                                                    self.clearance.get(side, "CLEAR")))
+            result = self.clearance.get(side, "CLEAR")
+            if (side in ("LEFT", "RIGHT") and self.clearance_facing_yaw is not None
+                    and abs(core.angle_diff(self.model.yaw, self.clearance_facing_yaw))
+                    > self.clearance_facing_tol_rad):
+                result = "BLOCKED"   # ずれた向きのまま問うと、範囲が盤の面にかかる
+            self._clearances.append(ClearanceResult(request_id, side, result))
 
     def poll_clearances(self) -> List[ClearanceResult]:
         out, self._clearances = self._clearances, []

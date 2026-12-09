@@ -1389,7 +1389,7 @@ class Runner:
                 self._next_panel()
             elif r.result == "SKIPPED":
                 self._maybe_queue_back()
-                self._skip(SkipEvent.ARM_SPACE_BLOCKED)
+                self._skip(SkipEvent.ARM_SPACE_BLOCKED, detail=getattr(r, "detail", ""))
             elif r.result == "HALT":
                 self._halt(core.classify_halt(HaltEvent.ARM_STUCK))
             return

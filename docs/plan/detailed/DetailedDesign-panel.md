@@ -67,7 +67,7 @@
 | 段 | すること（Spec-arm §2 の順） | 次へ |
 | --- | --- | --- |
 | `IDLE` | `start_work` を待つ。受ける条件: 腕の制御器と繋がり `stowed`・`FAULT`／`ESTOP` でない・昇降機の高さが読める・盤が引ける | 受けたら測る点を決め（§1.2）、`ALIGN` |
-| `ALIGN`（順 2） | 腕は格納のまま。**最初の点の `s_r`、中心線上**へ動く（§2.2 の「動き」）。`|t|` が `panel_align_tol_m` を越えていれば、中心線上の目標へ向いて進み、`−n` を向き直す。越えていなければ `−n` を向いて前後の並進だけ | 着いたら `CLEAR_SIDE`。**並進を th が拒んだ（`corner_obstacle` など）ら `SKIPPED`・`arm_space_blocked`**（測るスペースが無い。spec の「届かず」） |
+| `ALIGN`（順 2） | 腕は格納のまま。**最初の点の `s_r`、中心線上**へ動く（§2.2 の「動き」）。`|t|` が `panel_align_tol_m` を越えていれば、中心線上の目標へ向いて進み、`−n` を向き直す。越えていなければ `−n` を向いて前後の並進だけ。**並進が要らなくても、向きが `−n` から `witness_turn_tol_rad` を越えてずれていれば向き直す**（2026-12-09。th の走行は着いた向きを細かく揃えず、sim で 26° ずれて着いた。`CLEAR_SIDE` の問い合わせは今の向きから ±90° 回した範囲なので、ずれたまま問うと盤の面にかかって `BLOCKED` になる） | 着いて**向きも揃ったら** `CLEAR_SIDE`。**並進を th が拒んだ（`corner_obstacle` など）ら `SKIPPED`・`arm_space_blocked`**（測るスペースが無い。spec の「届かず」） |
 | `CLEAR_SIDE`（順 3） | `LEFT`・`RIGHT` を問い合わせる（範囲は `witness_arm_region`） | 空いた側へ `TURN_OUT`。**両方とも `CLEAR` でなければ `SKIPPED`・`arm_space_blocked`** |
 | `TURN_OUT` | `−n` ± 90° へ旋回 | `LIFT_UP` |
 | `LIFT_UP`（順 4） | 昇降機を「十分に上げる」高さ（§3）へ `goto` | `ARRIVED` で `CHECK_DEPLOY` |
