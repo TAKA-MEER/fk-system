@@ -1808,3 +1808,23 @@ def test_lift_up_stale_wait_still_bound_by_deadline():
     assert got and got[0].result == "HALT"
     assert w.worker.last_halt_reason == "timeout"
     assert len(w.lift.gotos) == 1
+
+
+class _UnknownCeilingLift(FakeLift):
+    """天井の ok が分からない（None）昇降部。"""
+
+    def ceiling_ok(self):
+        return None
+
+
+def test_lift_up_stale_with_unknown_ceiling_halts_without_reissue():
+    w = PW(params=_NO_SETTLE)
+    w.lift = _UnknownCeilingLift(height_mm=0.0)
+    w.worker._lift = w.lift
+    w.lift.stale_goto_count = 1000
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got and got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "lift_not_arrived"
+    assert len(w.lift.gotos) == 1
