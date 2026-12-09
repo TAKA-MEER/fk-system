@@ -1746,3 +1746,65 @@ def test_settle_jolt_every_time_halts_turn_not_aligned():
     assert w.worker.last_halt_reason == "turn_not_aligned"
     assert len(w.turns()) == 2 + 1 + core.Params().witness_turn_retry_max
     assert len(w.arm.measures) == 1
+
+
+# ---------------------------------------------------------------------------
+# LIFT_UP の CEILING_STALE（天井の距離計の一時の読み失敗）は待って出し直す（WP-PANEL-10）
+# ---------------------------------------------------------------------------
+
+def _stale_pw(stale_count, recover_ms=300.0, params=None):
+    w = PW(params=params or _NO_SETTLE)
+    w.lift.stale_goto_count = stale_count
+    w.lift.ceiling_recover_ms = recover_ms
+    w.enter()
+    w.start()
+    return w
+
+
+def test_lift_up_waits_for_ceiling_then_reissues_goto():
+    w = _stale_pw(1, recover_ms=700.0)
+    got = w.wait_done()
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    raise_mm = w.worker._raise_mm
+    ups = [g for g in w.lift.gotos if g[0] == raise_mm]
+    # 1 回目は CEILING_STALE で終わり、天井が ok に戻る（700 ms 後）まで出し直さない
+    assert len(ups) >= 2
+    assert ups[1][1] - ups[0][1] >= 700.0 - 1e-9
+
+
+def test_lift_up_stale_reissue_limited_to_retry_max():
+    w = _stale_pw(1000)
+    got = w.wait_done()
+    assert got and got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "lift_not_arrived"
+    n = core.Params().panel_lift_stale_retry_max
+    assert len(w.lift.gotos) == 1 + n
+
+
+def test_lift_up_stale_retry_max_param_is_used():
+    w = _stale_pw(1000, params=core.Params(panel_turn_settle_ms=0.0, panel_lift_stale_retry_max=0))
+    w.wait_done()
+    assert w.worker.last_halt_reason == "lift_not_arrived"
+    assert len(w.lift.gotos) == 1
+
+
+def test_lift_up_other_reason_halts_immediately():
+    w = PW(params=_NO_SETTLE)
+    w.lift.goto_refuse = True
+    w.lift.goto_refuse_reason = "MAX_RUN"
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got and got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "lift_not_arrived"
+    assert len(w.lift.gotos) == 1
+
+
+def test_lift_up_stale_wait_still_bound_by_deadline():
+    # 天井がいつまでも ok に戻らない間は出し直さず待ち、段の締め切りで止まる
+    w = _stale_pw(1, recover_ms=1e12)
+    got = w.wait_done(max_ticks=20000)
+    assert got and got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "timeout"
+    assert len(w.lift.gotos) == 1
