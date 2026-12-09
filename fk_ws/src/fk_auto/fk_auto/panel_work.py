@@ -421,8 +421,8 @@ class PanelWorker(ArmPort):
         if phase == "MEASURE":
             self._current_meas_id = None
 
-    def _queue_result(self, result: str, reason: str = "") -> None:
-        self._results.append(ArmResult(self._panel_id, result, reason, self._points_now()))
+    def _queue_result(self, result: str, reason: str = "", detail: str = "") -> None:
+        self._results.append(ArmResult(self._panel_id, result, reason, self._points_now(), detail))
         self._phase = "IDLE"
         self._panel, self._panel_id = None, ""
         self._points, self._points_out = [], []
@@ -434,8 +434,8 @@ class PanelWorker(ArmPort):
         self._point_raise_pending = False
         self._point_raise_done = False
 
-    def _finish(self, result: str, reason: str = "") -> None:
-        self._queue_result(result, reason)
+    def _finish(self, result: str, reason: str = "", detail: str = "") -> None:
+        self._queue_result(result, reason, detail)
 
     def _halt(self, reason: str) -> None:
         if self._phase == "IDLE":
@@ -604,7 +604,8 @@ class PanelWorker(ArmPort):
                     self._align_iters += 1
                 elif st2.startswith("halt:"):
                     if self._act_rejected:
-                        self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
+                        self._finish("SKIPPED", "arm_space_blocked",
+                                   detail=f"align_translate={self._act_rejected}")
                         return
                     self._halt(st2.split(":", 1)[1])
                     return
@@ -624,12 +625,24 @@ class PanelWorker(ArmPort):
             if st.startswith("halt:"):
                 r = st.split(":", 1)[1]
                 if self._act_rejected:
-                    self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
+                    self._finish("SKIPPED", "arm_space_blocked",
+                               detail=f"align_translate={self._act_rejected}")
                     return
                 self._halt(r)
             elif st == "done" and abs(self._st()[0] - pt.s_r) <= tol_s:
                 self._enter("CLEAR_SIDE")
             return
+        # 位置が許容差の内でも、向きが −n から許容差を越えてずれていれば向き直す
+        # （DetailedDesign-panel.md §2.1。th は着いた向きを細かく揃えず、sim で 26° ずれた。
+        # CLEAR_SIDE の問い合わせは今の向きから ±90° 回した範囲で、ずれたまま問うと
+        # 盤の面にかかって両側 BLOCKED になる）。
+        if abs(core.angle_diff(s.th.yaw, self._facing)) > self.p.witness_turn_tol_rad:
+            st = self._turn_logic(s, self._facing)
+            if st.startswith("halt:"):
+                self._halt(st.split(":", 1)[1])
+                return
+            if st != "done":
+                return
         self._enter("CLEAR_SIDE")
 
     def _do_clear_side(self, s):
@@ -645,7 +658,9 @@ class PanelWorker(ArmPort):
         elif right == "CLEAR":
             self._side = "RIGHT"
         else:
-            self._finish("SKIPPED", "arm_space_blocked")
+            yaw_err = core.angle_diff(s.th.yaw, self._facing)
+            self._finish("SKIPPED", "arm_space_blocked",
+                         detail=f"LEFT={left} RIGHT={right} yaw_err={yaw_err:.3f}")
             return
         self._side_yaw = self._side_yaw_for(self._side)
         self._stow_side_yaw = self._side_yaw
