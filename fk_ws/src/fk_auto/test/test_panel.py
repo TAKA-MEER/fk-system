@@ -1736,16 +1736,34 @@ def test_no_settle_wait_when_already_aligned():
 
 
 def test_settle_jolt_every_time_halts_turn_not_aligned():
-    # 毎回ずれる th では witness_turn_retry_max 回の残りのあと turn_not_aligned で止まる。
-    w = PW()
-    w.th.model.turn_done_jolt_count = 0
+    # 毎回ずれる th では panel_turn_retry_max 回の残りのあと turn_not_aligned で止まる（WP-PANEL-11）。
+    assert core.Params().panel_turn_retry_max == 5
+    for n in (None, 2, 7):
+        params = core.Params() if n is None else core.Params(panel_turn_retry_max=n)
+        w = PW(params=params)
+        w.th.model.turn_done_jolt_count = 0
+        w.enter()
+        w.start()
+        got, seen = _run_jolt(w, _in("AIM"))
+        assert got and got[0].result == "HALT" and got[0].reason == "arm_stuck"
+        assert w.worker.last_halt_reason == "turn_not_aligned"
+        assert len(w.turns()) == 2 + 1 + (5 if n is None else n)
+        assert len(w.arm.measures) == 1
+
+
+def test_turn_jolt_four_times_then_calm_still_done():
+    # ずれが 4 回続いて止む場面は、witness_turn_retry_max=2 のままでも止まらず 5 点が済む
+    # （盤は panel_turn_retry_max を使う）。
+    p = core.Params(witness_turn_retry_max=2)
+    w = PW(params=p)
+    w.th.model.turn_done_jolt_count = 4
     w.enter()
     w.start()
     got, seen = _run_jolt(w, _in("AIM"))
-    assert got and got[0].result == "HALT" and got[0].reason == "arm_stuck"
-    assert w.worker.last_halt_reason == "turn_not_aligned"
-    assert len(w.turns()) == 2 + 1 + core.Params().witness_turn_retry_max
-    assert len(w.arm.measures) == 1
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    assert len(w.turns()) == 10 + 4          # 一通りの 10 回 + 残りを回した 4 回（2 回を越えた）
+    assert len(w.arm.measures) == 5
 
 
 # ---------------------------------------------------------------------------

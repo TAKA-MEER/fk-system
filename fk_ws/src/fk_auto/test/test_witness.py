@@ -374,7 +374,8 @@ def test_turn_retry_then_done():
 
 
 def test_turn_retry_max_halt():
-    p = core.Params(witness_turn_retry_max=1)
+    # お立会試験は witness_turn_retry_max を使う（盤の panel_turn_retry_max は効かない。WP-PANEL-11）
+    p = core.Params(witness_turn_retry_max=1, panel_turn_retry_max=9)
     w = Wit(params=p, turn_time_ms=300)
     w.enter()
     assert w.start().accepted
