@@ -71,7 +71,7 @@
 | `CLEAR_SIDE`（順 3） | `LEFT`・`RIGHT` を問い合わせる（範囲は `witness_arm_region`） | 空いた側へ `TURN_OUT`。**両方とも `CLEAR` でなければ `SKIPPED`・`arm_space_blocked`** |
 | `TURN_OUT` | `−n` ± 90° へ旋回 | `LIFT_UP` |
 | `LIFT_UP`（順 4） | 昇降機を「十分に上げる」高さ（§3）へ `goto` | `ARRIVED` で `CHECK_DEPLOY` |
-| `CHECK_DEPLOY` | 直前の問い合わせ（`CURRENT`） | `CLEAR` で `DEPLOY`。でなければ止まる |
+| `CHECK_DEPLOY` | **向きが横向き（`TURN_OUT` の向き）から `witness_turn_tol_rad` を越えてずれていれば、先に横向きへ向き直す**（腕は格納のまま。2026-12-09。sim で昇降機を上げる約 24 秒の間に止まったまま自己位置の向きが 0.025 rad 流れ、`DEPLOY` の向きの確かめで止まった）。揃ってから直前の問い合わせ（`CURRENT`） | `CLEAR` で `DEPLOY`。でなければ止まる |
 | `DEPLOY` | 腕の制御器に `goto deploy` | `deployed` で `TURN_FRONT` |
 | `TURN_FRONT`（順 5） | `−n` へ旋回 | `MOVE` |
 | `MOVE`（順 7） | 今の点の `s_r` へ前後の並進（`−n` を向いたまま。§2.2） | `AIM` |
