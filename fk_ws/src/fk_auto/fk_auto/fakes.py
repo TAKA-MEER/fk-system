@@ -166,6 +166,14 @@ class ThModel:
         return (self._last_valid_hb_ms is not None
                 and self._now - self._last_valid_hb_ms <= self.measure_link_timeout_ms)
 
+    def _arm_jolt(self, now_ms: float) -> None:
+        """旋回の DONE を返したとき、向きの揺れを仕込む（WP-PANEL-07）。"""
+        if self.turn_done_jolt_rad != 0.0 and (
+                self.turn_done_jolt_count == 0
+                or self._jolts_armed < self.turn_done_jolt_count):
+            self._jolts_armed += 1
+            self._jolt_due = (now_ms + self.turn_done_jolt_delay_ms, self.turn_done_jolt_rad)
+
     def _yaw_blocked(self) -> bool:
         if self.yaw_blocked_yaw is None:
             return False
@@ -207,12 +215,7 @@ class ThModel:
                 elif self.mode == "AT_PANEL":
                     self.state = "WORKING"
             self.out_results.append(ThResult(cid, cmd, "DONE", ""))
-            if self.turn_done_jolt_rad != 0.0 and (
-                    self.turn_done_jolt_count == 0
-                    or self._jolts_armed < self.turn_done_jolt_count):
-                self._jolts_armed += 1
-                self._jolt_due = (now_ms + self.turn_done_jolt_delay_ms,
-                                  self.turn_done_jolt_rad)
+            self._arm_jolt(now_ms)
         # 状態の配信の遅れが尽きたら、ADJUST から座っている状態へ戻す（WP-PANEL-04）
         if self._adjust_until is not None and now_ms >= self._adjust_until:
             self._adjust_until = None
@@ -599,6 +602,7 @@ class ThModel:
                     self.state = "ADJUST"
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
+            self._arm_jolt(self._now)
             self._goal_unplannable = False
             if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
                 self._enter_adjust_lag()
