@@ -52,7 +52,20 @@ class ThModel:
                  turn_time_ms: float = 0,
                  status_lag_ms: float = 0,
                  arrive_yaw_err_rad: float = 0,
-                 idle_yaw_drift_rad_per_s: float = 0.0):
+                 idle_yaw_drift_rad_per_s: float = 0.0,
+                 turn_done_jolt_rad: float = 0.0,
+                 turn_done_jolt_count: int = 1,
+                 turn_done_jolt_delay_ms: float = 100.0):
+        # 旋回の DONE のあとの向きの揺れ（WP-PANEL-07）。既定 0 は揺れない。
+        # 旋回の DONE を返した時点で turn_done_jolt_rad が 0 でなければ、その
+        # turn_done_jolt_delay_ms 後に向きがこの量（rad）だけずれる。本物の th は旋回の
+        # 「済み」を返した 0.1 秒後に 0.024 rad 動いた（sim。止まりぎわの揺れ・自己位置の跳び）。
+        # 揺れる回数は turn_done_jolt_count（0 は毎回）。rad は試験が途中で書き換えてよい。
+        self.turn_done_jolt_rad = turn_done_jolt_rad
+        self.turn_done_jolt_count = turn_done_jolt_count
+        self.turn_done_jolt_delay_ms = turn_done_jolt_delay_ms
+        self._jolts_armed = 0
+        self._jolt_due: Optional[Tuple[float, float]] = None   # (時刻, 量)
         # 止まっている間の向きの推定の流れ（WP-PANEL-06）。既定 0 は今までどおり流れない。
         # 盤前（AT_PANEL の WORKING・AUTO_MEASURE の WAIT）で止まっているあいだだけ、
         # 自己位置の向きがこの速さ（rad/s）で流れる。旋回・並進の最中（ADJUST）は流さない。
@@ -153,6 +166,14 @@ class ThModel:
         return (self._last_valid_hb_ms is not None
                 and self._now - self._last_valid_hb_ms <= self.measure_link_timeout_ms)
 
+    def _arm_jolt(self, now_ms: float) -> None:
+        """旋回の DONE を返したとき、向きの揺れを仕込む（WP-PANEL-07）。"""
+        if self.turn_done_jolt_rad != 0.0 and (
+                self.turn_done_jolt_count == 0
+                or self._jolts_armed < self.turn_done_jolt_count):
+            self._jolts_armed += 1
+            self._jolt_due = (now_ms + self.turn_done_jolt_delay_ms, self.turn_done_jolt_rad)
+
     def _yaw_blocked(self) -> bool:
         if self.yaw_blocked_yaw is None:
             return False
@@ -173,6 +194,9 @@ class ThModel:
             self.yaw = core.wrap_angle(self.yaw + self.idle_yaw_drift_rad_per_s * dt / 1000.0)
         if self.expand_fn is not None:
             self.expand_fn(self)               # 機体がある所まで来たら地図が広がる（試験用）
+        if self._jolt_due is not None and now_ms >= self._jolt_due[0]:
+            self.yaw = core.wrap_angle(self.yaw + self._jolt_due[1])
+            self._jolt_due = None
         while self._queue and self._queue[0][0] <= now_ms:
             _, cid, cmd, args = self._queue.popleft()
             self._handle(cid, cmd, args)
@@ -191,6 +215,7 @@ class ThModel:
                 elif self.mode == "AT_PANEL":
                     self.state = "WORKING"
             self.out_results.append(ThResult(cid, cmd, "DONE", ""))
+            self._arm_jolt(now_ms)
         # 状態の配信の遅れが尽きたら、ADJUST から座っている状態へ戻す（WP-PANEL-04）
         if self._adjust_until is not None and now_ms >= self._adjust_until:
             self._adjust_until = None
@@ -577,6 +602,7 @@ class ThModel:
                     self.state = "ADJUST"
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
+            self._arm_jolt(self._now)
             self._goal_unplannable = False
             if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
                 self._enter_adjust_lag()

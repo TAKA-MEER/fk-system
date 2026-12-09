@@ -141,6 +141,7 @@ class Params:
     panel_move_retry_max: int = 2
     panel_cover_step_m: float = 0.05
     panel_cover_back_max_m: float = 0.30
+    panel_reaim_max: int = 3
 
 
 # ---------------------------------------------------------------------------

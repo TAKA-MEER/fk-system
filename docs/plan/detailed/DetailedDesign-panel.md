@@ -75,7 +75,7 @@
 | `DEPLOY` | 腕の制御器に `goto deploy` | `deployed` で `TURN_FRONT` |
 | `TURN_FRONT`（順 5） | `−n` へ旋回 | `MOVE` |
 | `MOVE`（順 7） | 今の点の `s_r` へ前後の並進（`−n` を向いたまま。§2.2） | `AIM` |
-| `AIM` | 今の点の向きへ旋回 | `MEASURE` |
+| `AIM` | 今の点の向きへ旋回 | `MEASURE`。**`MEASURE` の `measure` を出す前・`MOVE` の並進を出す前に、関門が向きのずれ（`yaw_mismatch`）だけで通らなければ、止めずに向き直しの段（`MEASURE` は `AIM`、`MOVE` は `TURN_FRONT`）へ戻る。1 点につき `panel_reaim_max`（3）回まで。越えたら止まる**（2026-12-09。sim で、th が旋回の「済み」を返した 0.1 秒後に向きが 0.024 rad 動き、`measure` の関門で止まった。腕は起きているが何にも触れていない段なので、向き直しても安全） |
 | `MEASURE`（順 6） | 腕の制御器に `measure`（`witness_range_target_mm`・`witness_lower_max_mm`・指示ごとに増やす `id`）。**`meas_ready` でなければ測らず、点の結果を `not_ready`** | `meas.id` が今の `id` の `meas.result` で: `done`・`not_reached`・`no_contact` → 点の結果にして次の点（`TURN_FRONT` から。最後なら `TURN_STOW`）。**`cover` → `COVER_BACK`**。`stopped`・`fault`・`rejected` → 止まる |
 | `COVER_BACK`（排気口のカバー） | 今の向きのまま `BACKWARD` へ `panel_cover_step_m` 並進（その点で下げた量の合計が `panel_cover_back_max_m` まで） | `DONE` で `MEASURE` へ（同じ点を測り直す）。**限りに届いた・th が拒んだら、点の結果を `cover` にして次の点** |
 | `TURN_STOW`（順 8） | 腕を起こした側（`TURN_OUT` と同じ側）へ旋回 | `CHECK_STOW` |
@@ -146,6 +146,7 @@
 | `panel_move_retry_max` | 2 | 暫定 |
 | `panel_cover_step_m` | 0.05 | 暫定（`FK-V6`。一度に下げる量） |
 | `panel_cover_back_max_m` | 0.30 | 暫定（`FK-V6`。1 点で下げてよい合計） |
+| `panel_reaim_max` | 3 | 暫定（1 点で向き直しの段へ戻ってよい回数。§2.3 の `AIM` の行） |
 
 ---
 
