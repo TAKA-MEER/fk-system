@@ -84,6 +84,7 @@ class ArmResult:
     result: str
     reason: str = ""
     points: Tuple[Tuple[str, str], ...] = ()
+    detail: str = ""   # 何で塞がったか（WP-PANEL-05。Runner の diag の skip の detail へ渡す）
 
 
 # ---------------------------------------------------------------------------
