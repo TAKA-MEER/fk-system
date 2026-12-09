@@ -1212,3 +1212,165 @@ def test_pause_resume_lift_sends_new_goto_when_lift_lowered():
     out = w.wait_done()
     assert out[0].result == "DONE"
     assert [g[0] for g in w.lift.gotos[gotos_before:]] == [1000.0]
+
+
+# ---------------------------------------------------------------------------
+# 6c. CHECK_DEPLOY・CHECK_STOW の前の向き直し（WP-PANEL-06）
+# ---------------------------------------------------------------------------
+
+class YawRecordingTh(FakeTh):
+    """CURRENT の問い合わせを受けた時点の向き・worker の段を記録する。"""
+
+    def __init__(self, model=None):
+        super().__init__(model)
+        self.worker = None
+        self.query_yaws = []     # (sides, yaw, at_ms, phase)
+
+    def check_clearance(self, request_id, sides, region):
+        phase = self.worker._phase if self.worker is not None else ""
+        self.query_yaws.append((tuple(sides), self.model.yaw, self._now, phase))
+        return super().check_clearance(request_id, sides, region)
+
+
+def _pw_recording():
+    w = PW()
+    w.th = YawRecordingTh(w.th.model)
+    w.th.worker = w.worker
+    w.worker._th = w.th
+    return w
+
+
+def _run_drift(w, when, rate_rad_per_s, pred, once=False, max_ticks=6000):
+    """when() が真の周期だけ向きの推定を流す（once なら最初の 1 周期だけ）。"""
+    fired = False
+    for _ in range(max_ticks):
+        if pred():
+            return True
+        if when() and not (once and fired):
+            w.th.model.idle_yaw_drift_rad_per_s = rate_rad_per_s
+            fired = True
+        else:
+            w.th.model.idle_yaw_drift_rad_per_s = 0.0
+        w._tick()
+    return pred()
+
+
+def _in_phase(w, phase):
+    return lambda: w.worker._phase == phase
+
+
+def _current_queries(w, phase=None):
+    return [q for q in w.th.query_yaws
+            if q[0] == ("CURRENT",) and (phase is None or q[3] == phase)]
+
+
+def test_check_deploy_turns_back_when_yaw_drifts_after_lift_up():
+    # LIFT_UP を終えて CHECK_DEPLOY に入る周期に、止まったまま向きが 0.05 rad 流れる
+    #（LIFT_UP の最中は goto の再送の関門が向きを見るので、許容差の内で上がりきる）。
+    # CHECK_DEPLOY が旋回を出し、CURRENT の問い合わせはその旋回が DONE になったあと
+    # （向きが許容差の内）にだけ出て、DEPLOY に入り、5 点が done になる。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    got = []
+    side_yaw = {}
+
+    def pred():
+        if w.worker._side_yaw is not None:
+            side_yaw["v"] = w.worker._side_yaw
+        return bool(got.extend(w.done()) or got)
+
+    assert _run_drift(w, _in_phase(w, "CHECK_DEPLOY"), 0.5, pred, once=True)
+    assert got[0].result == "DONE"
+    assert len(got[0].points) == 5 and all(v == "done" for _, v in got[0].points)
+    assert w.worker.last_halt_reason != "yaw_mismatch"
+    lift_at = w.lift.gotos[0][1]
+    turns = [t for t in w.turns() if t.at_ms > lift_at]
+    assert turns, "LIFT_UP のあとに旋回が出ていない"
+    assert turns[0].angle_rad == pytest.approx(-0.05, abs=0.005)   # 流れた分（正）を戻す
+    cur = _current_queries(w, "CHECK_DEPLOY")
+    assert len(cur) == 1
+    # 向き直す前に CURRENT を問わない・問うときの向きは許容差の内
+    assert cur[0][2] > turns[0].at_ms
+    assert abs(core.angle_diff(cur[0][1], side_yaw["v"])) <= 0.035 + 1e-9
+
+
+def test_check_deploy_no_turn_when_drift_within_tol():
+    # 流れが許容差（0.035）の内（0.02 rad）なら旋回を出さない（今の流れを変えない）。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    got = []
+    ok = _run_drift(w, _in_phase(w, "CHECK_DEPLOY"), 0.2,
+                    lambda: bool(got.extend(w.done()) or got), once=True)
+    assert ok
+    assert got[0].result == "DONE"
+    n = len(w.turns())
+    drift_turns = [t for t in w.turns() if 0.0 < abs(t.angle_rad) < 0.05]
+    assert drift_turns == []
+    assert len(_current_queries(w, "CHECK_DEPLOY")) == 1
+    assert n >= 1
+
+
+def test_check_deploy_discards_result_obtained_before_turn():
+    # 向き直す前に受けた問い合わせの結果（CURRENT=CLEAR）が残っていても使わず、
+    # 向きが揃ってから問い直す。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    w.run(lambda: w.worker._phase == "CHECK_DEPLOY")
+    w.worker._clear_asked = True
+    w.worker._clear_id = "stale"
+    w.worker._clear_results = {"CURRENT": "CLEAR"}
+    w.th.model.yaw = core.wrap_angle(w.worker._side_yaw + 0.3)
+    side_yaw = w.worker._side_yaw
+    got = []
+    w.run(lambda: bool(got.extend(w.done()) or got))
+    assert got[0].result == "DONE"
+    cur = _current_queries(w, "CHECK_DEPLOY")
+    assert len(cur) == 1                      # 古い結果で DEPLOY に進まず、問い直した
+    assert abs(core.angle_diff(cur[0][1], side_yaw)) <= 0.035 + 1e-9
+
+
+def test_check_stow_turns_back_when_yaw_drifts():
+    # STOW の前（腕は起きたまま）に向きが流れていれば、CHECK_STOW が向き直してから問い合わせる。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    got = []
+    stow_yaw = {}
+
+    def pred():
+        if w.worker._stow_side_yaw is not None:
+            stow_yaw["v"] = w.worker._stow_side_yaw
+        return bool(got.extend(w.done()) or got)
+
+    assert _run_drift(w, _in_phase(w, "CHECK_STOW"), 1.0, pred, once=True)
+    assert got[0].result == "DONE"
+    assert w.worker.last_halt_reason != "yaw_mismatch"
+    assert w.arm.stowed
+    cur = _current_queries(w, "CHECK_STOW")
+    assert len(cur) == 1
+    turns = [t for t in w.turns() if t.at_ms < cur[0][2]]
+    assert turns and turns[-1].angle_rad == pytest.approx(-0.1, abs=0.01)
+    assert turns[-1].at_ms < cur[0][2]
+    assert abs(core.angle_diff(cur[0][1], stow_yaw["v"])) <= 0.035 + 1e-9
+
+
+@pytest.mark.parametrize("phase", ["DEPLOY", "STOW"])
+def test_yaw_drift_during_arm_move_still_halts(phase):
+    # 腕が動いている間（DEPLOY・STOW）に向きが許容差を越えたら、向き直さず yaw_mismatch で止まる。
+    w = _pw_recording()
+    w.enter()
+    w.start()
+    n_turns = {}
+
+    def pred():
+        if w.worker._phase == phase and "n" not in n_turns:
+            n_turns["n"] = len(w.turns())
+        return bool(w.worker.last_halt_reason)
+
+    assert _run_drift(w, _in_phase(w, phase), 1.0, pred, once=True)
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert len(w.turns()) == n_turns["n"]          # 向き直しの旋回は出していない
+    assert w.arm.stops > 0
