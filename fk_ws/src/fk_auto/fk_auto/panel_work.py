@@ -673,8 +673,12 @@ class PanelWorker(ArmPort):
         if not self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
             if self._th_adjust_lag():
                 return
-            self._halt(self._gate_reason or "gate")
-            return
+            # 向きの確かめは最初の goto を出すときだけ。出し直し（同じ目標）が向きの推定の
+            # 流れで通らないときは止めず・出さずに待つ（CHECK_DEPLOY が向きを取り直す。
+            # DetailedDesign-panel.md §2.3）。ほかの理由は今のとおり止まる。
+            if not (self._lift_sent and self._gate_reason == "yaw_mismatch"):
+                self._halt(self._gate_reason or "gate")
+                return
         st = self._lift.goto_status() if self._lift is not None else None
         if st == "ARRIVED":
             self._lift_sent = False
