@@ -448,7 +448,8 @@ def test_align_translate_rejected_skips():
     w.worker._th = w.th
     w.start()
     out = w.wait_done()
-    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked")]
+    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked", (),
+                             "align_translate=corner_obstacle")]
 
 
 class CancelledTranslateOnceTh(FakeTh):
@@ -468,6 +469,78 @@ class CancelledTranslateOnceTh(FakeTh):
             return
         return super().send(command_id, command, map_instance_id, x, y, yaw, angle_rad,
                             side, distance_m)
+
+
+# ---------------------------------------------------------------------------
+# 6b. ALIGN の向き直し（WP-PANEL-05。位置は許容差の内でも向き直す）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("side,x,yaw", [
+    ("front", 1.76, math.pi + 0.46),
+    ("back", -1.76, 0.46),
+])
+def test_align_turns_when_arrival_yaw_off(side, x, yaw):
+    # 着いた向きが 0.46 rad ずれ、位置は許容差の内。ALIGN が旋回を 1 回以上出し、
+    # CLEAR_SIDE の問い合わせは旋回が DONE になったあと（向きが許容差の内）にだけ出る。
+    # 偽の th は clearance_facing_yaw を置くと、ずれた向きのまま問うと BLOCKED を返す。
+    w = PW(x=x, y=0.0, yaw=yaw)
+    w.enter()
+    w.start(side=side)
+    w.th.clearance_facing_yaw = w.worker._facing
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert all(v == "done" for _, v in out[0].points)
+    turns = w.turns()
+    assert turns and turns[0].angle_rad == pytest.approx(-0.46, abs=0.01)
+    first_q = w.th.clearance_queries[0]
+    assert first_q[1] == ("LEFT", "RIGHT")
+    assert turns[0].at_ms < first_q[3]       # 問い合わせは旋回を出したあと
+    # 向きが許容差の内になってから問う（ずれていれば偽の th が BLOCKED を返す）
+    assert abs(core.angle_diff(yaw + turns[0].angle_rad, w.worker._facing)) <= 0.035 + 1e-9
+
+
+def test_align_no_turn_when_yaw_within_tol():
+    # ずれが witness_turn_tol_rad（0.035）以内なら旋回を出さない。
+    w = PW(yaw=math.pi + 0.02)
+    w.enter()
+    w.start()
+    w.th.clearance_facing_yaw = w.worker._facing
+    w.run(lambda: len(w.th.clearance_queries) >= 1)
+    assert w.turns() == []
+    assert w.th.clearance_queries[0][1] == ("LEFT", "RIGHT")
+
+
+def test_both_sides_blocked_detail():
+    w = PW()
+    w.th.clearance = {"LEFT": "BLOCKED", "RIGHT": "BLOCKED", "CURRENT": "CLEAR"}
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked", (),
+                             "LEFT=BLOCKED RIGHT=BLOCKED yaw_err=0.000")]
+
+
+def test_fake_th_arrive_yaw_err_and_misaligned_clearance_blocked():
+    # meas.goal で着いた向きがずれる選びと、ずれた向きで問うと BLOCKED になる選び。
+    t = FakeTh(ThModel(arrive_yaw_err_rad=0.46))
+    t.model.x, t.model.y, t.model.yaw = 5.0, 0.0, 0.0
+    t.advance(100.0)
+    assert t.model.human_enter_auto()
+    t.send("g1", "meas.goal", map_instance_id=t.model.map_instance_id,
+           x=4.0, y=0.0, yaw=math.pi)
+    t.advance(200.0)
+    t.advance(5000.0)
+    assert t.model.yaw == pytest.approx(core.wrap_angle(math.pi + 0.46), abs=1e-9)
+    assert any(r.result == "ARRIVED" for r in t.poll_results())
+    t.clearance_facing_yaw = math.pi
+    t.check_clearance("q1", ("LEFT", "RIGHT"), (0, 0, 0, 0))
+    got = t.poll_clearances()
+    assert [(r.side, r.result) for r in got] == [("LEFT", "BLOCKED"), ("RIGHT", "BLOCKED")]
+    # 向きを合わせれば今までどおり CLEAR
+    t.model.yaw = math.pi
+    t.check_clearance("q2", ("LEFT", "RIGHT"), (0, 0, 0, 0))
+    got = t.poll_clearances()
+    assert [(r.side, r.result) for r in got] == [("LEFT", "CLEAR"), ("RIGHT", "CLEAR")]
 
 
 def test_align_translate_cancelled_halts():
@@ -505,7 +578,8 @@ def test_both_sides_blocked_skips_without_moving_arm_or_lift():
     w.enter()
     w.start()
     out = w.wait_done()
-    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked")]
+    assert out == [ArmResult("P001", "SKIPPED", "arm_space_blocked", (),
+                             "LEFT=BLOCKED RIGHT=BLOCKED yaw_err=0.000")]
     assert w.lift.gotos == [] and w.arm.gotos == [] and w.arm.measures == []
 
 
@@ -903,6 +977,45 @@ def test_runner_runs_panel_worker_at_panel():
     assert recs[0][1] == "DONE"
     assert "center=done" in recs[0][2]
     assert worker.poll_results() == []      # 結果は Runner が受けた
+
+
+def test_runner_diag_skip_detail_for_blocked():
+    # 両側 BLOCKED の SKIPPED が Runner の diag の skip の detail に載る（WP-PANEL-05）。
+    recs = []
+
+    def sink(kind, data):
+        recs.append((kind, dict(data)))
+
+    w = World([WPanel(3.0, 0.0)], mechanism=True, diag=sink)
+    armctl = FakeArmCtl()
+    worker = PanelWorker(w.th, w.lift, armctl,
+                         lambda pid: w.runner._core_panels.get(pid),
+                         params=w.p, command_id_prefix="pw")
+    w.runner._arm = worker
+    w.th.clearance = {"LEFT": "BLOCKED", "RIGHT": "BLOCKED", "CURRENT": "CLEAR"}
+
+    def tick2(n=1):
+        for _ in range(n):
+            w.sim.now += 100.0
+            now = w.sim.now
+            w.th.advance(now)
+            w.lift.advance(now)
+            w.ss.advance(now)
+            armctl.advance(now)
+            worker.step(now)
+            w.runner.step(now)
+    w.tick = tick2
+    w.to_select()
+    w.start()
+    ok = False
+    for _ in range(6000):
+        tick2()
+        if w.phase == "FINISH":
+            ok = True
+            break
+    assert ok
+    skips = [d for k, d in recs if k == "skip"]
+    assert any("LEFT=BLOCKED RIGHT=BLOCKED yaw_err=" in (d.get("detail") or "") for d in skips)
 
 
 def test_make_arm_port_true_is_no_mechanism():
