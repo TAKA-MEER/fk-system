@@ -84,7 +84,7 @@
 
 ### 2.2 動き（旋回・並進）
 
-- **旋回**は [-witness.md](DetailedDesign-witness.md) §2.2 と同じ（向きの目標から `angle = wrap(目標 − 今の yaw)`。合わなければ `witness_turn_retry_max` 回まで残りを出し直す。`CANCELLED` は止まる）。
+- **旋回**は [-witness.md](DetailedDesign-witness.md) §2.2 と同じ（向きの目標から `angle = wrap(目標 − 今の yaw)`。合わなければ `witness_turn_retry_max` 回まで残りを出し直す。`CANCELLED` は止まる）。 **旋回の済み（th の `DONE`）のあと、向きが許容差の内に `panel_turn_settle_ms`（500 ms）続いてから「合った」とする。その間に外れたら残りを回す（`witness_turn_retry_max` の数に入れる）**（2026-12-09。sim で、旋回の済みの直後に機体が 0.04 rad ほど揺り戻し、`AIM` →`MEASURE` の関門の `yaw_mismatch` →WP-PANEL-07 の向き直しが 1 秒に 3 回続いた。待つだけなので安全は下がらない。旋回しなくても今の向きが許容差の内なら待たずに合ったとする〈止まっている機体〉）。
 - **並進**は `meas.translate`。`−n` を向いた機体の今の `s` から目標の `s` を引いた差が正なら `FORWARD`、負なら `BACKWARD`、距離はその絶対値。`DONE` のあと差が `panel_move_tol_m` を越えていれば残りを出し直す（`panel_move_retry_max` 回まで）。差が `panel_move_tol_m` 以下なら出さない。
 - 今の `(s, t)` と向きは、th の `/measure/status` の位置と向き（地図の座標）を §1.1 の座標へ直して出す。**腕を起こしている間は、中心線からのずれ（`t`）を直さない**（旋回して横へ進む動きを腕を起こしたまま入れない。ずれは記録だけする）。
 - 腕を起こしたまま前へ進むとき、腕の先が何にも当たらないかは確かめない（台帳 `W-5`。コードの並進の箇所に `WAIVER(demo): W-5` を置く）。
@@ -146,6 +146,7 @@
 | `panel_move_retry_max` | 2 | 暫定 |
 | `panel_cover_step_m` | 0.05 | 暫定（`FK-V6`。一度に下げる量） |
 | `panel_cover_back_max_m` | 0.30 | 暫定（`FK-V6`。1 点で下げてよい合計） |
+| `panel_turn_settle_ms` | 500 | 暫定（旋回の済みのあと向きが落ち着くのを待つ。sim の揺り戻しは 0.5 s ほど） |
 | `panel_reaim_max` | 3 | 暫定（1 点で向き直しの段へ戻ってよい回数。§2.3 の `AIM` の行） |
 
 ---
