@@ -80,6 +80,7 @@ class PanelWorker(ArmPort):
         self._act_cancelled = False
         self._act_rejected = ""
         self._turn_retries = 0
+        self._settle_since: Optional[float] = None   # 旋回の済みのあと向きが許容差の内に入った時刻
         self._tr_sends = 0
         self._tr_retries = 0
         self._align_iters = 0
@@ -411,6 +412,7 @@ class PanelWorker(ArmPort):
             self._act_kind, self._act_id, self._act_done, self._act_cancelled, self._act_rejected = \
                 None, None, False, False, ""
             self._turn_retries = 0
+            self._settle_since = None
             self._tr_sends = 0
             self._tr_retries = 0
             self._align_iters = 0
@@ -497,11 +499,19 @@ class PanelWorker(ArmPort):
             return "wait"
         residual = core.angle_diff(target, s.th.yaw)
         if abs(residual) > tol:
+            self._settle_since = None
             if self._turn_retries < self.p.witness_turn_retry_max:
                 self._turn_retries += 1
                 self._act_kind = None
                 return "wait"
             return "halt:turn_not_aligned"
+        # 済みのあと、向きが許容差の内に panel_turn_settle_ms 続くまで待つ（WP-PANEL-09）
+        if self.p.panel_turn_settle_ms > 0:
+            if self._settle_since is None:
+                self._settle_since = self._now
+            if self._now - self._settle_since < self.p.panel_turn_settle_ms:
+                return "wait"
+        self._settle_since = None
         self._act_kind = None
         self._turn_retries = 0
         return "done"
