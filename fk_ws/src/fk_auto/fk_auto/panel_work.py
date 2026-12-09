@@ -514,12 +514,13 @@ class PanelWorker(ArmPort):
             if self._tr_sends > 0 and self._tr_retries >= self.p.panel_move_retry_max:
                 self._tr_sends = 0
                 return "halt:move_not_aligned"
-            if self._tr_sends > 0:
-                self._tr_retries += 1
             if not self._emit(core.CMD_PANEL_TRANSLATE, side=side, distance_m=dist):
                 if self._th_adjust_lag():
                     return "wait"   # th の状態の配信がまだ ADJUST（WP-PANEL-04）
                 return "halt:" + (self._gate_reason or "gate")
+            # 出し直しの数は並進を実際に出せたときだけ増やす（WP-PANEL-08）
+            if self._tr_sends > 0:
+                self._tr_retries += 1
             self._tr_sends += 1
             return "wait"
         if self._act_rejected:
