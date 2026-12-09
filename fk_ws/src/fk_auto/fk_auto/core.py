@@ -143,6 +143,7 @@ class Params:
     panel_cover_back_max_m: float = 0.30
     panel_reaim_max: int = 3
     panel_turn_settle_ms: float = 500.0
+    panel_lift_stale_retry_max: int = 2   # 天井の値の一時の読み失敗（CEILING_STALE）で LIFT_UP を出し直す回数（1 盤）
 
 
 # ---------------------------------------------------------------------------

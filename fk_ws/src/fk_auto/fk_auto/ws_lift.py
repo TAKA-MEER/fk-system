@@ -136,6 +136,28 @@ def goto_status_from_state(state: Optional[dict], press: int, target_mm: float) 
     return None
 
 
+def goto_reason_from_state(state: Optional[dict], press: int, target_mm: float) -> Optional[str]:
+    """自分の goto が NOT_ARRIVED で終わっているときの goto.reason（CEILING_STALE など）。
+
+    ``goto_status_from_state`` と同じく by・press・target で自分の goto だけを見る
+    （別人の goto の理由を自分のものと取り違えない）。理由が無い・文字列でないときは None。
+    """
+    if goto_status_from_state(state, press, target_mm) not in ("NOT_ARRIVED", "PREEMPTED"):
+        return None
+    reason = state["goto"].get("reason")
+    return reason if isinstance(reason, str) else None
+
+
+def ceiling_ok_from_state(state: Optional[dict]) -> Optional[bool]:
+    """昇降部の状態の ceiling.ok。無い・真偽でないときは None。"""
+    if not isinstance(state, dict):
+        return None
+    c = state.get("ceiling")
+    if not isinstance(c, dict):
+        return None
+    return _bool_or_none(c.get("ok"))
+
+
 # ---------------------------------------------------------------------------
 # 最小の WebSocket クライアント（標準ライブラリだけ。ws:// のみ）
 # ---------------------------------------------------------------------------
@@ -293,6 +315,7 @@ class WsLiftPort(LiftPort):
         self._goto_press: Optional[int] = None
         self._goto_active = False            # goto() が呼ばれている間だけ True
         self._goto_result: Optional[str] = None   # 終わった goto の結果（次に goto() が来るまで残す）
+        self._goto_reason: Optional[str] = None   # その NOT_ARRIVED の理由（goto.reason）
         self._closed = False
         self._thread = threading.Thread(target=self._run, name="ws-lift", daemon=True)
         self._thread.start()
@@ -332,6 +355,7 @@ class WsLiftPort(LiftPort):
                 self._goto_target = target
                 self._goto_active = True
                 self._goto_result = None
+                self._goto_reason = None
             elif self._goto_result is not None:
                 # 結果が出たあとの同じ行き先: 結果を保ち、送らない（新しい指示にしない）
                 pass
@@ -343,6 +367,15 @@ class WsLiftPort(LiftPort):
     def goto_status(self):
         with self._lock:
             return self._goto_result
+
+    def goto_reason(self):
+        with self._lock:
+            return self._goto_reason if self._goto_result == "NOT_ARRIVED" else None
+
+    def ceiling_ok(self):
+        with self._lock:
+            state = self._state
+        return ceiling_ok_from_state(state)
 
     def close(self) -> None:
         with self._lock:
@@ -360,8 +393,10 @@ class WsLiftPort(LiftPort):
             return
         st = goto_status_from_state(state, press, target)
         if st is not None:
+            reason = goto_reason_from_state(state, press, target)
             with self._lock:
                 self._goto_result = st
+                self._goto_reason = reason
                 self._goto_active = False
 
     def _maybe_send(self, conn: _WsConnection, state: Optional[dict]) -> None:
