@@ -91,6 +91,7 @@ class PanelWorker(ArmPort):
         self._clear_asked = False
         # 昇降機・腕・測定
         self._lift_sent = False
+        self._lift_stale_retries = 0   # 今の盤で CEILING_STALE のあと LIFT_UP を出し直した回数
         self._arm_sent = False
         self._measure_sent = False
         self._meas_id_seq = 0
@@ -176,6 +177,7 @@ class PanelWorker(ArmPort):
         self._stow_retried = False
         self._cover_total = 0.0
         self._reaims = 0
+        self._lift_stale_retries = 0
         self._cancel_pending = False
         self._paused = False
         self._paused_emitted = False
@@ -697,9 +699,32 @@ class PanelWorker(ArmPort):
         if st == "ARRIVED":
             self._lift_sent = False
             self._enter("CHECK_DEPLOY")
+        elif st == "NOT_ARRIVED" and self._lift_stale_wait():
+            return
         elif st in ("NOT_ARRIVED", "PREEMPTED"):
             self._lift_sent = False
             self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
+
+    def _lift_stale_wait(self) -> bool:
+        """LIFT_UP の goto が CEILING_STALE（天井の距離計の値が無い・古い）で終えたとき、
+        止めずに待って出し直す（WP-PANEL-10。DetailedDesign-panel.md §2.3）。
+
+        True なら待つ（または出し直した）ので止めない。理由が違う・出し直しが
+        panel_lift_stale_retry_max 回に達した・天井の状態が読めないときは False（今のとおり止まる）。
+        天井が ok に戻ったら、同じ目標を新しい指示（new=True）で出し直す。
+        """
+        if self._lift is None or self._lift.goto_reason() != "CEILING_STALE":
+            return False
+        if self._lift_stale_retries >= self.p.panel_lift_stale_retry_max:
+            return False
+        if self._lift.ceiling_ok() is not True:
+            return self._lift.ceiling_ok() is False
+        self._lift_sent = False   # 次の goto は新しい指示（new=True）
+        if self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
+            self._lift_stale_retries += 1
+        else:
+            self._lift_sent = True   # 関門が通らなかった: 出さず・数えず、次の周期で見直す
+        return True
 
     def _do_check(self, s, nxt: str) -> None:
         self._ask_clearance(("CURRENT",))

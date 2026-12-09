@@ -95,6 +95,7 @@ auto_runner:
     panel_cover_back_max_m: 0.30
     panel_reaim_max: 3
     panel_turn_settle_ms: 500.0
+    panel_lift_stale_retry_max: 2
     explore_cluster_m: 0.5
     explore_clear_m: 0.95
     explore_min_move_m: 0.5
