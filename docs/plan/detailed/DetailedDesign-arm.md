@@ -364,6 +364,7 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | `deployed` | `HOLD` で目標が展開位置（90°）なら `true` |
 | `pc_link` | 本システムと繋がっているか（`hello` を受けて `ping` が途切れていない） |
 | `meas` | 測定の流れ: `phase`（`idle`／`lower`／`contact`／`saved`／`tip_up`／`raise_back`）・`result`（最後の結果。`null`／`done`／`not_reached`／`no_contact`／`stopped`／`fault`。理由 `reason` つき）・`start_height_mm`・`lowered_mm`・`tip_steps`・**`id`**（最後に受けた・拒んだ `measure` の `id`。まだ無ければ `null`）・**`tip_clear`**（先端が上がっているか: 測定の流れで下げた歩数をすべて戻している、または一度も流していない。2026-12-06 確認で足した） |
+| `meas.result` の `cover`（2026-12-09 予約） | **測る点に排気口のカバーがあって当てなかった**（本システムは機体を下げて測り直す。[-panel.md](DetailedDesign-panel.md) §2.1）。**カバーとみなす基準は `FK-V6` の残りで、ファームはまだ出さない**。本システムの口とアームの制御器の偽物は受け・出せるようにする |
 | `meas_ready` | 測定の流れを受けられる機器がそろっているか（`tip_drive`・`tip_contact`・`tip_range` が全部オン） |
 
 ### 13.2 測定の流れ（`arm_core` の `MeasureMachine`）

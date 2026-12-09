@@ -56,6 +56,7 @@
 | `Runner` | 状態機械（`fk_auto.runner`。ROS なし）。**th への指示と昇降機への命令は `Runner` の中の 1 つの送り口だけが出し、送るたびに `gate` を通す**（昇降機を下げ続ける間も 1 回ごと。2026-11-11） |
 | `ThModel` | th の振る舞いの ROS なしのモデル（th Spec-modes.md `SM-3.1.2-120`〜`-142`・th DetailedDesign-measure.md §3.1・§3.2）。**`FakeTh` と `FakeThNode` が同じものを使う**（偽物どうしで th の振る舞いがずれないように。2026-11-11） |
 | `FakeThNode` | ノード `fake_th` のクラス（`fk_sim.fake_th`）。WP-AUTO-01 では `FakeTh` と名付けていたが、偽の口とぶつかるので改める（2026-11-11） |
+| `PanelWorker` | 自律測定の盤前の作業（5 点測定）の状態機械（`fk_auto.panel_work`。ROS なし。`ArmPort` を実装する。2026-12-09。[-panel.md](DetailedDesign-panel.md)）。純関数は `panel_points`・`point_stand`・`panel_raise_mm`（`fk_auto.core`） |
 | `RosSsPort` | ss の口の ROS 2 の実装（`fk_auto.ros_ss`。2026-11-18 WP-AUTO-06。[-auto.md](DetailedDesign-auto.md) §2.5） |
 | `SS_INTERFACE_VERSION` | 取り込んだ ss の型の版（`"3"`）。`/ss/locate/status` の版と比べる。`fk_ws/ss_ref` を進めるときに一緒に見直す |
 | `FakeSsNode` | ノード `fake_ss` のクラス（`fk_sim.fake_ss`。ss の口を ROS 2 で真似る。振る舞いは `fk_auto.fakes.FakeSs`） |
@@ -198,9 +199,21 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `explore_view_rays` | 本 | 72 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しで数える光線の数） |
 | `explore_view_min_cells` | マス | 40 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補にする、見える分からないマスの数の下限） |
 | `explore_view_sep_m` | m | 1.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。見通しの候補どうしの間隔の下限） |
+| `explore_row_front_m` | m | 1.0 | 暫定（2026-12-09。[-auto.md](DetailedDesign-auto.md) §2.10。列の端の見通しの点を、端の盤の正面の面から正面の向きにどれだけ離すか） |
+| `explore_row_end_m` | m | 0.6 | 暫定（2026-12-09。同。列の端から最初の点までの、列に沿った距離） |
+| `explore_row_step_m` | m | 0.5 | 暫定（2026-12-09。同。列の端の先に並べる点の間隔） |
+| `explore_row_range_m` | m | 3.0 | 暫定（2026-12-09。同。列の端から最も遠い点までの、列に沿った距離の上限） |
+| `panel_raise_margin_mm` | mm | 200.0 | spec（仮）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。「十分に上げる」の余裕） |
+| `panel_cover_height_mm` | mm | 150.0 | spec（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。排気口のカバーの高さ） |
+| `arm_bottom_at_lift_bottom_mm` | mm | 1700.0 | 暫定（腕の取り付けが未定。実機で決める）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。昇降機が下端にあるときの、起こした腕の下端の床からの高さ） |
+| `panel_align_tol_m` | m | 0.03 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。中心線からのずれをこれ以下なら直さない） |
+| `panel_move_tol_m` | m | 0.02 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.2。並進の残りをこれ以下なら出し直さない） |
+| `panel_move_retry_max` | 回 | 2 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.2。並進の残りを出し直す回数） |
+| `panel_cover_step_m` | m | 0.05 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。排気口のカバーで一度に下げる量） |
+| `panel_cover_back_max_m` | m | 0.30 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。1 点で下げてよい合計） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
-| `explore_max_goals` | 回 | 8 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
+| `explore_max_goals` | 回 | 12 | 暫定（2026-12-02 に 8。**2026-12-09 に 12**: 列の端の見通しの点〈最大 6 個〉と裏側の点が加わり、8 では境の候補まで届かなかった。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |
 | `row_gap_max_m` | m | 0.3 | 暫定（同じ列とみなす隣との隙間） |
 | `footprint_half_m` | m | 0.275 | 先方（th の機体の外形 0.55 m 角の半分。th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md) §3.5）。`stand_blocked` が立ち位置に置く機体の形（正方形）。2026-11-11 に足した |
 | `map_occupied_min` | — | 1 | 暫定（`/map` のマスの値がこれ以上なら塞がっているとみなす。slam_toolbox は 0・100・−1 しか出さないので、0 より大きければ塞がっている。−1（分からない）は塞がっていないとみなす（[-auto.md](DetailedDesign-auto.md) §3 `stand_blocked`）。2026-11-11 に足した） |

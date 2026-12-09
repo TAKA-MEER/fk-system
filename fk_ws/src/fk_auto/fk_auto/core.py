@@ -105,7 +105,7 @@ class Params:
     explore_clear_m: float = 0.95
     explore_min_move_m: float = 0.5
     explore_tried_m: float = 0.5
-    explore_max_goals: int = 8
+    explore_max_goals: int = 12
     # 中継に入る判定と見通しの候補（names.md §5。WP-AUTO-17 で足した。§2.10）
     explore_known_m: float = 0.5
     explore_view_step_m: float = 0.5
@@ -113,6 +113,11 @@ class Params:
     explore_view_rays: int = 72
     explore_view_min_cells: int = 40
     explore_view_sep_m: float = 1.5
+    # 列の端の見通しの点（names.md §5。WP-AUTO-33 で足した。§2.10）
+    explore_row_front_m: float = 1.0
+    explore_row_end_m: float = 0.6
+    explore_row_step_m: float = 0.5
+    explore_row_range_m: float = 3.0
     # お立会試験の仮の流れ（DetailedDesign-witness.md §5。WP-WIT-01 で足した）
     witness_arm_region: Tuple[float, float, float, float] = (0.0, 2.0, -0.275, 0.275)
     witness_turn_tol_rad: float = 0.035
@@ -2166,6 +2171,188 @@ def view_waypoints(grid: Grid, current_xy: Tuple[float, float], destination: Pos
         yaw = wrap_angle(math.atan2(destination.y - wy, destination.x - wx))
         out.append(Pose(wx, wy, yaw))
     return out
+
+
+# ---------------------------------------------------------------------------
+# row_end_waypoints（§2.10・WP-AUTO-33）
+# ---------------------------------------------------------------------------
+
+def row_end_waypoints(grid: Grid, row_panels: Sequence[Panel],
+                      current_xy: Tuple[float, float], destination: Pose,
+                      tried: Sequence[Pose], params: Params) -> List[Pose]:
+    """列の端の見通しの点（§2.10）。配置図の盤の列の端を越えた所に、正面側の通路から立って
+    背面側を向く点を、境の候補・見通しの候補より先に試すための並びを返す。
+
+    - 列の向き（正面の向きに直交）に盤の幅の端（中心 ± 幅/2 を列の向きに射影）を投影し、
+      その最小・最大を両端にする。列の向きは列の盤の正面の向きの円平均から。
+    - 点は端から外へ explore_row_end_m、そこから explore_row_step_m おきに
+      explore_row_range_m まで（ちょうど range の点は含める）。正面の向きには端の盤の
+      正面の面（中心＋奥行き/2）から explore_row_front_m の所に置く。向きは正面の向き＋π。
+    - 残す点: 地図の範囲の中・そのマスが塞がっていない（分からないマスは可）・まわり
+      explore_clear_m 以内に塞がったマスが無い（分からないマスは問わない）・今の位置から
+      explore_min_move_m 以上・試した候補から explore_tried_m より遠い。
+    - 並べ方: 端ごとに「今の位置 → その端の最初の点（フィルタの前の最初の点）＋その点 →
+      目的地」の直線距離が小さい端を先に、端の中は列に近い順（端からの距離の小さい順）。
+    """
+    p = params
+    res = grid.resolution
+    if res <= 0 or not row_panels:
+        return []
+    row_yaw = _circ_mean([q.front_yaw for q in row_panels])
+    fx, fy = math.cos(row_yaw), math.sin(row_yaw)
+    ux, uy = _right_axis(row_yaw)
+
+    def _along(x: float, y: float) -> float:
+        return x * ux + y * uy
+
+    # 盤の幅の端の射影の最小・最大（端の盤もいっしょに覚える）
+    lo_proj = hi_proj = None
+    lo_panel = hi_panel = None
+    for q in row_panels:
+        rx, ry = _right_axis(q.front_yaw)
+        half = q.front_length_m / 2.0
+        for s in (1.0, -1.0):
+            proj = _along(q.x + s * half * rx, q.y + s * half * ry)
+            if lo_proj is None or proj < lo_proj:
+                lo_proj, lo_panel = proj, q
+            if hi_proj is None or proj > hi_proj:
+                hi_proj, hi_panel = proj, q
+    if lo_proj is None or hi_proj is None or lo_panel is None or hi_panel is None:
+        return []
+    # 端からの距離（ちょうど range の点は含める）
+    dists: List[float] = []
+    d = p.explore_row_end_m
+    while d <= p.explore_row_range_m + 1e-9:
+        dists.append(d)
+        if p.explore_row_step_m <= 0:
+            break
+        d += p.explore_row_step_m
+    if not dists:
+        return []
+    gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+    occ_min = p.map_occupied_min
+    clear_r = p.explore_clear_m
+    rad = int(math.ceil(clear_r / res)) + 1 if clear_r >= 0 else 0
+
+    def _world(along: float, front: float) -> Tuple[float, float]:
+        return (along * ux + front * fx, along * uy + front * fy)
+
+    def _keep(wx: float, wy: float) -> bool:
+        v = _grid_cell(grid, wx, wy)
+        if v is None or v >= occ_min:
+            return False
+        if clear_r >= 0:
+            # まわり clear_r 以内に塞がったマスがある点は外す（分からないマスは問わない）
+            lx, ly = gc * (wx - grid.origin_x) + gs * (wy - grid.origin_y), \
+                -gs * (wx - grid.origin_x) + gc * (wy - grid.origin_y)
+            c0, r0 = int(math.floor(lx / res)), int(math.floor(ly / res))
+            for row in range(max(0, r0 - rad), min(grid.height, r0 + rad + 1)):
+                for col in range(max(0, c0 - rad), min(grid.width, c0 + rad + 1)):
+                    if grid.data[row * grid.width + col] < occ_min:
+                        continue
+                    cx, cy = (col + 0.5) * res, (row + 0.5) * res
+                    if math.hypot(cx - lx, cy - ly) <= clear_r + 1e-9:
+                        return False
+        if math.hypot(wx - current_xy[0], wy - current_xy[1]) < p.explore_min_move_m - 1e-9:
+            return False
+        if any(math.hypot(wx - t.x, wy - t.y) <= p.explore_tried_m + 1e-9 for t in tried):
+            return False
+        return True
+
+    # 端ごとに点を並べ（端の中は列に近い順）、端の順は最初の点（フィルタの前）のスコアで決める
+    ends = []
+    for proj, panel, sign in ((lo_proj, lo_panel, -1.0), (hi_proj, hi_panel, 1.0)):
+        front = panel.x * fx + panel.y * fy + panel.front_half_m + p.explore_row_front_m
+        first = _world(proj + sign * dists[0], front)
+        score = (math.hypot(first[0] - current_xy[0], first[1] - current_xy[1])
+                 + math.hypot(destination.x - first[0], destination.y - first[1]))
+        pts = [_world(proj + sign * d, front) for d in dists]
+        ends.append((score, pts))
+    ends.sort(key=lambda e: e[0])
+    yaw = wrap_angle(row_yaw + math.pi)
+    out: List[Pose] = []
+    for _score, pts in ends:
+        for wx, wy in pts:
+            if _keep(wx, wy):
+                out.append(Pose(wx, wy, yaw))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# row_end_back_waypoint（§2.10・WP-AUTO-34）
+# ---------------------------------------------------------------------------
+
+def row_end_back_waypoint(grid: Grid, row_panels: Sequence[Panel], reached: Pose,
+                          destination: Pose, tried: Sequence[Pose],
+                          params: Params) -> Optional[Pose]:
+    """列の端の裏側の点（§2.10）。列の端の見通しの点に着いても立ち位置が地図に
+    入らない（まだ中継が要る）とき、次に試す列の裏側の点を返す。
+
+    - 列の向きへの射影は着いた見通しの点（reached）のまま。その端の盤
+      （reached に列の向きで近い側の端の盤）の背面の面（中心から正面の向きの
+      逆へ奥行き/2）から、さらに正面の向きの逆へ explore_row_front_m の所に置く。
+    - 向きは目的地へ向く（atan2）。
+    - 残す条件は列の端の見通しの点と同じ（地図の範囲の中・塞がったマスでない
+      〈分からないマスは可〉・まわり explore_clear_m 以内に塞がったマスが無い
+      〈分からないマスは問わない〉）と、試した候補から explore_tried_m より遠い。
+    - 満たさなければ None。
+    """
+    p = params
+    res = grid.resolution
+    if res <= 0 or not row_panels:
+        return None
+    row_yaw = _circ_mean([q.front_yaw for q in row_panels])
+    fx, fy = math.cos(row_yaw), math.sin(row_yaw)
+    ux, uy = _right_axis(row_yaw)
+
+    def _along(x: float, y: float) -> float:
+        return x * ux + y * uy
+
+    # 盤の幅の端の射影の最小・最大（端の盤もいっしょに覚える。row_end_waypoints と同じ）
+    lo_proj = hi_proj = None
+    lo_panel = hi_panel = None
+    for q in row_panels:
+        rx, ry = _right_axis(q.front_yaw)
+        half = q.front_length_m / 2.0
+        for s in (1.0, -1.0):
+            proj = _along(q.x + s * half * rx, q.y + s * half * ry)
+            if lo_proj is None or proj < lo_proj:
+                lo_proj, lo_panel = proj, q
+            if hi_proj is None or proj > hi_proj:
+                hi_proj, hi_panel = proj, q
+    if lo_proj is None or hi_proj is None or lo_panel is None or hi_panel is None:
+        return None
+    # その端の盤: reached に列の向きで近い側の端の盤
+    reached_along = _along(reached.x, reached.y)
+    if abs(reached_along - lo_proj) <= abs(reached_along - hi_proj):
+        panel = lo_panel
+    else:
+        panel = hi_panel
+    # 背面の面（中心から正面の向きの逆へ奥行き/2）から、さらに正面の向きの逆へ
+    front = panel.x * fx + panel.y * fy - panel.front_half_m - p.explore_row_front_m
+    wx = reached_along * ux + front * fx
+    wy = reached_along * uy + front * fy
+    # 残す条件（row_end_waypoints の点と同じ。分からないマスは問わない）
+    v = _grid_cell(grid, wx, wy)
+    if v is None or v >= p.map_occupied_min:
+        return None
+    if p.explore_clear_m >= 0:
+        gc, gs = math.cos(grid.origin_yaw), math.sin(grid.origin_yaw)
+        lx, ly = gc * (wx - grid.origin_x) + gs * (wy - grid.origin_y), \
+            -gs * (wx - grid.origin_x) + gc * (wy - grid.origin_y)
+        rad = int(math.ceil(p.explore_clear_m / res)) + 1
+        c0, r0 = int(math.floor(lx / res)), int(math.floor(ly / res))
+        for row in range(max(0, r0 - rad), min(grid.height, r0 + rad + 1)):
+            for col in range(max(0, c0 - rad), min(grid.width, c0 + rad + 1)):
+                if grid.data[row * grid.width + col] < p.map_occupied_min:
+                    continue
+                cx, cy = (col + 0.5) * res, (row + 0.5) * res
+                if math.hypot(cx - lx, cy - ly) <= p.explore_clear_m + 1e-9:
+                    return None
+    if any(math.hypot(wx - t.x, wy - t.y) <= p.explore_tried_m + 1e-9 for t in tried):
+        return None
+    yaw = wrap_angle(math.atan2(destination.y - wy, destination.x - wx))
+    return Pose(wx, wy, yaw)
 
 
 # ---------------------------------------------------------------------------

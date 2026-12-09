@@ -182,6 +182,14 @@ class _Goal:
     stand_target: Optional[Pose] = None     # 最終の目的地（立ち位置）
     tried: List[Pose] = field(default_factory=list)   # 訪問ごとに覚える試した中継の候補
     explore_sent: int = 0                   # 中継の目的地を出した回数（explore_max_goals で打ち切る）
+    # 列の端の裏側の点（§2.10。WP-AUTO-34）。row_end_reached は着いた列の端の
+    # 見通しの点、row_back_arrived は裏側の点に着いたか、row_back_sent は裏側の点を
+    # この訪問で出したか（出すのは訪問ごとに 1 回だけ）、relay_kind は今の
+    # 中継の候補の出どころ（"row_end" / "row_back" / "explore"）。
+    row_end_reached: Optional[Pose] = None
+    row_back_arrived: bool = False
+    row_back_sent: bool = False
+    relay_kind: str = ""
     # 見回し（§2.10。WP-AUTO-20）。looks はこの目的地で使った回数。
     looks: int = 0
     look_since: Optional[float] = None
@@ -1034,7 +1042,30 @@ class Runner:
         if grid is None or th is None or g.stand_target is None:
             self._skip(SkipEvent.PATH_NOT_FOUND)
             return
-        cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
+        cands = []
+        relay_kind = "explore"
+        if self._cur_side == "back" and not g.row_back_arrived:
+            row_ids = next((r for r in self._rows if self._cur in r), [])
+            row_panels = [self._core_panels[i] for i in row_ids
+                          if i in self._core_panels]
+            if g.row_end_reached is not None and not g.row_back_sent:
+                # 列の端の見通しの点に着いてもまだ中継が要る: 次に列の端の裏側の点を試す（§2.10・WP-AUTO-34）。
+                # 裏側の点は訪問ごとに 1 回だけ出す（分からないマスでも、地図の範囲の中なら出す。
+                # th は走りながら地図を広げて着く）。
+                back_pt = core.row_end_back_waypoint(grid, row_panels, g.row_end_reached,
+                                                     g.stand_target, g.tried, self.p)
+                g.row_end_reached = None    # この見通しの点への裏側の点は試した（出なければ残りの見通しの点へ）
+                if back_pt is not None:
+                    cands, relay_kind = [back_pt], "row_back"
+                    g.row_back_sent = True
+            if not cands:
+                # 背面側の訪問の中継では、まず列の端の見通しの点を試す（§2.10・WP-AUTO-33）
+                cands = core.row_end_waypoints(grid, row_panels, (th.x, th.y),
+                                               g.stand_target, g.tried, self.p)
+                if cands:
+                    relay_kind = "row_end"
+        if not cands:
+            cands = core.frontier_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
         if not cands:
             # 境の候補を出し尽くしたら見通しの候補を試す（§2.10。同じ数え方で数える）
             cands = core.view_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
@@ -1042,6 +1073,7 @@ class Runner:
             self._skip(SkipEvent.PATH_NOT_FOUND)    # 試せる候補が無い: 訪問を飛ばす（no_path）
             return
         g.stand, g.kind, g.stage = cands[0], "waypoint", "send"
+        g.relay_kind = relay_kind
 
     def _do_goal(self, snap):
         g = self._goal
@@ -1051,6 +1083,11 @@ class Runner:
                 # 中継に着いた: RECHECK（ss への依頼）はしない。地図を見直す（§2.10）
                 if g.stand is not None:
                     g.tried.append(g.stand)
+                # どの列の端の点に着いたか・裏側の点に着いたかを訪問の状態に残す（WP-AUTO-34）
+                if g.relay_kind == "row_end":
+                    g.row_end_reached = g.stand
+                elif g.relay_kind == "row_back":
+                    g.row_back_arrived = True
                 grid = self._th.grid() if self._th else None
                 if grid is not None and g.stand_target is not None \
                         and not self._needs_explore(grid, g.stand_target):
