@@ -1442,3 +1442,166 @@ def test_lift_up_drift_without_arrival_times_out():
     w.start()
     assert _run_drift(w, _lifting(w), 0.5, lambda: bool(w.worker.last_halt_reason))
     assert w.worker.last_halt_reason == "timeout"
+
+
+# ---------------------------------------------------------------------------
+# 向き直しへ戻る（WP-PANEL-07）
+# ---------------------------------------------------------------------------
+
+_FIVE_DONE = (("center", "done"), ("near_left", "done"), ("near_right", "done"),
+              ("far_left", "done"), ("far_right", "done"))
+
+
+def _run_jolt(w, rad_fn, before=None, max_ticks=6000):
+    """周期ごとに rad_fn(w) を偽の th の揺れの量に置く（旋回の DONE の時点の値が効く）。
+    結果が出るまで回し、(結果, 段の遷移の並び) を返す。"""
+    seen, got = [], []
+    for _ in range(max_ticks):
+        w.th.model.turn_done_jolt_rad = rad_fn(w)
+        if before is not None:
+            before(w)
+        w._tick()
+        ph = w.worker._phase
+        if not seen or seen[-1] != ph:
+            seen.append(ph)
+        got.extend(w.done())
+        if got:
+            break
+    return got, seen
+
+
+def _has_seq(seen, seq):
+    return any(seen[i:i + len(seq)] == seq for i in range(len(seen)))
+
+
+def _in(phase):
+    return lambda w: 0.05 if w.worker._phase == phase else 0.0
+
+
+def test_reaim_from_measure_after_jolt():
+    # AIM の旋回の DONE の 0.1 秒後に向きが 0.05 rad 動いても、止めずに AIM へ戻って 5 点が済む。
+    w = PW()    # 揺れは 1 回だけ（既定の count=1）
+    w.enter()
+    w.start()
+    got, seen = _run_jolt(w, _in("AIM"))
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    # 中央の点の AIM は旋回なし。near_left の AIM で揺れて、MEASURE から AIM へ 1 度だけ戻った
+    assert _has_seq(seen, ["MOVE", "AIM", "MEASURE", "AIM", "MEASURE"])
+    assert not _has_seq(seen, ["AIM", "MEASURE", "AIM", "MEASURE", "AIM"])
+    assert len(w.arm.measures) == 5
+    turns = [c.angle_rad for c in w.turns()]
+    assert len(turns) == 11                                          # 一通りの 10 回 + 向き直し 1 回
+    assert turns[2] == pytest.approx(0.22927620321397946)           # near_left の AIM
+    assert turns[3] == pytest.approx(-0.05)                          # ずれを戻す向き直し
+
+
+def test_reaim_from_move_after_jolt(monkeypatch):
+    # TURN_FRONT の旋回の DONE のあと向きが動いて、並進の関門が yaw_mismatch で通らなければ、
+    # 止めずに MOVE から TURN_FRONT へ戻る。今の並進の関門は向きを見ないので（関門の条件は
+    # 変えない）、向きを見る関門に差し替えて、worker の分岐だけを確かめる。
+    real_gate = core.gate
+
+    def gate_with_yaw(command, snapshot, params=core.Params(), ctx=None):
+        if (command == core.CMD_PANEL_TRANSLATE and ctx is not None
+                and abs(core.angle_diff(snapshot.th.yaw, w.worker._facing))
+                > params.witness_turn_tol_rad):
+            return core.GateResult(False, "yaw_mismatch")
+        return real_gate(command, snapshot, params, ctx)
+    monkeypatch.setattr(core, "gate", gate_with_yaw)
+    w = PW()
+    w.enter()
+    w.start()
+    # 旋回のあとに並進がある所（near_right → far_left。点 index 3 の TURN_FRONT）だけ揺らす
+    got, seen = _run_jolt(
+        w, lambda w: 0.05 if (w.worker._phase == "TURN_FRONT" and w.worker._idx == 3) else 0.0)
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    assert _has_seq(seen, ["MEASURE", "TURN_FRONT", "MOVE", "TURN_FRONT", "MOVE", "AIM"])
+    assert len(w.translates()) == 2
+    assert len(w.turns()) == 11
+    assert len(w.arm.measures) == 5
+
+
+def test_reaim_from_move_gives_up_after_max(monkeypatch):
+    # 並進の前の向きのずれが直らない（関門が毎回 yaw_mismatch）なら、panel_reaim_max 回戻って止まる。
+    real_gate = core.gate
+
+    def gate_yaw_bad(command, snapshot, params=core.Params(), ctx=None):
+        if command == core.CMD_PANEL_TRANSLATE:
+            return core.GateResult(False, "yaw_mismatch")
+        return real_gate(command, snapshot, params, ctx)
+    monkeypatch.setattr(core, "gate", gate_yaw_bad)
+    w = PW()
+    w.enter()
+    w.start()
+    got, seen = _run_jolt(w, lambda w: 0.0)
+    assert got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert w.worker._reaims == 3
+    assert seen.count("MOVE") == 1 + 4         # 中央の点の MOVE + near_left の MOVE 1 回と戻り 3 回
+
+
+def test_reaim_gives_up_after_panel_reaim_max():
+    # 毎回ずれる th では panel_reaim_max 回戻ったあと yaw_mismatch で止まる。
+    w = PW()
+    w.th.model.turn_done_jolt_count = 0      # 毎回
+    w.enter()
+    w.start()
+    got, seen = _run_jolt(w, _in("AIM"))
+    assert got and got[0].result == "HALT" and got[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert w.worker._phase == "IDLE"
+    assert seen.count("AIM") == 1 + 4         # 中央の点の AIM（旋回なし）+ near_left の AIM 1 回と向き直し 3 回
+    assert len(w.turns()) == 2 + 4            # TURN_OUT・TURN_FRONT の後、AIM の旋回 4 回
+    assert len(w.arm.measures) == 1           # 中央の点だけ測った（near_left は測っていない）
+
+
+def test_reaim_max_zero_halts_at_once():
+    w = PW(params=core.Params(panel_reaim_max=0))
+    w.enter()
+    w.start()
+    got, seen = _run_jolt(w, _in("AIM"))
+    assert got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "yaw_mismatch"
+    assert seen.count("AIM") == 1 + 1
+    assert len(w.turns()) == 3
+
+
+def test_reaim_count_resets_per_point():
+    # 4 点（near_left 〜 far_right）が 1 回ずつ揺れる。戻りの合計は 4 回で panel_reaim_max(3) を
+    # 越えるが、数は点ごとに 0 へ戻るので止まらない。
+    w = PW()
+    w.th.model.turn_done_jolt_count = 0
+    w.enter()
+    w.start()
+    jolted = set()
+
+    def rad(w):
+        k = w.worker._idx
+        if w.th.model._jolt_due is not None:
+            jolted.add(k)
+        return 0.05 if (w.worker._phase == "AIM" and k not in jolted) else 0.0
+    got, seen = _run_jolt(w, rad)
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert w.worker.last_halt_reason == ""
+    assert jolted == {1, 2, 3, 4}
+    assert seen.count("AIM") == 1 + 4 * 2   # 中央 + 4 点それぞれ 初回と向き直し 1 回
+
+
+def test_reaim_other_gate_reason_still_halts():
+    # measure の関門が yaw_mismatch 以外の理由（腕が起きていない）で通らなければ、向き直さず止まる。
+    # 向きもずれているが、関門で先に当たるのは arm_not_deployed。
+    w = PW()
+    w.th.model.turn_done_jolt_count = 0
+    w.enter()
+    w.start()
+
+    def before(w):
+        if w.worker._phase == "MEASURE" and w.worker._idx == 1 and not w.worker._measure_sent:
+            w.arm.deployed = False
+    got, seen = _run_jolt(w, _in("AIM"), before=before)
+    assert got[0].result == "HALT"
+    assert w.worker.last_halt_reason == "arm_not_deployed"
+    assert w.worker._reaims == 0
+    assert seen.count("AIM") == 1 + 1
