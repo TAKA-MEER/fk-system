@@ -95,6 +95,7 @@ class PanelWorker(ArmPort):
         self._meas_id_seq = 0
         self._current_meas_id: Optional[int] = None
         self._cover_total = 0.0
+        self._reaims = 0   # 今の点で向き直しへ戻った回数（panel_reaim_max まで）
         self._results: List[ArmResult] = []
         # 一時停止・中止（§2.3）
         self._paused = False
@@ -173,6 +174,7 @@ class PanelWorker(ArmPort):
         self._stow_side_yaw = None
         self._stow_retried = False
         self._cover_total = 0.0
+        self._reaims = 0
         self._cancel_pending = False
         self._paused = False
         self._paused_emitted = False
@@ -262,6 +264,7 @@ class PanelWorker(ArmPort):
     def _next_point(self) -> bool:
         self._idx += 1
         self._cover_total = 0.0
+        self._reaims = 0
         self._point_raise_pending = False
         self._point_raise_done = False   # 次の点の TURN_FRONT では上げ直しを 1 回してよい
         self._skip_unreachable()
@@ -829,6 +832,17 @@ class PanelWorker(ArmPort):
             return
         self._advance_turn(s, self._facing, "MOVE")
 
+    def _reaim(self, phase: str) -> bool:
+        """measure・並進を出す前の関門が向きのずれ（yaw_mismatch）だけで通らなかったとき、
+        止めずに向き直しの段へ戻る（点ごとに panel_reaim_max 回まで）。戻ったら True。"""
+        if self._gate_reason != "yaw_mismatch":
+            return False
+        if self._reaims >= self.p.panel_reaim_max:
+            return False
+        self._reaims += 1
+        self._enter(phase)
+        return True
+
     def _do_move(self, s):
         pt = self._cur_point()
         if pt is None:
@@ -841,7 +855,10 @@ class PanelWorker(ArmPort):
             return
         side = "FORWARD" if diff > 0.0 else "BACKWARD"
         # WAIVER(demo): W-5 腕を起こしたまま前に進むとき、腕の先が何にも当たらないかは確かめない
+        sending = self._act_kind != "translate"
         st = self._translate_logic(s, side, abs(diff))
+        if st == "halt:yaw_mismatch" and sending and self._reaim("TURN_FRONT"):
+            return
         if st.startswith("halt:"):
             self._halt(st.split(":", 1)[1])
 
@@ -873,6 +890,8 @@ class PanelWorker(ArmPort):
                 return
             if not self._emit(core.CMD_PANEL_MEASURE):
                 if self._th_adjust_lag():
+                    return
+                if self._reaim("AIM"):
                     return
                 self._halt(self._gate_reason or "gate")
                 return

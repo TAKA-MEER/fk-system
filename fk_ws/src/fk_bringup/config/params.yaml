@@ -93,6 +93,7 @@ auto_runner:
     panel_move_retry_max: 2
     panel_cover_step_m: 0.05
     panel_cover_back_max_m: 0.30
+    panel_reaim_max: 3
     explore_cluster_m: 0.5
     explore_clear_m: 0.95
     explore_min_move_m: 0.5
