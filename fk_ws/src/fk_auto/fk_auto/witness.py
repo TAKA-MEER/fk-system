@@ -54,6 +54,11 @@ class WitnessView:
     # WAIVER(demo): W-3 当てずに止める（§8.1）。meas_touch は当てられるか、meas_touched は当てたか
     meas_touch: Optional[bool] = None
     meas_touched: Optional[bool] = None
+    # 動く前の警告の音（DetailedDesign-arm.md §16.4）。on:true かつ audible:false のときだけ出す。止めない
+    arm_warn_on: Optional[bool] = None
+    arm_warn_audible: Optional[bool] = None
+    arm_warn_reason: Optional[str] = None
+    show_arm_warn_silent: bool = False
 
 
 def _base36(n: int) -> str:
@@ -155,7 +160,12 @@ class WitnessRunner:
                                   and self._phase in ("IDLE", "STOW_CONFIRM")),
             # WAIVER(demo): W-3 meas_touch・meas_touched の表示
             meas_touch=arm.meas_touch if arm is not None else None,
-            meas_touched=arm.meas_touched if arm is not None else None)
+            meas_touched=arm.meas_touched if arm is not None else None,
+            arm_warn_on=arm.warn_on if arm is not None else None,
+            arm_warn_audible=arm.warn_audible if arm is not None else None,
+            arm_warn_reason=arm.warn_reason if arm is not None else None,
+            show_arm_warn_silent=bool(arm is not None and arm.warn_on is True
+                                     and arm.warn_audible is False))
 
     def _message(self) -> str:
         if (self._phase == "HALT" and self._halted_phase == "MEASURE"

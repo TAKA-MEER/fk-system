@@ -411,5 +411,11 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   } else {
     meas["touched"] = nullptr;
   }
+  // 警告の音（§16.4）
+  JsonObject warn = doc.createNestedObject("warn");
+  warn["on"] = state.warn_on;
+  warn["preroll"] = state.warn_preroll;
+  warn["audible"] = state.warn_audible;
+  warn["reason"] = state.warn_reason == nullptr ? "" : state.warn_reason;
   return finish(doc, out, out_size);
 }

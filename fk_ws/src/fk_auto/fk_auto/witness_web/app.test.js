@@ -30,6 +30,12 @@ test('先端の機器が付いていなければ押す前から飛ばすこと�
   assert.ok(lines.some(l => l.includes('先端の機器が付いていないので当てる手順を飛ばします')));
 });
 
+test('腕の警告の音が鳴らないときだけ「鳴りません」を出す', () => {
+  assert.ok(!witnessLines(baseView).some(l => l.includes('腕の警告の音が鳴りません')));
+  const lines = witnessLines({...baseView, show_arm_warn_silent: true, arm_warn_reason: 'no_reply'});
+  assert.ok(lines.some(l => l.includes('腕の警告の音が鳴りません（no_reply）（鳴らなくても動きます）')));
+});
+
 test('格納を確かめたボタンは show_stow_confirm のときだけ出す', () => {
   assert.equal(stowConfirmVisible(baseView), false);
   assert.equal(stowConfirmVisible({...baseView, show_stow_confirm: true}), true);

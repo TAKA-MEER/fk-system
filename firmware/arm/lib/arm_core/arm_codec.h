@@ -153,6 +153,11 @@ struct UiState {
   int meas_tip_steps = 0;             // contact で下げた歩数（tip_up で戻す量）
   bool meas_touched_valid = false;    // 最後の流れで当てたかが分かるか（流していなければ false＝null。§14.1）
   bool meas_touched = false;          // 最後の流れで当てたか（当てずに止めたら false）
+  // 警告の音（§16.4。画面にも本システムにも同じものを送る）
+  bool warn_on = false;               // 鳴らすよう頼んでいるか（MOVING の間。待ちの段も含む）
+  bool warn_preroll = false;          // 動き出す前の待ちの段か
+  bool warn_audible = false;          // 鳴っているか（返事が playing:true で新しいときだけ）
+  const char* warn_reason = "";       // 鳴っていない理由（no_reply・muted など。鳴っていれば ""）
 };
 
 size_t encode_ui_state(const UiState& state, char* out, size_t out_size);

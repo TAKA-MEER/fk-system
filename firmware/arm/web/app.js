@@ -169,6 +169,29 @@ function stowConfirmedText(state) {
   return '—';
 }
 
+/* --- 警告の音（詳細設計 §16.4） --- */
+
+// 鳴らすよう頼んでいるのに鳴っていないか（目立つ表示にする）
+function warnIsAlert(state) {
+  const w = state && state.warn;
+  return !!(w && w.on && w.audible !== true);
+}
+
+// 状態の帯に出す文言。頼んでいない間（warn が無い・on でない）は何も出さない。
+// 鳴っていないときは理由を付け、待ちの段では「2秒後に動きます」を付ける
+function warnNoteText(state) {
+  const w = state && state.warn;
+  if (!w || !w.on) return '';
+  let text = '';
+  if (w.audible === true) {
+    text = '警告の音: 鳴らしています';
+  } else {
+    text = '警告の音が鳴りません' + (w.reason ? '（' + w.reason + '）' : '');
+  }
+  if (w.preroll) text += '（2秒後に動きます）';
+  return text;
+}
+
 // 測定の流れの間はドラム（展開・格納・起こす・格納する・寸動）のご操作を
 // 受けない（§13.2。ファーム側。画面は補助）。止める・非常停止は受け付ける
 function canSendDrum(state) {
@@ -472,6 +495,14 @@ function render(state) {
     precheck.textContent = state.precheck_failed ? '昇降部が腕を覚えていない（昇降部に繋がっていないと起こせません）' : '';
     precheck.className = 'stopbar' + (state.precheck_failed ? ' warn' : '');
   }
+  // 警告の音（§16.4）。鳴らしていない間は何も出さない
+  const warnNote = document.getElementById('warnNote');
+  if (warnNote) {
+    const text = warnNoteText(state);
+    warnNote.textContent = text;
+    warnNote.className = 'stopbar' + (warnIsAlert(state) ? ' ng' : (text ? ' warn' : ''));
+    warnNote.hidden = !text;
+  }
   const liftBadge = document.getElementById('bLift');
   if (liftBadge) {
     liftBadge.textContent = liftBadgeText(state);
@@ -701,5 +732,6 @@ if (typeof module !== 'undefined' && module.exports) {
     triText, boolText, reasonText,
     STATE_TEXT, stateText, needsClear, statusKind, angleFillPercent, angleText,
     posText, showMeasCard, shouldOpenCalFolds, liftBadgeText,
+    warnIsAlert, warnNoteText,
   };
 }

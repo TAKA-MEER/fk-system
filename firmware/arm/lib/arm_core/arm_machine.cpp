@@ -37,6 +37,7 @@ void ArmMachine::enter_fault(FaultReason reason) {
   reason_ = reason;
   ++seq_;
   prev_duty_ = 0.0;
+  warn_preroll_ = false;  // 待ちの段も終わる（§16.1）
 }
 
 void ArmMachine::start_move(bool to_deploy, bool held, bool jog, uint32_t now_ms) {
@@ -55,6 +56,11 @@ void ArmMachine::start_move(bool to_deploy, bool held, bool jog, uint32_t now_ms
   }
   move_started_ms_ = now_ms;
   stall_ref_set_ = false;
+  // 動き出す前の待ち（§16.1）。TIMEOUT の始点と STALL の窓は待ちが明けてから数えるため、
+  // move_started_ms_ は待ちの終わりで入れ直す。保持のずれ戻しからは来ない（そちらは待たない）
+  warn_preroll_ = true;
+  preroll_started_ms_ = now_ms;
+  move_raising_ = to_deploy;
   state_ = ArmState::MOVING;
   if (!have_ping_) {
     last_ping_ms_ = now_ms;
@@ -315,7 +321,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     fi.raising = (prev_duty_ > 0.0);
     fi.estop = false;  // estop の指示は上の受け付けで処理する（二重に数えない）
     // STALL: デューティが最小以上のまま窓の間に角度の変化が最小未満
-    if (state_ == ArmState::MOVING && std::fabs(prev_duty_) >= cfg_.duty_min && angle_valid) {
+    // 待ちの段（§16.1）は数えない（角度が変わらなくても STALL にしない）
+    if (!warn_preroll_ && state_ == ArmState::MOVING && std::fabs(prev_duty_) >= cfg_.duty_min && angle_valid) {
       if (!stall_ref_set_) {
         stall_ref_angle_ = angle;
         stall_ref_ms_ = now;
@@ -329,18 +336,21 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         }
       }
     }
-    // TIMEOUT: 1 回の動きが上限を越えた
-    if (state_ == ArmState::MOVING && elapsed(now, move_started_ms_, cfg_.move_timeout_ms)) {
+    // TIMEOUT: 1 回の動きが上限を越えた（待ちの段は数えない §16.1）
+    if (!warn_preroll_ && state_ == ArmState::MOVING && elapsed(now, move_started_ms_, cfg_.move_timeout_ms)) {
       fi.move_timeout = true;
     }
     // LIFT_LINK: 起こす向きに昇降部の state が届かない・link が true でない
-    if (fi.raising) {
+    // 待ちの段も効く（§16.1。デューティはまだ 0 なので向きは move_raising_ で見る）
+    bool lift_link_bad_now = false;
+    if (fi.raising || (warn_preroll_ && move_raising_)) {
       const bool stale = !in.have_lift_state ||
                          elapsed(now, in.lift_state_at_ms, cfg_.lift_state_timeout_ms);
       const bool link_down = !(in.have_lift_state && in.lift.link == ArmTri::YES);
       // 起こしている間は out == YES も見る（§6。false / null なら LIFT_LINK）
       const bool out_down = !(in.have_lift_state && in.lift.out == ArmTri::YES);
       fi.lift_link_bad = stale || link_down || out_down;
+      lift_link_bad_now = fi.lift_link_bad;
     }
     const FaultReason f = check_faults(cfg_, fi);
     if (f != FaultReason::NONE) {
@@ -349,6 +359,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       } else {
         enter_fault(f);
       }
+    } else if (warn_preroll_ && move_raising_ && lift_link_bad_now) {
+      // 待ちの段でも昇降部との確かめが切れたら動かさずに止める（§16.1）
+      enter_fault(FaultReason::LIFT_LINK);
     } else if (!equip_.deploy_sw && fi.raising && angle_valid &&
                angle > 90.0 + cfg_.over_raise_deg) {
       // §11.3: 展開位置のスイッチが無いときは角度で起こし過ぎを止める（OVER_RAISE）
@@ -399,6 +412,10 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       state_ = ArmState::MOVING;
       move_started_ms_ = now;
       stall_ref_set_ = false;
+      // 動き出す前の待ち（§16.1。PRECHECK を通って MOVING に入るときも待つ）
+      warn_preroll_ = true;
+      preroll_started_ms_ = now;
+      move_raising_ = true;
       if (!have_ping_) {
         last_ping_ms_ = now;
       }
@@ -410,7 +427,20 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       held_ = false;
     }
   } else if (state_ == ArmState::MOVING) {
-    if (jog_) {
+    // 待ちの段（§16.1）: デューティ 0 のまま数え、明けたら TIMEOUT・STALL の始点を入れ直す
+    bool in_preroll = false;
+    if (warn_preroll_) {
+      if (now - preroll_started_ms_ >= cfg_.warn_preroll_ms) {
+        warn_preroll_ = false;
+        move_started_ms_ = now;
+        stall_ref_set_ = false;
+      } else {
+        in_preroll = true;
+      }
+    }
+    if (in_preroll) {
+      duty = 0.0;
+    } else if (jog_) {
       // 寸動: 最小のデューティ。向きの先のスイッチで止まる
       const bool to_deploy = (move_kind_ == MoveKind::NORMAL);
       if (to_deploy) {
@@ -461,6 +491,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       stall_ref_set_ = false;
       held_ = false;
       jog_ = false;
+      // 保持のずれ戻しは待たない（鳴らすだけ §16.1）
+      warn_preroll_ = false;
+      move_raising_ = target_deg_ > angle;
     }
   }
   // IDLE / FAULT / ESTOP は duty = 0
@@ -532,6 +565,11 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     equip_rejected_ = false;
   }
   out.equip_rejected = equip_rejected_;
+  if (state_ != ArmState::MOVING) {
+    warn_preroll_ = false;  // MOVING を離れたら待ちの段も終わる（次の動きで入れ直す）
+  }
+  out.warn_on = (state_ == ArmState::MOVING);  // 待ちの段も含む（§16.1）
+  out.warn_preroll = out.warn_on && warn_preroll_;
   // precheck_failed は IDLE に戻ったあと画面へ出し続けるため、成功したら消す
   if (state_ == ArmState::MOVING || state_ == ArmState::HOLD) {
     precheck_failed_ = false;

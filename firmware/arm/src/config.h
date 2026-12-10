@@ -83,6 +83,13 @@ constexpr int ARM_MEAS_RANGE_TARGET_MAX = 400;
 constexpr int ARM_MEAS_RANGE_CONFIRM = 3;         // 距離を続けて読む回数（100 ms ごと）
 constexpr int ARM_MEAS_LOWER_MAX_MM = 600;        // 本システムが渡す下げる量の上限の上限 [mm]
 constexpr int ARM_MEAS_TIP_MAX_STEPS = 4096;      // 先端を下げる歩数の上限（ハーフステップ。実機で決める）
+// --- 動く前の警告の音（DetailedDesign-arm.md §16.5。すべて仮。実機で決める）---
+constexpr uint32_t ARM_WARN_PREROLL_MS = 2000;       // 動き出す前に鳴らしてから待つ時間（spec §7。仮）
+constexpr uint32_t ARM_WARN_PERIOD_MS = 100;         // ラズパイへ頼む周期
+constexpr uint32_t ARM_WARN_REPLY_TIMEOUT_MS = 600;  // 返事がこれ以内で playing:true なら鳴っている
+constexpr int ARM_WARN_OFF_REPEAT = 3;               // 止めたあと on:false を送る回数
+constexpr const char* ARM_WARN_HOST = "192.168.5.1";  // th のラズパイ（br0。UDP の受け口）
+constexpr uint16_t ARM_WARN_PORT = 8767;             // th DetailedDesign-names.md §6.2 末尾「腕・昇降機の音の口」
 
 // 先端の歩進のタイマ（ハードウェアタイマ §12.3。80 MHz を 80 で割って 1 MHz）
 constexpr uint8_t ARM_TIP_TIMER_NUM = 1;

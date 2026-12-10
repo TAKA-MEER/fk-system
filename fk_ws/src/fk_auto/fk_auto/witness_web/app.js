@@ -16,6 +16,11 @@ function witnessLines(v) {
     ? '読めません' : v.lift_height_mm + ' mm'));
   lines.push('腕: ' + (v.arm_state || '') + (v.arm_stowed ? ' 格納位置' : '') + (v.arm_deployed ? ' 展開位置' : ''));
   lines.push('測定の結果: ' + (v.result || 'まだありません'));
+  // 動く前の警告の音（DetailedDesign-arm.md §16.4）。on:true かつ鳴っていないときだけ出す（止めない）
+  if (v.show_arm_warn_silent) {
+    lines.push('腕の警告の音が鳴りません' + (v.arm_warn_reason ? '（' + v.arm_warn_reason + '）' : '')
+      + '（鳴らなくても動きます）');
+  }
   // §4: 先端の機器が付いていないなら押す前から出す（meas_ready でない間ずっと）
   if (v.skip_measure) {
     lines.push('先端の機器が付いていないので当てる手順を飛ばします');
