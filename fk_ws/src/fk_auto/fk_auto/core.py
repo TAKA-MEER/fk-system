@@ -145,6 +145,7 @@ class Params:
     panel_turn_settle_ms: float = 500.0
     panel_turn_retry_max: int = 5         # 盤の作業の旋回で残りを回す回数（お立会試験は witness_turn_retry_max）
     panel_lift_stale_retry_max: int = 2   # 天井の値の一時の読み失敗（CEILING_STALE）で LIFT_UP を出し直す回数（1 盤）
+    panel_clear_retry_ms: float = 3000.0  # 腕の範囲の問い合わせの答えを待つ間。越えたら新しい id で出し直す（WP-PANEL-12）
 
 
 # ---------------------------------------------------------------------------
