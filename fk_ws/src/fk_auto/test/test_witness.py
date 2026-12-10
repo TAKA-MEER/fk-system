@@ -1152,3 +1152,15 @@ def test_wit05_deploy_halt_wait_continue_via_check():
     assert w.wit.continue_().accepted
     assert w.wit.phase == "CHECK_DEPLOY"
     assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+
+
+def test_clearance_drop_reasked_with_new_id():
+    # WP-PANEL-12: お立会試験でも答えが無ければ panel_clear_retry_ms のあと新しい id で出し直す
+    w = Wit(params=core.Params(panel_clear_retry_ms=1000.0))
+    w.th.clearance_drop_count = 1
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all(max_ticks=2000)
+    lr = [q for q in w.th.clearance_queries if tuple(q[1]) == ("LEFT", "RIGHT")]
+    assert len(lr) == 2 and lr[0][0] != lr[1][0]
+    assert lr[1][3] - lr[0][3] >= 1000.0

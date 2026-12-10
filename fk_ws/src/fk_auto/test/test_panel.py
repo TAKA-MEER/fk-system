@@ -1846,3 +1846,110 @@ def test_lift_up_stale_with_unknown_ceiling_halts_without_reissue():
     assert got and got[0].result == "HALT"
     assert w.worker.last_halt_reason == "lift_not_arrived"
     assert len(w.lift.gotos) == 1
+
+
+# ---------------------------------------------------------------------------
+# 腕の範囲の問い合わせの出し直し（WP-PANEL-12）
+# ---------------------------------------------------------------------------
+
+def test_fake_th_reject_adjust_actually_rejects():
+    # 偽の th の「ADJUST で断る」選び自体を縛る（選びを無効にするとこの試験が落ちる）
+    t = FakeTh(ThModel())
+    t.advance(100.0)
+    assert t.model.human_enter_at_panel()
+    t.model.state = "ADJUST"
+    t.clearance_reject_adjust = True
+    t.check_clearance("q-rejected", ("CURRENT",), (0.0, 2.0, -0.275, 0.275))
+    assert t.poll_clearances() == []
+    t.clearance_reject_adjust = False
+    t.check_clearance("q-answered", ("CURRENT",), (0.0, 2.0, -0.275, 0.275))
+    out = t.poll_clearances()
+    assert [(r.request_id, r.side, r.result) for r in out] == [("q-answered", "CURRENT", "CLEAR")]
+
+
+def test_clearance_not_asked_while_adjust_status_lag():
+    # WP-PANEL-12 (1): 旋回の DONE のあと状態の配信が ADJUST のまま残るあいだは問い合わせを出さない。
+    # 途中で th が断る選びも入れ、受けた問い合わせがすべて WORKING のときだったことを縛る。
+    w = PW(y=0.2, turn_time_ms=100.0, status_lag_ms=1000.0)
+    w.th.clearance_reject_adjust = True
+    w.enter()
+    w.start()
+    got, lag_ticks, asked_during_lag = [], 0, 0
+    for _ in range(6000):
+        before = len(w.th.clearance_queries)
+        w._tick()
+        got.extend(w.done())
+        if got:
+            break
+        if w.worker._act_done and w.th.model.state == "ADJUST":
+            lag_ticks += 1
+            asked_during_lag += len(w.th.clearance_queries) - before
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert lag_ticks > 0                 # 本当に ADJUST の遅れの窓を踏んだ
+    assert asked_during_lag == 0         # そのあいだ問い合わせを出していない
+    assert len(w.th.clearance_queries) == 3   # CLEAR_SIDE・CHECK_DEPLOY・CHECK_STOW が各 1 回
+    assert all(st == "WORKING" for _, st in w.th.clearance_query_states)
+
+
+def test_clearance_reasked_with_new_id_after_retry_interval():
+    # WP-PANEL-12 (2): 答えを 1 回落とす偽の th で、panel_clear_retry_ms を越えたあと新しい id で出し直す
+    assert core.Params().panel_clear_retry_ms == 3000.0
+    w = PW(params=core.Params(panel_clear_retry_ms=1000.0))
+    w.th.clearance_drop_count = 1
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    lr = [q for q in w.th.clearance_queries if tuple(q[1]) == ("LEFT", "RIGHT")]
+    assert len(lr) == 2
+    assert lr[0][0] != lr[1][0]                  # 出し直しは新しい id
+    assert lr[1][3] - lr[0][3] >= 1000.0         # 早すぎる出し直しをしない
+    # どの問い合わせも、前の同じ側への問い合わせから panel_clear_retry_ms より短く出し直していない
+    by_sides = {}
+    for rid, sides, _region, at in w.th.clearance_queries:
+        key = tuple(sides)
+        if key in by_sides:
+            assert at - by_sides[key] >= 1000.0
+        by_sides[key] = at
+
+
+def test_clearance_dropped_forever_halts_at_deadline():
+    # WP-PANEL-12 (3): 答えを落とし続ける偽の th では、今のとおり段の締め切りで止まる
+    p = core.Params(panel_clear_retry_ms=1000.0, witness_arm_move_timeout_ms=5000.0)
+    w = PW(params=p)
+    w.th.clearance_drop_count = 10 ** 9
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got and got[0].result == "HALT" and got[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+    assert len(w.th.clearance_queries) >= 2      # 締め切りのあいだ出し直しはしていた
+
+
+def test_clearance_late_old_answer_not_used():
+    # WP-PANEL-12 (4): 古い id の BLOCKED の答えが遅れて届いても、新しい id の CLEAR で判定する。
+    # CHECK_DEPLOY の問い合わせ（2 回目）だけ BLOCKED で 1200 ms 遅らせ、出し直し（1000 ms 後）の
+    # CLEAR の答えで DEPLOY へ進んだあとに届かせる。古い答えを使うと DEPLOY の関門で止まる。
+    w = PW(params=core.Params(panel_clear_retry_ms=1000.0))
+    w.th.clearance_script = [None, {"results": {"CURRENT": "BLOCKED"}, "delay_ms": 1200.0}]
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    current = [q for q in w.th.clearance_queries if tuple(q[1]) == ("CURRENT",)]
+    assert len(current) >= 3                     # CHECK_DEPLOY（遅れた分含む）＋ CHECK_STOW
+    assert current[0][0] != current[1][0]
+
+
+@pytest.mark.parametrize("dropped_idx", [1, 2])
+def test_clearance_retry_at_check_deploy_and_stow(dropped_idx):
+    # WP-PANEL-12 (5): CHECK_DEPLOY（台本 idx=1）・CHECK_STOW（idx=2）でも出し直しが効く
+    w = PW(params=core.Params(panel_clear_retry_ms=1000.0))
+    script = [None, None, None]
+    script[dropped_idx] = {"drop": True}
+    w.th.clearance_script = script
+    w.enter()
+    w.start()
+    got = w.wait_done()
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    assert len(w.th.clearance_queries) == 4      # 落とした段だけ 2 回出している
