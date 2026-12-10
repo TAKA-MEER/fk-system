@@ -116,7 +116,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §1・§3 の実装。機構の案は [a
 | 起こす（予備。押している間） | `{"t":"hold","dir":"raise"}` を 100 ms ごと | 目標 90° へ。格納位置からなら先に §6 の確かめ。離すと止まり保持 |
 | 格納する（予備。押している間） | `{"t":"hold","dir":"stow"}` | 目標 格納位置へ。§6 の確かめは通さない |
 | （画面が常に送る） | `{"t":"ping"}` を 200 ms ごと | 画面との接続の確かめ（`UI_LINK`） |
-| 寸動 ↑／↓（押している間） | `{"t":"jog","dir":"raise"\|"stow"}` | `ARM_DUTY_MIN` で。基準合わせ用。起こす向きは §6 の確かめを通す |
+| 寸動 ↑／↓（押している間） | `{"t":"jog","dir":"raise"\|"stow"}` | 起こす向きは `ARM_JOG_DUTY_RAISE`、下ろす向きは `ARM_JOG_DUTY_LOWER` で（§8。2026-12-10 に `ARM_DUTY_MIN` から下げた）。基準合わせ用。起こす向きは §6 の確かめを通す |
 | 止める | `{"t":"stop"}` | すぐ止める（`FAULT` にしない） |
 | 非常停止 | `{"t":"estop"}` | `ESTOP`。解除まで何も動かさない |
 | 解除 | `{"t":"clear","seq":n}` | `FAULT`／`ESTOP` を解く（`seq` は状態が載せる番号。古い押下で解かない。hve の確認と同じ考え） |
@@ -174,6 +174,8 @@ hve [DetailedDesign-protocol-arm.md](../../../../hve-system/docs/plan/detailed/D
 | --- | --- | --- |
 | `ARM_DUTY_MAX` | 0.50 | 24 V → 12 V。**上げない** |
 | `ARM_DUTY_MIN` | 0.30 | 動き出す最小（実機で合わせる。2026-12-06 に 0.15 では寸動で腕が動かなかったので上げた）。起こす向きと寸動 |
+| `ARM_JOG_DUTY_RAISE` | 0.25 | 寸動の起こす向き（2026-12-10 ユーザー: 寸動の出力をもう少し下げる。0.15 では動かなかった〈`ARM_DUTY_MIN` の行〉ので、動かなければ実機で上げる） |
+| `ARM_JOG_DUTY_LOWER` | 0.15 | 寸動の下ろす向き（同上。下ろす向きは重力で動く。`ARM_DUTY_MIN_LOWER` 0.20 より下げた） |
 | `ARM_DUTY_MAX_RAISE` | 0.34 | 起こす向きの上限（2026-12-07 実機で決めた。0.50 で毎秒約 40°、0.38 で約 25〜30°、0.34 で約 20°。動き出すのは 0.33〜0.34 なので、これより下げると動き出さないおそれ） |
 | `ARM_DUTY_MAX_LOWER` | 0.26 | 下ろす向きの上限（2026-12-07 実機で決めた。0.30 で 90°→29° を 3.1 秒、0.26 で 3.55 秒。最初の 0.50 の 1.9 秒の約 2 倍） |
 | `ARM_DUTY_MIN_LOWER` | 0.20 | 下ろす向きの最小と格納の最後の低速区間（重力が手伝う） |
@@ -517,7 +519,7 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §7 のうち、腕（ドラム）の分
 
 | 項目 | 決めたこと |
 | --- | --- |
-| 待つ動き | `PRECHECK` を通って `MOVING` に入るとき、と `IDLE`／`HOLD` から直接 `MOVING` に入るとき（`goto`・`hold`・`jog`。画面からも本システムからも）。**保持のずれ戻し（`HOLD` → `MOVING`）は待たない**（腕が下がり続けるのを 2 秒放っておかないため。決定から導いたもの。戻している間は鳴らす） |
+| 待つ動き | `PRECHECK` を通って `MOVING` に入るとき、と `IDLE`／`HOLD` から直接 `MOVING` に入るとき（`goto`・`hold`。画面からも本システムからも）。**寸動（`jog`）は待たない**（2026-12-10 ユーザー決定。起こす向きの `PRECHECK` は今までどおり通す。動いている間は鳴らす）。**保持のずれ戻し（`HOLD` → `MOVING`）は待たない**（腕が下がり続けるのを 2 秒放っておかないため。決定から導いたもの。戻している間は鳴らす） |
 | 待ち方 | `MOVING` の中に**待ちの段**を置く（新しい状態は作らない。`ota_allowed`・`measure` の「動いている」の扱いを変えないため）。待ちの間はデューティ 0。`ARM_WARN_PREROLL_MS`（2000）たったら動き出す |
 | 待ちの間の止める条件 | `ESTOP`・`stop`・手を離した（`hold`／`jog` の途切れ）・`UI_LINK`・`LIFT_LINK`（起こす向き）・`SW_MISMATCH`・`ANGLE_RANGE` は待ちの間も効く（止めて `IDLE`／`FAULT`。動き出さない） |
 | 時間の数え始め | **`TIMEOUT` の始点（`move_started_ms_`）と `STALL` の窓は、待ちが明けたときから数える**（待ちの間は角度が変わらないので、待ちから数えると `STALL` で止まる） |
@@ -562,4 +564,5 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §7 のうち、腕（ドラム）の分
 - **試験**（`native`。`ArmMachine` を本番と同じ順で回す）: `goto deploy`／`goto stow`／`hold`／`jog` で、2 秒の間デューティが 0・`warn_on` と `warn_preroll` が真、2 秒を過ぎてからデューティが出る／**待ちの間に角度が変わらなくても `STALL`・`TIMEOUT` にならない**（待ちを 2 秒より長い `stall_window_ms` を越えて置く）／待ちが明けてから `move_timeout_ms` で `TIMEOUT`／待ちの間の `stop`・手を離す・`estop`・`LIFT_LINK` で動き出さない／保持のずれ戻しは待たずにデューティが出る・`warn_on` は真／`HOLD`・`IDLE`・`FAULT` で `warn_on` が偽。`WarnLink`: 100 ms ごとの `on:true`・`seq` の増え方・下りたら `on:false` 3 回で終わる・返事 600 ms で `audible` が落ちる・`playing:false` の `reason` を残す・`src` 違いと壊れた JSON を捨てる。
 - **本システム**: `ws_arm.py` の `warn` の読み（無い・壊れている → 不明）と、画面の表示。
 - **実装管理担当の変異チェック**: 待ちの判定を外す（すぐ動く）・`STALL` の窓を待ちの始めから数える・`warn_on` を `HOLD` でも立てる、で試験が落ちるかを見る。`main.cpp` の配線は `native` で縛れないので、ソースを読んで確かめる。実機では、th のラズパイに受け口が入ってから（th の試験項目 R-118）鳴ることを確かめる。
+- **`WP-ARM-12`**（依存 `WP-ARM-11`）: 寸動を待たせない（§16.1）・寸動の出力を `ARM_JOG_DUTY_RAISE`／`ARM_JOG_DUTY_LOWER` にする（§5・§8）。**`STALL` は寸動でも効かせる**（今は「デューティが `ARM_DUTY_MIN` 以上」で数えるので、寸動のデューティを下げると数えなくなる。寸動の間は寸動のデューティが出ていれば数える）。`docs/使い方.md` の寸動の説明も直す。
 - **`WP-ARM-11`**（依存なし）: §16 の全部（`arm_core` の `ArmMachine` の待ち・`warn_link`・`arm_config.h`・`config.h`・`main.cpp`・画面・`/ws/pc` の state・本システムの `ws_arm.py` と仮の画面・`docs/使い方.md` の腕の画面の節）。
