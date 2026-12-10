@@ -8,7 +8,9 @@ struct ArmConfig {
   constexpr ArmConfig() = default;
 
   double duty_max = 0.50;           // 24 V → 12 V。上げない（どの向きでも越えない絶対の上限 §3）
-  double duty_min = 0.30;           // 動き出す最小（実機で合わせる）。起こす向きと寸動
+  double duty_min = 0.30;           // 動き出す最小（実機で合わせる）。起こす向きの drum_step
+  double jog_duty_raise = 0.25;     // 寸動の起こす向き（§8。2026-12-10）
+  double jog_duty_lower = 0.15;     // 寸動の下ろす向き（§8。2026-12-10）
   double duty_max_raise = 0.34;     // 起こす向きの上限（§8。2026-12-07）
   double duty_max_lower = 0.26;     // 下ろす向きの上限（§8。2026-12-07）
   double duty_min_lower = 0.20;     // 下ろす向きの最小と格納の最後の低速区間（§8）

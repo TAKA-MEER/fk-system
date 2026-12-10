@@ -56,9 +56,9 @@ void ArmMachine::start_move(bool to_deploy, bool held, bool jog, uint32_t now_ms
   }
   move_started_ms_ = now_ms;
   stall_ref_set_ = false;
-  // 動き出す前の待ち（§16.1）。TIMEOUT の始点と STALL の窓は待ちが明けてから数えるため、
+  // 動き出す前の待ち（§16.1）。寸動は待たない（2026-12-10）。TIMEOUT の始点と STALL の窓は待ちが明けてから数えるため、
   // move_started_ms_ は待ちの終わりで入れ直す。保持のずれ戻しからは来ない（そちらは待たない）
-  warn_preroll_ = true;
+  warn_preroll_ = !jog;
   preroll_started_ms_ = now_ms;
   move_raising_ = to_deploy;
   state_ = ArmState::MOVING;
@@ -241,7 +241,7 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
         const bool jog = (in.ui.kind == UiKind::JOG);
         const bool to_deploy = in.ui.to_deploy;
         if (jog) {
-          // 基準合わせが無くても寸動だけは受ける（§2）。最小のデューティで動く
+          // 基準合わせが無くても寸動だけは受ける（§2）。寸動のデューティで動く
           if (to_deploy) {
             // 起こす向きはどこから始めても PRECHECK を通す（§6。格納位置からに限らない）
             if (state_ == ArmState::IDLE || state_ == ArmState::HOLD) {
@@ -322,7 +322,10 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     fi.estop = false;  // estop の指示は上の受け付けで処理する（二重に数えない）
     // STALL: デューティが最小以上のまま窓の間に角度の変化が最小未満
     // 待ちの段（§16.1）は数えない（角度が変わらなくても STALL にしない）
-    if (!warn_preroll_ && state_ == ArmState::MOVING && std::fabs(prev_duty_) >= cfg_.duty_min && angle_valid) {
+    // 寸動はデューティが duty_min 未満でも、寸動のデューティが出ている（0 でない）間数える（§16.6 WP-ARM-12）
+    const bool stall_counting_duty =
+        jog_ ? (prev_duty_ != 0.0) : (std::fabs(prev_duty_) >= cfg_.duty_min);
+    if (!warn_preroll_ && state_ == ArmState::MOVING && stall_counting_duty && angle_valid) {
       if (!stall_ref_set_) {
         stall_ref_angle_ = angle;
         stall_ref_ms_ = now;
@@ -412,8 +415,8 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       state_ = ArmState::MOVING;
       move_started_ms_ = now;
       stall_ref_set_ = false;
-      // 動き出す前の待ち（§16.1。PRECHECK を通って MOVING に入るときも待つ）
-      warn_preroll_ = true;
+      // 動き出す前の待ち（§16.1。PRECHECK を通って MOVING に入るときも待つ）。寸動は待たない
+      warn_preroll_ = !jog_;
       preroll_started_ms_ = now;
       move_raising_ = true;
       if (!have_ping_) {
@@ -426,7 +429,9 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
       jog_ = false;
       held_ = false;
     }
-  } else if (state_ == ArmState::MOVING) {
+  }
+  // PRECHECK を通って MOVING に入った周期も MOVING の動きを出す（寸動はその周期から出る §16.6）
+  if (state_ == ArmState::MOVING) {
     // 待ちの段（§16.1）: デューティ 0 のまま数え、明けたら TIMEOUT・STALL の始点を入れ直す
     bool in_preroll = false;
     if (warn_preroll_) {
@@ -441,16 +446,16 @@ ArmOutput ArmMachine::step(const ArmInput& in) {
     if (in_preroll) {
       duty = 0.0;
     } else if (jog_) {
-      // 寸動: 最小のデューティ。向きの先のスイッチで止まる
+      // 寸動: 寸動のデューティ（起こす jog_duty_raise／下ろす jog_duty_lower）。向きの先のスイッチで止まる
       const bool to_deploy = (move_kind_ == MoveKind::NORMAL);
       if (to_deploy) {
-        duty = deploy_sw ? 0.0 : cfg_.duty_min;
+        duty = deploy_sw ? 0.0 : cfg_.jog_duty_raise;
         if (deploy_sw) {
           state_ = ArmState::IDLE;
           duty = 0.0;
         }
       } else {
-        duty = stow_sw ? 0.0 : -cfg_.duty_min;
+        duty = stow_sw ? 0.0 : -cfg_.jog_duty_lower;
         if (stow_sw) {
           state_ = ArmState::IDLE;
           duty = 0.0;

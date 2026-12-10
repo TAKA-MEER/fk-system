@@ -48,6 +48,8 @@ ArmConfig make_cfg() {
   ArmConfig cfg;
   cfg.duty_max = ARM_DUTY_MAX;
   cfg.duty_min = ARM_DUTY_MIN;
+  cfg.jog_duty_raise = ARM_JOG_DUTY_RAISE;
+  cfg.jog_duty_lower = ARM_JOG_DUTY_LOWER;
   cfg.duty_max_raise = ARM_DUTY_MAX_RAISE;
   cfg.duty_max_lower = ARM_DUTY_MAX_LOWER;
   cfg.duty_min_lower = ARM_DUTY_MIN_LOWER;
