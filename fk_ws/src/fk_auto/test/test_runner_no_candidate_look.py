@@ -183,8 +183,11 @@ def test_no_candidate_look_shares_count_with_path_unknown_look():
     w.start()
     # 中継の目的地が path_unknown で止まり、見回し 1 回目（+30°）のあと出し直される
     w.until(lambda: len(turns(w)) == 1 and len(goals(w)) == 2)
-    # 出し直した先へ走っている間に、盤の所の地図が細い帯だけの場面に変わる
-    # （中継に着いても、候補が立つ空きが無い地図になる）
+    # 出し直した目的地を th が受けて走り出した（NAV）のを確かめてから、盤の所の地図が
+    # 細い帯だけの場面に変わる（中継に着いても、候補が立つ空きが無い地図になる）。
+    # 走り出す前に変えると、その目的地自体が分からない所になって path_unknown に戻る。
+    w.until(lambda: w.th.model.state in ("NAV", "ALIGN")
+            and w.th.model.pending is not None)
     w.th.model.grid = thin_grid(w)
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
