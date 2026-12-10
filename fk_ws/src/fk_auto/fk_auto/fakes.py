@@ -55,7 +55,12 @@ class ThModel:
                  idle_yaw_drift_rad_per_s: float = 0.0,
                  turn_done_jolt_rad: float = 0.0,
                  turn_done_jolt_count: int = 1,
-                 turn_done_jolt_delay_ms: float = 100.0):
+                 turn_done_jolt_delay_ms: float = 100.0,
+                 grid_after_turn: Optional[core.Grid] = None):
+        # 旋回のあと地図を広げる選び（WP-AUTO-35）。meas.turn が DONE で終わったら、
+        # 与えた「広がったあとの地図」に差し替える。既定 None は差し替えない（今のまま）。
+        # 試験が途中で書き換えてよい（いつ広げるかを場面ごとに選ぶ）。
+        self.grid_after_turn = grid_after_turn
         # 旋回の DONE のあとの向きの揺れ（WP-PANEL-07）。既定 0 は揺れない。
         # 旋回の DONE を返した時点で turn_done_jolt_rad が 0 でなければ、その
         # turn_done_jolt_delay_ms 後に向きがこの量（rad）だけずれる。本物の th は旋回の
@@ -179,6 +184,11 @@ class ThModel:
             return False
         return abs(core.angle_diff(self.yaw, self.yaw_blocked_yaw)) <= self.yaw_blocked_tol_rad + 1e-9
 
+    def _apply_grid_after_turn(self) -> None:
+        """旋回が DONE で終わったあと、広がったあとの地図があれば差し替える（WP-AUTO-35）。"""
+        if self.grid_after_turn is not None:
+            self.grid = self.grid_after_turn
+
     # --- 指示 ---
     def submit(self, command_id: str, command: str, now_ms: float, **args) -> None:
         """指示を受け取る。応答は次の advance（command_latency_ms 後）に out_replies へ出る。"""
@@ -215,6 +225,7 @@ class ThModel:
                 elif self.mode == "AT_PANEL":
                     self.state = "WORKING"
             self.out_results.append(ThResult(cid, cmd, "DONE", ""))
+            self._apply_grid_after_turn()
             self._arm_jolt(now_ms)
         # 状態の配信の遅れが尽きたら、ADJUST から座っている状態へ戻す（WP-PANEL-04）
         if self._adjust_until is not None and now_ms >= self._adjust_until:
@@ -602,6 +613,7 @@ class ThModel:
                     self.state = "ADJUST"
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
+            self._apply_grid_after_turn()
             self._arm_jolt(self._now)
             self._goal_unplannable = False
             if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
