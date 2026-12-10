@@ -191,7 +191,10 @@ class _Goal:
     row_back_sent: bool = False
     relay_kind: str = ""
     # 見回し（§2.10。WP-AUTO-20）。looks はこの目的地で使った回数。
+    # look_from は旋回の出どころ（"" は無し・"path_unknown" は経路の先が分からないとき・
+    # "no_candidate" は候補が無いとき・WP-AUTO-35）。旋回のあとの行き先を分ける。
     looks: int = 0
+    look_from: str = ""
     look_since: Optional[float] = None
     look_entry_pos: Optional[Tuple[float, float]] = None
     look_angle: float = 0.0
@@ -560,7 +563,13 @@ class Runner:
         elif purpose == "turn" and g.stage == "look_turn_wait" and g.turn_id == r.command_id:
             # 旋回が断られたら、同じ目的地を meas.goal で出し直す（見回しは使い切ったものとして数える）
             g.turn_id = None
-            g.stage = "send"
+            if g.look_from == "no_candidate":
+                # 候補が無いときの旋回を断られたら、その場で no_path（WP-AUTO-35）
+                g.look_from = ""
+                g.stage = "look_failed"
+            else:
+                g.look_from = ""
+                g.stage = "send"
             g.blocked_since, g.blocked_active = None, False
         elif purpose == "start":
             self._run_req = False             # PAUSED のまま（もう一度「走行」）
@@ -581,8 +590,15 @@ class Runner:
         elif purpose == "turn" and r.result in ("DONE", "CANCELLED") and g.turn_id == r.command_id \
                 and g.stage == "look_turn_wait":
             # 見回しの旋回が終わったら、同じ目的地を meas.goal で出し直す（§2.10）
+            no_candidate = g.look_from == "no_candidate"
             g.turn_id = None
-            g.stage = "send"
+            g.look_from = ""
+            if no_candidate and r.result == "CANCELLED":
+                g.stage = "look_failed"       # 候補が無いときの旋回が取り消されたら no_path
+            elif no_candidate:
+                g.stage = "explore_after_look"   # 地図を見直して候補を作り直す（出し直さない）
+            else:
+                g.stage = "send"
             g.blocked_since, g.blocked_active = None, False
             g.look_since, g.look_entry_pos = None, None
 
@@ -658,6 +674,7 @@ class Runner:
         self._run_req = False
         if self._goal is not None:      # 一時停止では見回しの数も捨てる（GOAL と同じ）
             self._goal.looks, self._goal.look_since = 0, None
+            self._goal.look_from = ""
             self._goal.look_entry_pos = None
 
     def _resume(self) -> None:
@@ -1070,6 +1087,15 @@ class Runner:
             # 境の候補を出し尽くしたら見通しの候補を試す（§2.10。同じ数え方で数える）
             cands = core.view_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
         if not cands:
+            # 候補が無いときの見回し（§2.10。WP-AUTO-35）: すぐ no_path にせず、見回しと同じ
+            # 回し方で回る（数は path_unknown の見回しと共有する）。使い切ったら no_path。
+            if g.looks < self.p.look_max:
+                g.looks += 1
+                deg = self.p.look_turn_deg if g.looks == 1 else -2.0 * self.p.look_turn_deg
+                g.look_angle = math.radians(deg)
+                g.look_from = "no_candidate"
+                g.stage = "look_turn"
+                return
             self._skip(SkipEvent.PATH_NOT_FOUND)    # 試せる候補が無い: 訪問を飛ばす（no_path）
             return
         g.stand, g.kind, g.stage = cands[0], "waypoint", "send"
@@ -1100,6 +1126,26 @@ class Runner:
                     self._explore_next(snap)
                 return
             self._enter("RECHECK")
+            return
+        if g.stage == "look_failed":
+            # 候補が無いときの見回しの旋回を th が断った・取り消した（WP-AUTO-35）
+            g.look_from = ""
+            self._skip(SkipEvent.PATH_NOT_FOUND)    # その場で no_path
+            return
+        if g.stage == "explore_after_look":
+            # 候補が無いときの見回しのあと（WP-AUTO-35）: 同じ目的地を出し直さず、地図を
+            # 見直して中継に入り直す（今の explore の段の入り口と同じ判定。立ち位置が
+            # 地図の中の空きになっていれば立ち位置を出す、まだなら候補を作り直す）。
+            grid = self._th.grid() if self._th else None
+            if grid is not None and g.stand_target is not None \
+                    and not self._needs_explore(grid, g.stand_target):
+                if core.stand_blocked(grid, g.stand_target, self.p.footprint_half_m,
+                                      self.p.map_occupied_min):
+                    self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
+                    return
+                g.stand, g.kind, g.stage = g.stand_target, "stand", "send"
+            else:
+                self._explore_next(snap)
             return
         if g.stage == "explore":
             self._explore_next(snap)
@@ -1188,6 +1234,7 @@ class Runner:
                 g.looks += 1
                 deg = self.p.look_turn_deg if g.looks == 1 else -2.0 * self.p.look_turn_deg
                 g.look_angle = math.radians(deg)
+                g.look_from = "path_unknown"
                 g.look_since, g.look_entry_pos = None, None
                 g.blocked_since = None
                 self._abort = _Abort("look")
