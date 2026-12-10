@@ -680,7 +680,19 @@ class FakeTh(ThPort):
         self.clearance_facing_yaw: Optional[float] = None
         self.clearance_facing_tol_rad = 0.035
         self.clearance_queries = []        # (request_id, sides, region, at_ms)
+        self.clearance_query_states = []   # 問い合わせを受けたときの th の (mode, state)（WP-PANEL-12 の試験用）
         self._clearances: List[ClearanceResult] = []
+        # WP-PANEL-12: 本物の th のように ADJUST の間の問い合わせを断る選び（既定は今のまま即答）
+        self.clearance_reject_adjust = False
+        # 答えを落とす選び（既定 0 は落とさない）。正のあいだ、問い合わせ 1 回分の答えを出さない
+        self.clearance_drop_count = 0
+        # 答えを遅らせる選び（既定 0 は即答）。指定の ms のあとに届く
+        self.clearance_delay_ms = 0.0
+        # 問い合わせごとの台本（WP-PANEL-12）。並びの n 番目が n 回目の問い合わせへの答えで、
+        # 辞書なら "results"（側ごとの答え）・"drop"（True なら落とす）・"delay_ms" を選べる。
+        # 台本が無い回は上の既定の選びで答える。
+        self.clearance_script: List[Optional[dict]] = []
+        self._pending_clearances: List[Tuple[float, ClearanceResult]] = []   # (届く時刻, 答え)
 
     def advance(self, now_ms: float) -> None:
         self._now = now_ms
@@ -716,18 +728,45 @@ class FakeTh(ThPort):
         return out
 
     def check_clearance(self, request_id: str, sides, region) -> None:
+        ordinal = len(self.clearance_queries)
         self.clearance_queries.append((request_id, tuple(sides), tuple(region), self._now))
+        self.clearance_query_states.append((self.model.mode, self.model.state))
         if self.clearance_reject:
             return
+        # 本物の th と同じ: ADJUST の間の問い合わせは state_not_accepting で断り、答えを出さない
+        if self.clearance_reject_adjust and self.model.state == "ADJUST":
+            return
+        entry = self.clearance_script[ordinal] if ordinal < len(self.clearance_script) else None
+        if entry is not None and entry.get("drop"):
+            return
+        if entry is None and self.clearance_drop_count > 0:
+            self.clearance_drop_count -= 1
+            return
+        delay_ms = float(entry.get("delay_ms", self.clearance_delay_ms)) if entry is not None \
+            else self.clearance_delay_ms
+        override = entry.get("results") if entry is not None else None
         for side in sides:
             result = self.clearance.get(side, "CLEAR")
             if (side in ("LEFT", "RIGHT") and self.clearance_facing_yaw is not None
                     and abs(core.angle_diff(self.model.yaw, self.clearance_facing_yaw))
                     > self.clearance_facing_tol_rad):
                 result = "BLOCKED"   # ずれた向きのまま問うと、範囲が盤の面にかかる
-            self._clearances.append(ClearanceResult(request_id, side, result))
+            if override is not None and side in override:
+                result = override[side]
+            answer = ClearanceResult(request_id, side, result)
+            if delay_ms > 0:
+                self._pending_clearances.append((self._now + delay_ms, answer))
+            else:
+                self._clearances.append(answer)
+
+    def _release_clearances(self) -> None:
+        due = [c for c in self._pending_clearances if c[0] <= self._now]
+        if due:
+            self._pending_clearances = [c for c in self._pending_clearances if c[0] > self._now]
+            self._clearances.extend(a for _, a in due)
 
     def poll_clearances(self) -> List[ClearanceResult]:
+        self._release_clearances()
         out, self._clearances = self._clearances, []
         return out
 

@@ -89,6 +89,7 @@ class PanelWorker(ArmPort):
         self._clear_sent_ms = 0.0
         self._clear_results: Dict[str, str] = {}
         self._clear_asked = False
+        self._clear_sides: Tuple[str, ...] = ()   # 今の問い合わせで聞いた側（出し直しの「揃った」判定用）
         # 昇降機・腕・測定
         self._lift_sent = False
         self._lift_stale_retries = 0   # 今の盤で CEILING_STALE のあと LIFT_UP を出し直した回数
@@ -423,6 +424,7 @@ class PanelWorker(ArmPort):
         if phase in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
             self._clear_asked = False
             self._clear_results = {}
+            self._clear_sides = ()
         if phase != "MEASURE":
             self._measure_sent = False
         if phase == "MEASURE":
@@ -470,11 +472,24 @@ class PanelWorker(ArmPort):
         return None
 
     def _ask_clearance(self, sides: Sequence[str]) -> None:
-        if self._clear_asked:
+        # th の状態の配信が ADJUST のあいだは出さない（WP-PANEL-12。DetailedDesign-panel.md §2.2）。
+        # th は ADJUST の間の問い合わせを state_not_accepting で断るので、出さずに次の周期でもう一度
+        # （段の締め切りは step の先頭で効く）。
+        th = self._snap.th
+        if th is not None and th.state == "ADJUST":
             return
+        if self._clear_asked:
+            if all(s in self._clear_results for s in self._clear_sides):
+                return
+            if self._now - self._clear_sent_ms < self.p.panel_clear_retry_ms:
+                return
+            # 答えが揃わなかったので新しい id で出し直す。前の答え（部分的に届いたもの含む）は捨てる
+            # （_drain は今の id の答えだけを見るので、古い id の遅れた答えは使われない）。
+            self._clear_results = {}
         self._cmd_seq += 1
         self._clear_id = f"{self._cmd_prefix}-clr{self._cmd_seq}"
         self._clear_sent_ms = self._now
+        self._clear_sides = tuple(sides)
         self._clear_asked = True
         if self._th is not None:
             self._th.check_clearance(self._clear_id, tuple(sides), self.p.witness_arm_region)
@@ -750,6 +765,7 @@ class PanelWorker(ArmPort):
             return False
         self._clear_asked = False
         self._clear_results = {}
+        self._clear_sides = ()
         st = self._turn_logic(s, sy)
         if st.startswith("halt:"):
             self._halt(st.split(":", 1)[1])

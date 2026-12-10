@@ -97,6 +97,7 @@ auto_runner:
     panel_turn_settle_ms: 500.0
     panel_turn_retry_max: 5
     panel_lift_stale_retry_max: 2
+    panel_clear_retry_ms: 3000.0
     explore_cluster_m: 0.5
     explore_clear_m: 0.95
     explore_min_move_m: 0.5

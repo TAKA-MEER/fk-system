@@ -113,6 +113,7 @@ class WitnessRunner:
         self._clear_sent_ms = 0.0
         self._clear_results: Dict[str, str] = {}
         self._clear_asked = False
+        self._clear_sides: Tuple[str, ...] = ()   # 今の問い合わせで聞いた側（出し直しの「揃った」判定用）
         # 昇降機・腕・測定
         self._lift_sent = False
         self._arm_sent = False
@@ -494,6 +495,7 @@ class WitnessRunner:
         if phase in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
             self._clear_asked = False
             self._clear_results = {}
+            self._clear_sides = ()
         if phase != "MEASURE":
             self._measure_sent = False
         if phase == "STOW_CONFIRM":
@@ -584,11 +586,22 @@ class WitnessRunner:
     # ------------------------------------------------------------------ 段の処理
 
     def _ask_clearance(self, sides: Sequence[str]) -> None:
-        if self._clear_asked:
+        # PanelWorker と同じ直し（WP-PANEL-12。同じ形は 1 回だけ出して待つ形だった）:
+        # th の状態の配信が ADJUST のあいだは出さず、答えが panel_clear_retry_ms のあいだ
+        # 揃わなければ新しい id で出し直す。前の答えは捨て、古い id の遅れた答えは使わない。
+        th = self._snap.th
+        if th is not None and th.state == "ADJUST":
             return
+        if self._clear_asked:
+            if all(s in self._clear_results for s in self._clear_sides):
+                return
+            if self._now - self._clear_sent_ms < self.p.panel_clear_retry_ms:
+                return
+            self._clear_results = {}
         self._cmd_seq += 1
         self._clear_id = f"{self._cmd_prefix}-clr{self._cmd_seq}"
         self._clear_sent_ms = self._now
+        self._clear_sides = tuple(sides)
         self._clear_asked = True
         if self._th is not None:
             self._th.check_clearance(self._clear_id, tuple(sides), self.p.witness_arm_region)
