@@ -86,6 +86,7 @@
 
 - **旋回**は [-witness.md](DetailedDesign-witness.md) §2.2 と同じ（向きの目標から `angle = wrap(目標 − 今の yaw)`。合わなければ `witness_turn_retry_max` 回まで残りを出し直す。`CANCELLED` は止まる）。 **旋回の済み（th の `DONE`）のあと、向きが許容差の内に `panel_turn_settle_ms`（500 ms）続いてから「合った」とする。その間に外れたら残りを回す（**盤の作業では `panel_turn_retry_max`（5）の数に入れる。お立会試験の `witness_turn_retry_max`（2）とは分ける**）**（2026-12-09 WP-PANEL-11: 0.04 rad ほどの小さな旋回は th の旋回が行き過ぎる・止まった直後に自己位置の向きが跳ぶため、残りを回すと +0.039 → −0.035 と往復し、2 回では足りず `turn_not_aligned` で止まった〈WP-PANEL-09 のあと 3 回中 2 回〉。許容差は緩めない。腕が何にも触れていない間の旋回なので回数を増やしても安全は下がらない）（2026-12-09。sim で、旋回の済みの直後に機体が 0.04 rad ほど揺り戻し、`AIM` →`MEASURE` の関門の `yaw_mismatch` →WP-PANEL-07 の向き直しが 1 秒に 3 回続いた。待つだけなので安全は下がらない。旋回しなくても今の向きが許容差の内なら待たずに合ったとする〈止まっている機体〉）。
 - **並進**は `meas.translate`。`−n` を向いた機体の今の `s` から目標の `s` を引いた差が正なら `FORWARD`、負なら `BACKWARD`、距離はその絶対値。`DONE` のあと差が `panel_move_tol_m` を越えていれば残りを出し直す（`panel_move_retry_max` 回まで）。差が `panel_move_tol_m` 以下なら出さない。
+- **腕の範囲の問い合わせ**（`CLEAR_SIDE`・`CHECK_DEPLOY`・`CHECK_STOW`。th の `check_clearance`）は、**th の状態の配信が `ADJUST` のあいだは出さずに待つ**（th は `ADJUST` の間の問い合わせを `state_not_accepting` で断る。旋回・並進の `DONE` のあと配信が `WAIT` に変わるまでのずれは WP-PANEL-04 と同じ）。**出したあと `panel_clear_retry_ms` のあいだ答えが無ければ（断られた・届かなかった・サービスがまだ見えなかった）、新しい id で出し直す**。古い id の答えがあとから届いても使わない。段の締め切り（`witness_arm_move_timeout_ms`）は変えない（2026-12-10 `WP-PANEL-12`。sim で旋回の直後に出した `CLEAR_SIDE` の問い合わせが断られ、1 回しか出さないので 30 s 待って `arm_stuck` で止まった。10 面の回で 2 回）
 - 今の `(s, t)` と向きは、th の `/measure/status` の位置と向き（地図の座標）を §1.1 の座標へ直して出す。**腕を起こしている間は、中心線からのずれ（`t`）を直さない**（旋回して横へ進む動きを腕を起こしたまま入れない。ずれは記録だけする）。
 - 腕を起こしたまま前へ進むとき、腕の先が何にも当たらないかは確かめない（台帳 `W-5`。コードの並進の箇所に `WAIVER(demo): W-5` を置く）。
 - **昇降機の口の `goto` の決まり**（2026-12-09 追記。本物の `WsLiftPort` と偽物 `FakeLift` で食い違っていた）: `goto(target)` は**同じ行き先なら、着いた・着かなかったの結果が出たあとも新しい指示にしない**（結果をそのまま返す。呼び続けてよい）。行き先が変わったとき・`stop()` のあと・**`goto(target, new=True)` で明示したときだけ**新しい指示（新しい `press`）にする。上げ戻し・上げ直し（一時停止のあと・中止・§3 の点ごと）は、その意図の最初の 1 回だけ `new=True` で出す。以前の `WsLiftPort` は結果が出たあとの同じ行き先の呼び出しを毎回新しい指示にして結果を消したので、毎周期 `goto` を呼ぶ `PanelWorker`・お立会試験の `WitnessRunner` は本物の昇降部では `ARRIVED` を見られなかった（ホストの試験は `FakeLift` だけで、`WsLiftPort` の結合試験は hve の偽物が見えない環境では skip だった）。
@@ -150,6 +151,7 @@
 | `panel_lift_stale_retry_max` | 2 | 暫定（天井の値の一時の読み失敗で `goto` を出し直す回数） |
 | `panel_turn_settle_ms` | 500 | 暫定（旋回の済みのあと向きが落ち着くのを待つ。sim の揺り戻しは 0.5 s ほど） |
 | `panel_reaim_max` | 3 | 暫定（1 点で向き直しの段へ戻ってよい回数。§2.3 の `AIM` の行） |
+| `panel_clear_retry_ms` | 3000 | 暫定（腕の範囲の問い合わせの答えを待つ間。越えたら出し直す。§2.2。2026-12-10 `WP-PANEL-12`） |
 
 ---
 
@@ -178,3 +180,4 @@
 | **WP-PANEL-01** | §1〜§5 の全部（純関数・`PanelWorker`・関門・`ArmResult.points`・`Runner` の記録・`auto_runner` の配線・値）と §7 のホストの試験。`ArmCtlStatus` が `cover` を受ける | `WP-AUTO-34` |
 | **WP-PANEL-02** | §6 の偽物と sim の選び・コンテナの結合試験（`fake_th` と偽物で 1 面を 5 点） | WP-PANEL-01 |
 | **WP-PANEL-03** | §2.2 の昇降機の口の `goto` の決まり（`WsLiftPort`・`FakeLift`・`PanelWorker`・`WitnessRunner`）と §3 の点ごとの上げ直し。WP-PANEL-02 の結合試験の継ぎ目を外せるようにする | WP-PANEL-01 |
+| **WP-PANEL-12** | §2.2 の「腕の範囲の問い合わせ」（`ADJUST` の間は出さない・`panel_clear_retry_ms` で出し直す・古い id の答えを使わない）と値 1 つ（2026-12-10） | WP-PANEL-11 |
