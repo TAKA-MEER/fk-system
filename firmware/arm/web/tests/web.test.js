@@ -418,3 +418,26 @@ test('見出しの昇降部の印は言葉で出す', () => {
   assert.equal(app.liftBadgeText({link: false, out: true}), '昇降部 切れ');
   assert.equal(app.liftBadgeText({link: null}), '昇降部 分からない');
 });
+
+/* --- 警告の音（DetailedDesign-arm §16.4） --- */
+
+test('警告の音は頼んでいる間だけ出し、待ちの段では2秒後と出す', () => {
+  assert.equal(app.warnNoteText({warn: {on: false, preroll: false, audible: false, reason: 'no_reply'}}), '');
+  assert.equal(app.warnNoteText({}), '');
+  assert.equal(app.warnNoteText(null), '');
+  assert.equal(app.warnNoteText({warn: {on: true, preroll: true, audible: true, reason: ''}}),
+    '警告の音: 鳴らしています（2秒後に動きます）');
+  assert.equal(app.warnNoteText({warn: {on: true, preroll: false, audible: true, reason: ''}}),
+    '警告の音: 鳴らしています');
+});
+
+test('警告の音が鳴らないときは理由付きで目立つ表示にする', () => {
+  const silent = {warn: {on: true, preroll: false, audible: false, reason: 'no_reply'}};
+  assert.equal(app.warnIsAlert(silent), true);
+  assert.equal(app.warnNoteText(silent), '警告の音が鳴りません（no_reply）');
+  assert.equal(app.warnNoteText({warn: {on: true, preroll: true, audible: false, reason: 'muted'}}),
+    '警告の音が鳴りません（muted）（2秒後に動きます）');
+  assert.equal(app.warnIsAlert({warn: {on: true, preroll: false, audible: true, reason: ''}}), false);
+  assert.equal(app.warnIsAlert({warn: {on: false, preroll: false, audible: false, reason: 'no_reply'}}), false);
+  assert.equal(app.warnIsAlert({}), false);
+});

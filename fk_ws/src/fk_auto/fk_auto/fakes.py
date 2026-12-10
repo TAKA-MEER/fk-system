@@ -767,6 +767,11 @@ class FakeArmCtl(ArmCtlPort):
         self.stow_confirm_wait = False
         self.stow_confirmed = False
         self.stow_confirm_rejected = False
+        # 動く前の警告の音（§16.4 の warn。不明は None）
+        self.warn_on: Optional[bool] = None
+        self.warn_preroll: Optional[bool] = None
+        self.warn_audible: Optional[bool] = None
+        self.warn_reason: Optional[str] = None
         self.stow_confirm_reject = False     # 試験用: True なら stow_confirm を拒む
         self.stow_confirms = []              # (at_ms)
         self._stow_confirm_reject_until: Optional[float] = None
@@ -829,7 +834,9 @@ class FakeArmCtl(ArmCtlPort):
             meas_touch=self.meas_touch, meas_touched=self.meas_touched,
             stow_sw=self.stow_sw, stow_confirm_wait=self.stow_confirm_wait,
             stow_confirmed=self.stow_confirmed,
-            stow_confirm_rejected=self.stow_confirm_rejected)
+            stow_confirm_rejected=self.stow_confirm_rejected,
+            warn_on=self.warn_on, warn_preroll=self.warn_preroll,
+            warn_audible=self.warn_audible, warn_reason=self.warn_reason)
 
     def goto(self, pos: str) -> None:
         # 同じ行き先の出し直し（呼ばれている間送り続ける）は動きを始め直さない。

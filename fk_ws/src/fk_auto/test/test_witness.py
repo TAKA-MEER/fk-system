@@ -895,6 +895,29 @@ def test_meas_touch_false_display_and_untouched_result():
     assert w.wit.view().meas_touched is False
 
 
+def test_arm_warn_silent_shows_in_view_and_does_not_stop_flow():
+    # 動く前の警告の音（DetailedDesign-arm.md §16.4）: on:true かつ audible:false のときだけ出す
+    w = Wit()
+    w.enter()
+    assert w.wit.view().show_arm_warn_silent is False  # 不明（None）のときは出さない
+    w.arm.warn_on = True
+    w.arm.warn_audible = False
+    w.arm.warn_reason = "no_reply"
+    w._tick(1)
+    v = w.wit.view()
+    assert v.show_arm_warn_silent is True
+    assert v.arm_warn_reason == "no_reply"
+    assert w.start().accepted  # 鳴らなくても止めない（流れは始まる）
+    w.arm.warn_audible = True
+    w.arm.warn_reason = ""
+    w._tick(1)
+    assert w.wit.view().show_arm_warn_silent is False
+    w.arm.warn_on = False
+    w.arm.warn_audible = False
+    w._tick(1)
+    assert w.wit.view().show_arm_warn_silent is False  # 頼んでいなければ出さない
+
+
 def test_meas_touch_true_result_is_not_untouched_display():
     w = Wit()
     w.enter()

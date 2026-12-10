@@ -302,6 +302,11 @@ class ArmCtlStatus:
     stow_confirm_wait: bool = False
     stow_confirmed: bool = False
     stow_confirm_rejected: bool = False
+    # 動く前の警告の音（DetailedDesign-arm.md §16.4 の state.warn）。None は読めない（不明）
+    warn_on: Optional[bool] = None
+    warn_preroll: Optional[bool] = None
+    warn_audible: Optional[bool] = None
+    warn_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -50,6 +50,11 @@ struct ArmConfig {
   int meas_range_confirm = 3;          // 距離を続けて読む回数（100 ms ごと）
   int meas_lower_max_mm = 600;         // 本システムが渡す下げる量の上限の上限 [mm]
   int meas_tip_max_steps = 4096;       // 先端を下げる歩数の上限（ハーフステップ。ストロークは未定 FK-V1。実機で決める）
+  // --- 動く前の警告の音（§16.5。すべて仮。実機で決める）---
+  uint32_t warn_preroll_ms = 2000;       // 動き出す前に鳴らしてから待つ時間（spec §7。仮）
+  uint32_t warn_period_ms = 100;         // ラズパイへ頼む周期
+  uint32_t warn_reply_timeout_ms = 600;  // 最後の返事がこれ以内で playing:true なら鳴っている
+  int warn_off_repeat = 3;               // 止めたあと on:false を送る回数
 };
 
 // §11.3: OVER_RAISE は ANGLE_RANGE より内側で効く

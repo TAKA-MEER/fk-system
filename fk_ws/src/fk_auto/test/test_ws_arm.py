@@ -294,6 +294,29 @@ def test_map_missing_and_stale():
     assert st is not None and st.state is None and st.meas_phase == "idle" and st.stowed is None
 
 
+def test_map_warn_present():
+    # 動く前の警告の音（DetailedDesign-arm.md §16.4 の state.warn）
+    st = arm_status_from_state(_state(
+        warn={"on": True, "preroll": True, "audible": False, "reason": "no_reply"}), 0.0, 0.0, 500)
+    assert st is not None
+    assert st.warn_on is True and st.warn_preroll is True
+    assert st.warn_audible is False and st.warn_reason == "no_reply"
+
+
+def test_map_warn_missing_or_broken_is_unknown():
+    # warn が無い・壊れている欄は不明（None）。ほかの欄には効かない
+    for s in ({"t": "state"}, _state(), _state(warn=None), _state(warn="x"),
+              _state(warn={"on": 1, "preroll": "yes", "audible": 0, "reason": 3})):
+        st = arm_status_from_state(s, 0.0, 0.0, 500)
+        assert st is not None, s
+        assert st.warn_on is None and st.warn_preroll is None
+        assert st.warn_audible is None and st.warn_reason is None
+    # 一部だけ壊れていても、読める欄は読む
+    st = arm_status_from_state(_state(warn={"on": True, "audible": "yes", "reason": 3}), 0.0, 0.0, 500)
+    assert st is not None and st.warn_on is True and st.warn_audible is None
+    assert st.warn_preroll is None and st.warn_reason is None
+
+
 def test_map_tip_clear_missing_or_not_bool_is_false():
     # 分からないときは先端が上がっていないとみなす（meas.tip_clear が無い・bool でないときは False）
     base = {"t": "state"}

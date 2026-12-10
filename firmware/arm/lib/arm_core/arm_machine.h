@@ -63,6 +63,8 @@ struct ArmOutput {
   ArmEquip equip;                 // 付いている機器（§11.4。常に現在の構成）
   bool equip_full = true;         // 全部付いているか
   bool equip_rejected = false;    // 動いている間の equip 指示を受けなかった（1 秒間）
+  bool warn_on = false;           // 警告の音を頼んでいるか（MOVING の間。待ちの段も含む §16.1）
+  bool warn_preroll = false;      // 動き出す前の待ちの段か（§16.1）
 };
 
 class ArmMachine {
@@ -122,4 +124,8 @@ class ArmMachine {
   bool stall_ref_set_ = false;
   double last_angle_ = 0.0;
   bool last_angle_valid_ = false;
+  // 動き出す前の待ち（§16.1。MOVING の中の段。新しい状態は作らない）
+  bool warn_preroll_ = false;        // 待ちの段の間だけ真
+  uint32_t preroll_started_ms_ = 0;  // 待ちを始めた時刻（TIMEOUT・STALL はここから数えない）
+  bool move_raising_ = false;        // 今の動きが起こす向きか（待ちの間の LIFT_LINK 用 §16.1）
 };

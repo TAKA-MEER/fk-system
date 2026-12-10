@@ -6,7 +6,8 @@
 - ping は口が 200 ms ごとに送る（接続の確かめ。途切れは腕の制御器側で PC_LINK になる）
 - 送るのは goto（deploy/stow）・measure（id 付き）・stop・stow_confirm（WAIVER(demo): W-4）
 - 状態は画面と同じ配信（encode_ui_state）。meas の欄（phase・result・reason・id・tip_clear・touched）と
-  stowed・deployed・meas_ready・meas_touch・equip.stow_sw などを ArmCtlStatus に読む
+  stowed・deployed・meas_ready・meas_touch・equip.stow_sw と warn（on・preroll・audible・reason。
+  §16.4。無い・壊れている欄は None＝不明）などを ArmCtlStatus に読む
 
 WebSocket のクライアントは標準ライブラリ（socket）だけで書く。新しい依存を増やさないため、
 最小の WebSocket 実装は fk_auto.ws_lift の _WsConnection を使う。
@@ -68,6 +69,9 @@ def arm_status_from_state(state: Optional[dict], received_ms: Optional[float],
     tip_clear = bool(tip_clear) if isinstance(tip_clear, bool) else False
     touched = meas.get("touched")
     meas_touched = bool(touched) if isinstance(touched, bool) else None
+    warn = state.get("warn")
+    warn = warn if isinstance(warn, dict) else {}
+    warn_reason = warn.get("reason")
     tip = state.get("tip")
     tip = tip if isinstance(tip, dict) else {}
     tip_dir = tip.get("dir")
@@ -96,6 +100,10 @@ def arm_status_from_state(state: Optional[dict], received_ms: Optional[float],
         stow_confirm_wait=bool(scw) if isinstance(scw, bool) else False,
         stow_confirmed=bool(scd) if isinstance(scd, bool) else False,
         stow_confirm_rejected=bool(scr) if isinstance(scr, bool) else False,
+        warn_on=_bool_or_none(warn.get("on")),
+        warn_preroll=_bool_or_none(warn.get("preroll")),
+        warn_audible=_bool_or_none(warn.get("audible")),
+        warn_reason=warn_reason if isinstance(warn_reason, str) else None,
     )
 
 

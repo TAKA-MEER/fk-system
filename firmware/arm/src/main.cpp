@@ -9,12 +9,14 @@
 #include <ESPmDNS.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>  // 警告の音の頼み（§16.3）
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 #include <freertos/task.h>
 
 #include <cstdio>  // snprintf（update フレーム）
 #include <cstring>
+#include <string>  // WarnLink::reason（状態の配信の warn.reason）
 
 #include "angle.h"
 #include "arm_codec.h"
@@ -24,6 +26,7 @@
 #include "hal_esp32.h"
 #include "measure_machine.h"  // 測定の流れ（§13.2）
 #include "ota_gate.h"  // 更新を受け付けるか（§15.2）
+#include "warn_link.h"  // 警告の音の頼み（§16.2。判定はここ。送り・受けはこのファイル）
 #include "tip_machine.h"  // 先端の手動操作（§12）
 #include "web_assets.h"  // 生成物（scripts/embed_web.py が web/ から作る）
 
@@ -83,10 +86,17 @@ ArmConfig make_cfg() {
   cfg.meas_range_confirm = ARM_MEAS_RANGE_CONFIRM;
   cfg.meas_lower_max_mm = ARM_MEAS_LOWER_MAX_MM;
   cfg.meas_tip_max_steps = ARM_MEAS_TIP_MAX_STEPS;
+  cfg.warn_preroll_ms = ARM_WARN_PREROLL_MS;
+  cfg.warn_period_ms = ARM_WARN_PERIOD_MS;
+  cfg.warn_reply_timeout_ms = ARM_WARN_REPLY_TIMEOUT_MS;
+  cfg.warn_off_repeat = ARM_WARN_OFF_REPEAT;
   return cfg;
 }
 
 ArmConfig g_cfg = make_cfg();
+WarnLink g_warn{g_cfg};  // 警告の音の頼み（§16.2。周期・返事の判定だけを持つ）
+WiFiUDP g_warn_udp;      // 警告の音の送り・受け（§16.3。1 つのソケットで両方）
+bool g_warn_udp_started = false;
 ArmMachine g_machine{g_cfg};
 TipMachine g_tip{g_cfg};  // 先端の手動操作（§12。ArmMachine と同じ周期で呼ぶ）
 MeasureMachine g_meas{g_cfg};  // 測定の流れ（§13.2。TipMachine のあとに呼ぶ）
@@ -439,6 +449,36 @@ void start_ota() {
   ArduinoOTA.begin();
 }
 
+// 警告の音の頼み（§16.3）。制御の周期のあとに呼ぶ。WarnLink が出したフレームを
+// th のラズパイ（ARM_WARN_HOST:ARM_WARN_PORT）へ UDP で送り、返事をブロックせずに読む。
+// Wi-Fi が切れている間は送らない（audible は返事の途絶で false になる）。
+// ローカルのポートは任意（このソケットで送るので、返事はここへ戻ってくる）。
+void poll_warn(bool warn_on, uint32_t now) {
+  char frame[128];
+  const size_t len = g_warn.update(warn_on, now, frame, sizeof(frame));
+  if (WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  if (!g_warn_udp_started) {
+    g_warn_udp.begin(57654);
+    g_warn_udp_started = true;
+  }
+  if (len > 0 && g_warn_udp.beginPacket(ARM_WARN_HOST, ARM_WARN_PORT)) {
+    g_warn_udp.write(reinterpret_cast<const uint8_t*>(frame), len);
+    g_warn_udp.endPacket();
+  }
+  int packet = g_warn_udp.parsePacket();
+  while (packet > 0) {
+    char buf[256];
+    const int n = g_warn_udp.read(buf, sizeof(buf) - 1);
+    if (n > 0) {
+      buf[n] = '\0';
+      g_warn.on_reply_json(buf, now);
+    }
+    packet = g_warn_udp.parsePacket();
+  }
+}
+
 void poll_wifi(uint32_t now) {
   if (WIFI_SSID[0] == '\0') {
     return;
@@ -723,6 +763,9 @@ void loop() {
     post_lift_cmd(g_last_meas.cmds[i]);  // 昇降部へ送る命令（判定はしない）
   }
 
+  // 警告の音の頼み（§16.3。制御の周期のあと。鳴る・鳴らないで動きは変えない）
+  poll_warn(out.warn_on, now);
+
   // ファームのネットワーク経由の更新（§15.4）。制御の周期のあと、直前の周期の
   // ArmOutput・TipOutput・g_meas.active() で更新してよいときだけ ArduinoOTA を回す。
   // 呼ばなければ招待に答えないので、動いている最中に書くと PC 側は断られる
@@ -808,6 +851,11 @@ void loop() {
       state.meas_tip_clear = g_last_meas.tip_clear;
       state.meas_touched_valid = g_last_meas.touched >= 0;
       state.meas_touched = g_last_meas.touched > 0;
+      state.warn_on = out.warn_on;
+      state.warn_preroll = out.warn_preroll;
+      state.warn_audible = g_warn.audible(now);
+      const std::string warn_reason = g_warn.reason(now);  // encode_ui_state の間だけ生きる
+      state.warn_reason = warn_reason.c_str();
       char text[1024];
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {
