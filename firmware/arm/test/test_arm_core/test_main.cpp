@@ -175,6 +175,8 @@ void test_config_defaults_match_config_h() {
   ArmConfig cfg;
   TEST_ASSERT_TRUE(near(cfg.duty_max, ARM_DUTY_MAX, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_min, ARM_DUTY_MIN, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.jog_duty_raise, ARM_JOG_DUTY_RAISE, 0.001));
+  TEST_ASSERT_TRUE(near(cfg.jog_duty_lower, ARM_JOG_DUTY_LOWER, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_max_raise, ARM_DUTY_MAX_RAISE, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_max_lower, ARM_DUTY_MAX_LOWER, 0.001));
   TEST_ASSERT_TRUE(near(cfg.duty_min_lower, ARM_DUTY_MIN_LOWER, 0.001));
@@ -340,19 +342,50 @@ void test_drum_direction_never_exceeds_duty_max() {
   TEST_ASSERT_TRUE(near(drum_step(cfg, lower), -0.50, 0.001));
 }
 
-void test_jog_both_directions_stays_duty_min() {
-  // 寸動はどちらの向きも duty_min（0.30）のまま（§3。WP-ARM-08 で変えない）
+void test_jog_both_directions_immediate_jog_duty() {
+  // 寸動（下ろす向き）は待たずに最初の周期から -jog_duty_lower（§8・§16.1 WP-ARM-12）
   Rig rig;
   rig.settle(50.0);
   UiMsg jog_down = ui_msg(UiKind::JOG, false);  // 格納する向きの寸動
   rig.tick(adc_for_angle(50.0), false, false, &jog_down);
   assert_state(ArmState::MOVING, rig.out);
-  rig.pass_preroll();  // 動き出す前の待ち（§16.1）を経てからデューティが出る
-  TEST_ASSERT_TRUE(near(rig.out.duty, -0.30, 0.001));
+  TEST_ASSERT_TRUE(near(rig.out.duty, -rig.cfg.jog_duty_lower, 0.001));
+  TEST_ASSERT_TRUE(near(rig.out.duty, -0.15, 0.001));
+  TEST_ASSERT_TRUE(rig.out.warn_on);
+  TEST_ASSERT_FALSE(rig.out.warn_preroll);
   UiMsg stop = ui_msg(UiKind::STOP);
   rig.tick(adc_for_angle(50.0), false, false, &stop);
   assert_state(ArmState::IDLE, rig.out);
-  // 起こす向きの寸動は test_uncalibrated_goto_does_not_move_but_jog_does で 0.30 を確かめる
+  // 起こす向きの寸動は test_uncalibrated_goto_does_not_move_but_jog_does で +jog_duty_raise を確かめる
+}
+
+void test_jog_stall_both_directions() {
+  // 寸動でも STALL が効く（§16.6 WP-ARM-12。寸動のデューティでも数える）
+  for (int dir = 0; dir < 2; ++dir) {
+    Rig rig;
+    rig.settle(50.0);
+    UiMsg jog = ui_msg(UiKind::JOG, dir == 0);  // dir 0: 起こす向き / dir 1: 下ろす向き
+    rig.tick(adc_for_angle(50.0), false, false, &jog);  // 起こす向きは PRECHECK
+    if (dir == 0) {
+      assert_state(ArmState::PRECHECK, rig.out);
+      TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
+      rig.tick(adc_for_angle(50.0), false, false, &jog);  // PRECHECK を通って MOVING の最初の周期
+      TEST_ASSERT_TRUE(near(rig.out.duty, rig.cfg.jog_duty_raise, 0.001));
+    } else {
+      TEST_ASSERT_TRUE(near(rig.out.duty, -rig.cfg.jog_duty_lower, 0.001));
+    }
+    assert_state(ArmState::MOVING, rig.out);
+    TEST_ASSERT_TRUE(rig.out.warn_on);
+    TEST_ASSERT_FALSE(rig.out.warn_preroll);
+    const uint32_t duty_t = rig.t;
+    ArmOutput o = rig.out;
+    for (int i = 0; i < 400 && o.state != ArmState::FAULT; ++i) {
+      o = rig.tick(adc_for_angle(50.0), false, false, (i % 2 == 0) ? &jog : nullptr);
+    }
+    assert_state(ArmState::FAULT, o);
+    assert_reason(FaultReason::STALL, o);
+    TEST_ASSERT_TRUE(rig.t - duty_t > rig.cfg.stall_window_ms);
+  }
 }
 
 // --- goto 展開・格納（§5・§9）---
@@ -769,9 +802,11 @@ void test_uncalibrated_goto_does_not_move_but_jog_does() {
   rig.tick(1500, false, false, &jog);
   assert_state(ArmState::PRECHECK, rig.out);  // 起こす向きは PRECHECK を通す（§6）
   rig.tick(1500, false, false, &jog);
-  assert_state(ArmState::MOVING, rig.out);
-  rig.pass_preroll();  // 待ち（§16.1。寸動も送り続ける）を経て最小のデューティが出る
-  TEST_ASSERT_TRUE(near(rig.out.duty, 0.30, 0.001));
+  assert_state(ArmState::MOVING, rig.out);  // PRECHECK を通った最初の MOVING の周期
+  TEST_ASSERT_TRUE(near(rig.out.duty, rig.cfg.jog_duty_raise, 0.001));
+  TEST_ASSERT_TRUE(near(rig.out.duty, 0.25, 0.001));
+  TEST_ASSERT_TRUE(rig.out.warn_on);
+  TEST_ASSERT_FALSE(rig.out.warn_preroll);  // 寸動は待たない（§16.1 WP-ARM-12）
   UiMsg stop = ui_msg(UiKind::STOP);
   rig.tick(1500, false, false, &stop);  // 止めるは FAULT にしない
   assert_state(ArmState::IDLE, rig.out);
@@ -1390,7 +1425,8 @@ void test_deploy_sw_off_over_raise_boundary() {
   rig.tick(adc_for_angle(85.0), false, true, &jog);  // PRECHECK
   rig.tick(adc_for_angle(85.0), false, true, &jog);  // MOVING（起こす向きの出力）
   assert_state(ArmState::MOVING, rig.out);
-  rig.pass_preroll();  // 待ちを経てから寸動の出力が出る
+  rig.pass_preroll(10);  // 寸動は待たない。ping を送りながら数周期だけ進める
+  TEST_ASSERT_TRUE(near(rig.out.duty, rig.cfg.jog_duty_raise, 0.001));
   for (int i = 0; i < 50; ++i) {
     rig.tick(adc_for_angle(94.8), false, true, &jog);  // 90 + 5 の直前
   }
@@ -1420,8 +1456,10 @@ void test_deploy_sw_restored_by_equip_on() {
   rig.tick(adc_for_angle(85.0), false, true, &on);  // IDLE なので受けられる
   TEST_ASSERT_TRUE(rig.machine.equip().deploy_sw);
   rig.tick(adc_for_angle(85.0), false, false, &jog);  // PRECHECK
-  rig.tick(adc_for_angle(85.0), false, false, &jog);  // MOVING（待ちの段。この周期は出力は出ない）
-  rig.pass_preroll();  // 待ちを経て出力が出る（起こす向き）
+  rig.tick(adc_for_angle(85.0), false, false, &jog);  // MOVING（寸動はこの周期から出力が出る）
+  TEST_ASSERT_TRUE(near(rig.out.duty, rig.cfg.jog_duty_raise, 0.001));
+  TEST_ASSERT_FALSE(rig.out.warn_preroll);
+  rig.pass_preroll(10);  // ping を送りながら数周期だけ進める（待ちは無い）
   rig.tick(adc_for_angle(85.0), false, true, &jog);  // 出力が出たままスイッチが押される → LIMIT_DEPLOY
   assert_state(ArmState::FAULT, rig.out);
   assert_reason(FaultReason::LIMIT_DEPLOY, rig.out);
@@ -3183,9 +3221,10 @@ void test_ota_production_order_hold_and_jog_are_rejected() {
     r.tick(&jog);
     assert_state(ArmState::PRECHECK, r.rig.out);
     TEST_ASSERT_FALSE(ota_now(r));
-    r.tick(&jog);  // MOVING へ（待ちの段）
-    for (int i = 0; i < 210; ++i) {
-      r.tick(i % 2 == 0 ? &jog : nullptr);  // 待ちを経て最小のデューティが出るまで寸動と ping を交互に送る
+    r.tick(&jog);  // MOVING へ（寸動は待たず、この周期から出力が出る）
+    TEST_ASSERT_TRUE(near(r.rig.out.duty, r.rig.cfg.jog_duty_raise, 0.001));
+    for (int i = 0; i < 5; ++i) {
+      r.tick(i % 2 == 0 ? &jog : nullptr);  // 寸動と ping を交互に送る
     }
     assert_state(ArmState::MOVING, r.rig.out);
     TEST_ASSERT_TRUE(r.rig.out.duty != 0.0);
@@ -3269,7 +3308,7 @@ void test_warn_preroll_stow_two_seconds_then_moves() {
   TEST_ASSERT_TRUE(rig.out.duty < 0.0);
 }
 
-void test_warn_preroll_hold_and_jog_and_deploy() {
+void test_warn_preroll_hold_and_deploy_jog_no_wait() {
   // hold（格納する向き）
   {
     Rig rig;
@@ -3299,7 +3338,7 @@ void test_warn_preroll_hold_and_jog_and_deploy() {
     rig.pass_preroll();
     TEST_ASSERT_TRUE(rig.out.duty > 0.0);
   }
-  // jog（起こす向き。基準合わせ無しでも待ちを通る）
+  // jog（起こす向き。基準合わせ無しでも PRECHECK は通るが、待ちの段には入らない §16.1 WP-ARM-12）
   {
     Rig rig;
     rig.machine.set_cal_points(CalPoints());
@@ -3307,12 +3346,13 @@ void test_warn_preroll_hold_and_jog_and_deploy() {
     UiMsg jog = ui_msg(UiKind::JOG, true);
     rig.tick(1500, false, false, &jog);
     assert_state(ArmState::PRECHECK, rig.out);
+    TEST_ASSERT_FALSE(rig.out.warn_on);  // PRECHECK の間は頼まない
     rig.tick(1500, false, false, &jog);
-    assert_state(ArmState::MOVING, rig.out);
-    TEST_ASSERT_TRUE(rig.out.warn_preroll);
-    TEST_ASSERT_TRUE(near(rig.out.duty, 0.0, 0.001));
-    rig.pass_preroll();
-    TEST_ASSERT_TRUE(near(rig.out.duty, 0.30, 0.001));
+    assert_state(ArmState::MOVING, rig.out);  // PRECHECK を通った最初の MOVING の周期
+    TEST_ASSERT_TRUE(rig.out.warn_on);
+    TEST_ASSERT_FALSE(rig.out.warn_preroll);
+    TEST_ASSERT_TRUE(near(rig.out.duty, rig.cfg.jog_duty_raise, 0.001));
+    TEST_ASSERT_TRUE(near(rig.out.duty, 0.25, 0.001));
   }
 }
 
@@ -3566,7 +3606,8 @@ int main() {
   RUN_TEST(test_drum_direction_caps_raise_and_lower);
   RUN_TEST(test_drum_lower_slows_from_30_to_min_020);
   RUN_TEST(test_drum_direction_never_exceeds_duty_max);
-  RUN_TEST(test_jog_both_directions_stays_duty_min);
+  RUN_TEST(test_jog_both_directions_immediate_jog_duty);
+  RUN_TEST(test_jog_stall_both_directions);
   RUN_TEST(test_goto_deploy_reaches_and_holds);
   RUN_TEST(test_goto_stow_stops_at_stow_switch);
   RUN_TEST(test_precheck_waits_for_lift_state);
@@ -3689,7 +3730,7 @@ int main() {
   RUN_TEST(test_ota_production_order_fault_and_estop_are_allowed);
   RUN_TEST(test_gp2y0e03_shift_uses_lower_bits);
   RUN_TEST(test_warn_preroll_stow_two_seconds_then_moves);
-  RUN_TEST(test_warn_preroll_hold_and_jog_and_deploy);
+  RUN_TEST(test_warn_preroll_hold_and_deploy_jog_no_wait);
   RUN_TEST(test_warn_preroll_no_stall_and_stall_after);
   RUN_TEST(test_warn_preroll_timeout_counts_from_preroll_end);
   RUN_TEST(test_warn_preroll_stop_handoff_estop_lift_link);
