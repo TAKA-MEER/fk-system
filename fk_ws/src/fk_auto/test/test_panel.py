@@ -1891,6 +1891,31 @@ def test_clearance_not_asked_while_adjust_status_lag():
     assert all(st == "WORKING" for _, st in w.th.clearance_query_states)
 
 
+def test_clearance_reask_not_sent_while_adjust():
+    # WP-PANEL-12 (1) の続き: 1 回目を出したあと答えが落ち、出し直しの時刻に th の配信が
+    # ADJUST になっているとき、出し直しも ADJUST の間は出さない（設計 §2.2 の「出さない」は
+    # 出し直しも含む）。答えを落とす選びと ADJUST で断る選びを入れ、出し直しの時刻が
+    # ADJUST の窓のあとであること（th が受けた問い合わせの状態がすべて ADJUST でない）こと
+    # と、窓のあとに出し直して一通りが DONE になることを縛る。
+    w = PW(params=core.Params(panel_clear_retry_ms=1000.0), status_lag_ms=2500.0)
+    w.th.clearance_drop_count = 1
+    w.th.clearance_reject_adjust = True
+    w.enter()
+    w.start()
+    assert w.run(lambda: len(w.th.clearance_queries) >= 1)
+    first_at = w.th.clearance_queries[0][3]
+    # 配信の遅れを仕込む: 出し直しの時刻（first_at + panel_clear_retry_ms）より長く ADJUST が残る
+    w.th.model._enter_adjust_lag()
+    adjust_until = w.th.model._adjust_until
+    assert adjust_until is not None and adjust_until > first_at + 1000.0
+    got = w.wait_done()
+    assert got == [ArmResult("P001", "DONE", "", _FIVE_DONE)]
+    # 出し直しは ADJUST の窓のあとに 1 回だけ（窓のあいだに何度も出していない）
+    assert len(w.th.clearance_queries) == 4   # CLEAR_SIDE（1 回目＋出し直し）＋ CHECK_DEPLOY ＋ CHECK_STOW
+    assert w.th.clearance_queries[1][3] >= adjust_until
+    assert all(st == "WORKING" for _, st in w.th.clearance_query_states)
+
+
 def test_clearance_reasked_with_new_id_after_retry_interval():
     # WP-PANEL-12 (2): 答えを 1 回落とす偽の th で、panel_clear_retry_ms を越えたあと新しい id で出し直す
     assert core.Params().panel_clear_retry_ms == 3000.0
