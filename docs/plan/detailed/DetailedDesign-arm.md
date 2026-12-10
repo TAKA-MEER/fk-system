@@ -506,3 +506,60 @@ spec [Spec-arm.md](../spec/Spec-arm.md) §6 の実装。**hve の昇降部の同
 - **試験**（`native`）: `ota_allowed` が §15.2 の各条件で偽になる（`PRECHECK`・`MOVING`・`HOLD` で `duty != 0`・先端が動いている・測定の流れの途中）・`BOOT`／`IDLE`／`HOLD`（`duty == 0`）／`FAULT`／`ESTOP` で真。**`ArmMachine`・`TipMachine`・`MeasureMachine` を本番と同じ順で回して出した出力で**、押している間だけ動く操作・寸動・`goto`・測定の流れの途中に偽になること（純関数に手で作った値を入れるだけにしない）。
 - **実装管理担当の変異チェック**: `loop()` の `ota_allowed` の判定を外す（常に `handle()` を呼ぶ）・`duty == 0` の条件を外す・`onError` でキューを捨てない、で何が落ちるかを見る（`loop()` の配線は `native` で縛れないので、ソースを読んで確かめ、実機で「動かしている最中に `esp32dev_ota` で書くと断られる」を確かめる）。
 - **`WP-ARM-07`**（依存 `WP-ARM-06`）: §15 の全部（`arm_core` の `ota_gate`・`main.cpp`・`config.h`・`platformio.ini`・画面の表示・`docs/使い方.md` の「ファームの書き込み」に無線で書く手順）。
+
+---
+
+## 16. 動く前の警告の音（spec §7。2026-12-10）
+
+spec [Spec-arm.md](../spec/Spec-arm.md) §7 のうち、腕（ドラム）の分。**腕を起こす・格納するときは、2 秒鳴らしてから動き、動いている間も鳴らし続ける。**鳴らすのは th のラズパイで、アームの制御器が UDP で直接頼む。口の形は th [DetailedDesign-names.md](../../../../th-system/docs/plan/detailed/DetailedDesign-names.md) §6.2 の末尾（th `f3b289d7`）。昇降機の分は hve（hve `DetailedDesign-warn.md`。昇降機は待たずに動き出す）。
+
+### 16.1 ドラムの待ち（`arm_core` の `ArmMachine`）
+
+| 項目 | 決めたこと |
+| --- | --- |
+| 待つ動き | `PRECHECK` を通って `MOVING` に入るとき、と `IDLE`／`HOLD` から直接 `MOVING` に入るとき（`goto`・`hold`・`jog`。画面からも本システムからも）。**保持のずれ戻し（`HOLD` → `MOVING`）は待たない**（腕が下がり続けるのを 2 秒放っておかないため。決定から導いたもの。戻している間は鳴らす） |
+| 待ち方 | `MOVING` の中に**待ちの段**を置く（新しい状態は作らない。`ota_allowed`・`measure` の「動いている」の扱いを変えないため）。待ちの間はデューティ 0。`ARM_WARN_PREROLL_MS`（2000）たったら動き出す |
+| 待ちの間の止める条件 | `ESTOP`・`stop`・手を離した（`hold`／`jog` の途切れ）・`UI_LINK`・`LIFT_LINK`（起こす向き）・`SW_MISMATCH`・`ANGLE_RANGE` は待ちの間も効く（止めて `IDLE`／`FAULT`。動き出さない） |
+| 時間の数え始め | **`TIMEOUT` の始点（`move_started_ms_`）と `STALL` の窓は、待ちが明けたときから数える**（待ちの間は角度が変わらないので、待ちから数えると `STALL` で止まる） |
+| 鳴らないとき | 待ちは鳴る・鳴らないで変えない（spec §7。返事が無くても 2 秒待つ） |
+| 出力 | `ArmOutput` に `warn_on`（`MOVING` の間＝待ちの段も含む。`true` の間ラズパイへ頼む）と `warn_preroll`（待ちの段か）を足す |
+
+### 16.2 ラズパイへの頼み（`arm_core` の `WarnLink`。純関数）
+
+送り方は hve の昇降部に合わせる（hve `DetailedDesign-warn.md`）。
+
+| 項目 | 決めたこと |
+| --- | --- |
+| 送る | `warn_on` の間、`ARM_WARN_PERIOD_MS`（100）ごとに `{"src":"arm","on":true,"seq":n}`。`warn_on` が下りたら `{"src":"arm","on":false,"seq":n}` を 100 ms ごとに 3 回。`seq` は送るたびに 1 増やす |
+| 宛先 | `ARM_WARN_HOST`（`192.168.5.1`）の `ARM_WARN_PORT`（8767） |
+| 返事 | `{"src","seq","playing","cue","reason"}`。`src` が `arm` でないもの・壊れたものは捨てる |
+| 鳴っているか（`audible`） | `warn_on` の間に、最後に受けた返事が `ARM_WARN_REPLY_TIMEOUT_MS`（600）以内で `playing:true` なら `true`。返事が無い・古い・`playing:false` なら `false` で、`reason` を残す（返事が無ければ `no_reply`、あれば返事の `reason`） |
+| 動き出しとの関係 | **無い**（`audible` で止めない・待ちを延ばさない。spec §7） |
+
+### 16.3 ESP32 の部分（`main.cpp`）
+
+- `WiFiUDP` を 1 つ開く（Wi-Fi に繋がってから。ローカルのポートは任意）。`loop()` の制御の周期のあとで、`WarnLink` が出したフレームを送り、届いた返事を `parsePacket` で読んで `WarnLink` へ渡す（ブロックしない）。
+- Wi-Fi が切れている間は送らない（`audible` は返事の途絶で `false` になる）。
+
+### 16.4 画面と本システム
+
+- **腕の画面**: `warn_on` の間、「警告の音: 鳴らしています」／`audible` が `false` なら目立つ表示で「警告の音が鳴りません（理由）」。待ちの段では「2 秒後に動きます」。
+- **本システムへの state**（`/ws/pc`）: `warn`: `{"on":bool,"preroll":bool,"audible":bool,"reason":str}` を足す。本システムは `ws_arm.py` でこれを読み、お立会試験の仮の画面に「腕の警告の音が鳴りません」を出す（`audible:false` かつ `on:true` のとき）。**止めない**。
+
+### 16.5 名前と値（仮）
+
+| 名前 | 置き場 | 値 |
+| --- | --- | --- |
+| `ARM_WARN_PREROLL_MS` | `config.h`・`ArmConfig::warn_preroll_ms` | 2000（spec §7。仮。実機で見直す） |
+| `ARM_WARN_PERIOD_MS` | 同上 `warn_period_ms` | 100 |
+| `ARM_WARN_REPLY_TIMEOUT_MS` | 同上 `warn_reply_timeout_ms` | 600 |
+| `ARM_WARN_OFF_REPEAT` | 同上 `warn_off_repeat` | 3 |
+| `ARM_WARN_HOST`・`ARM_WARN_PORT` | `config.h` | `192.168.5.1`・8767 |
+| `WarnLink` | `lib/arm_core/warn_link.h`・`.cpp` | §16.2 |
+
+### 16.6 試験と作業パケット
+
+- **試験**（`native`。`ArmMachine` を本番と同じ順で回す）: `goto deploy`／`goto stow`／`hold`／`jog` で、2 秒の間デューティが 0・`warn_on` と `warn_preroll` が真、2 秒を過ぎてからデューティが出る／**待ちの間に角度が変わらなくても `STALL`・`TIMEOUT` にならない**（待ちを 2 秒より長い `stall_window_ms` を越えて置く）／待ちが明けてから `move_timeout_ms` で `TIMEOUT`／待ちの間の `stop`・手を離す・`estop`・`LIFT_LINK` で動き出さない／保持のずれ戻しは待たずにデューティが出る・`warn_on` は真／`HOLD`・`IDLE`・`FAULT` で `warn_on` が偽。`WarnLink`: 100 ms ごとの `on:true`・`seq` の増え方・下りたら `on:false` 3 回で終わる・返事 600 ms で `audible` が落ちる・`playing:false` の `reason` を残す・`src` 違いと壊れた JSON を捨てる。
+- **本システム**: `ws_arm.py` の `warn` の読み（無い・壊れている → 不明）と、画面の表示。
+- **実装管理担当の変異チェック**: 待ちの判定を外す（すぐ動く）・`STALL` の窓を待ちの始めから数える・`warn_on` を `HOLD` でも立てる、で試験が落ちるかを見る。`main.cpp` の配線は `native` で縛れないので、ソースを読んで確かめる。実機では、th のラズパイに受け口が入ってから（th の試験項目 R-118）鳴ることを確かめる。
+- **`WP-ARM-08`**（依存 `WP-ARM-07`）: §16 の全部（`arm_core` の `ArmMachine` の待ち・`warn_link`・`arm_config.h`・`config.h`・`main.cpp`・画面・`/ws/pc` の state・本システムの `ws_arm.py` と仮の画面・`docs/使い方.md` の腕の画面の節）。
