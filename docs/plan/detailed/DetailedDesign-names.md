@@ -139,7 +139,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `diag_map` | — | false | 暫定（調べ物の記録に、作り直しごとの `/map` の写しも書くか。2026-12-03。WP-AUTO-29） |
 | `state_period_ms` | ms | 500 | 暫定 |
 | `th_status_stale_ms` | ms | 500 | 暫定（th の状態は 10 Hz。これより古ければ th の様子が読めないとみなし、動く指示を出さない） |
-| `lift_state_stale_ms` | ms | 500 | 暫定（昇降部の配信は 100 ms（hve の仮値）。その 5 回分。hve も足りると確かめた） |
+| `lift_state_stale_ms` | ms | 500 | 暫定（昇降部の配信は 100 ms（hve の仮値）。その 5 回分。hve も足りると確かめた）。これより古い値は使わず、昇降部へ何も送らない |
+| `lift_reconnect_ms` | ms | 3000 | 暫定（昇降部の `state` がこれだけ届かなければ繋ぎ直す。`lift_state_stale_ms` より短くしない。無線は 0.4〜1 秒止まることがあり、古いだけで繋ぎ直すと繋ぎ直しを繰り返す（hve のカメラモジュールで約 40 分に 507 回）。hve protocol-modules §3.2 の勧め。2026-12-11 fk のユーザー決定） |
 | `lift_cmd_period_ms` | ms | 100 | 先方（hve の勧め。昇降部は 600 ms 命令が途切れると止まる） |
 | `lift_host` | — | `hve-lift.local` | 先方（hve の mDNS の名前）。引けなければ IP を設定で与える（直書きしない） |
 | `lift_port` | — | 80 | 先方（hve の昇降部の HTTP・WebSocket のポート。シミュレーションの偽物は 18080）。2026-11-24 ユーザー決定 |

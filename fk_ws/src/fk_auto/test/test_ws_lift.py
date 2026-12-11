@@ -485,7 +485,7 @@ def test_split_frame_does_not_reconnect():
 
 
 def test_no_state_reconnects():
-    """state が一度も来ない接続は、lift_state_stale_ms を過ぎたら繋ぎ直すこと。"""
+    """state が一度も来ない接続は、lift_reconnect_ms を過ぎたら繋ぎ直すこと。"""
     def on_conn(conn, _srv):
         conn.settimeout(10)
         while True:
@@ -528,7 +528,7 @@ def test_hve_fake_revision():
 
 def test_state_stops_mid_connection_reconnects():
     """state を受けたあとソケットは開いたまま state が止まると（半死の接続）、
-    lift_state_stale_ms を過ぎたら繋ぎ直すこと。"""
+    lift_reconnect_ms を過ぎたら繋ぎ直すこと（それより前は繋いだまま値を使わない）。"""
     state = _server_frame(json.dumps(_state()))
     first = [True]
 
@@ -550,10 +550,14 @@ def test_state_stops_mid_connection_reconnects():
     try:
         assert _wait_until(lambda: port.status() is not None, timeout_s=5), \
             "state を受けられない"
+        t_last = time.monotonic()
+        assert _wait_until(lambda: port.status() is None, timeout_s=2), \
+            "state が止まっているのに status() が None にならない"
+        assert srv.hello_count() == 1, "lift_reconnect_ms より前に繋ぎ直した"
         assert _wait_until(lambda: srv.hello_count() >= 2, timeout_s=8), \
             "state が止まっても繋ぎ直さない"
-        assert _wait_until(lambda: port.status() is None, timeout_s=5), \
-            "state が止まっているのに status() が None にならない"
+        waited = time.monotonic() - t_last
+        assert waited >= 2.5, f"lift_reconnect_ms（3000）より早く繋ぎ直した: {waited:.2f} s"
     finally:
         port.close()
         srv.stop()
@@ -661,4 +665,69 @@ def test_goto_arrives_and_status_is_recorded():
         port.close()
         if cam is not None:
             cam.close()
+        srv.stop()
+
+
+def test_short_gap_keeps_connection_and_sends_nothing():
+    """state が lift_state_stale_ms より長く・lift_reconnect_ms より短く途切れたとき:
+    繋ぎ直さない・値を使わない・その間は下げる指示を送らない・届き直したら戻る
+    （2026-12-11。無線の 0.4〜1 秒の詰まりで繋ぎ直しを繰り返さない。hve protocol-modules §3.2）。"""
+    free = _server_frame(json.dumps(_state(owner=None, owner_name=None, owner_operator=None)))
+    gap = {"on": False}
+    holds = []          # (受けた時刻, dir)
+    lock = threading.Lock()
+
+    def on_conn(conn, _srv):
+        def reader():
+            try:
+                while True:
+                    op, payload = _read_client_frame(conn)
+                    if op == 8:
+                        return
+                    if op == 1:
+                        msg = json.loads(payload)
+                        if msg.get("t") == "hold":
+                            with lock:
+                                holds.append((time.monotonic(), msg.get("dir")))
+            except Exception:
+                return
+        threading.Thread(target=reader, daemon=True).start()
+        try:
+            while True:
+                if not gap["on"]:
+                    conn.sendall(free)
+                time.sleep(0.1)
+        except Exception:
+            return
+
+    srv = _RawLiftServer(on_conn)
+    port = WsLiftPort(host="127.0.0.1", port=srv.port, cmd_period_ms=50,
+                      state_stale_ms=500, lower_speed_mmps=100, reconnect_ms=3000)
+    stop_lowering = threading.Event()
+
+    def keep_lowering():
+        while not stop_lowering.is_set():
+            port.lower()
+            time.sleep(0.03)
+    lw = threading.Thread(target=keep_lowering, daemon=True)
+    try:
+        assert _wait_until(lambda: port.status() is not None, timeout_s=5), "state を受けられない"
+        lw.start()
+        assert _wait_until(lambda: any(d == "down" for _, d in list(holds)), timeout_s=3), \
+            "下げる指示が出ない（試験の前提）"
+        gap["on"] = True
+        t_gap = time.monotonic()
+        assert _wait_until(lambda: port.status() is None, timeout_s=1.0), \
+            "途切れているのに値を使い続けている"
+        time.sleep(1.2 - (time.monotonic() - t_gap))
+        # 途切れてから 0.6 s 以降（古いとみなしてから）に下げる指示を送っていない
+        with lock:
+            late = [t - t_gap for t, d in holds if d == "down" and t - t_gap > 0.6]
+        assert not late, f"古い state のまま下げる指示を送った: {late[:3]}"
+        gap["on"] = False
+        assert _wait_until(lambda: port.status() is not None, timeout_s=2), "届き直しても戻らない"
+        assert srv.hello_count() == 1, "1.2 s の途切れで繋ぎ直した"
+    finally:
+        stop_lowering.set()
+        port.close()
         srv.stop()

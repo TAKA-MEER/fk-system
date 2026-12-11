@@ -9,6 +9,7 @@ auto_runner:
     mechanism_bypass: true
     th_status_stale_ms: 500.0
     lift_state_stale_ms: 500.0
+    lift_reconnect_ms: 3000.0
     lift_cmd_period_ms: 100
     lift_host: "hve-lift.local"
     lift_port: 80
