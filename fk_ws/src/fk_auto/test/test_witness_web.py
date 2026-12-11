@@ -174,3 +174,20 @@ def test_unknown_paths_are_404():
         assert code == 404
     finally:
         srv.close()
+
+
+def test_built_package_can_load_every_resource(tmp_path):
+    # colcon（setup.py）でビルドしたものから、仮の画面の資源がすべて読めること。
+    # ソースのフォルダから読む試験では、資源がインストール先に入らないことを見逃した（2026-12-11）
+    pkg_dir = os.path.join(os.path.dirname(__file__), "..")
+    lib = tmp_path / "lib"
+    subprocess.run(["python3", "setup.py", "-q", "build", "--build-base", str(tmp_path / "b"),
+                    "--build-lib", str(lib)], cwd=pkg_dir, check=True,
+                   stdout=subprocess.DEVNULL)
+    names = sorted(n for n in os.listdir(_web_dir()) if not n.startswith("."))
+    assert {"index.html", "app.js", "page.js"} <= set(names)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+            "import fk_auto.witness_web as w; "
+            "assert w.__file__.startswith(sys.argv[1]), w.__file__; "
+            "[w.load_resource(n) for n in sys.argv[2:]]")
+    subprocess.run(["python3", "-I", "-c", code, str(lib), *names], check=True)
