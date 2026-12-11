@@ -327,7 +327,8 @@ void serve_web(AsyncWebServerRequest* request, const char* path) {
   request->send(404, "text/plain", "not found");
 }
 
-// 1 フレームの上限。画面の指示は 200 バイトに収まる。超えたものは捨てる。
+// 画面・本システムから受ける 1 フレームの上限。指示は 200 バイトに収まる。超えたものは捨てる。
+// 昇降部の state はこれより長いので別（kLiftStateTextMax・decode_lift_frame）。
 constexpr size_t kFrameMax = 1024;
 
 void on_ui_ws_event(AsyncWebSocket* /*ws*/, AsyncWebSocketClient* client, AwsEventType type,
@@ -525,15 +526,10 @@ void on_lift_ws_event(WStype_t type, uint8_t* payload, size_t length) {
       if (payload == nullptr) {
         return;
       }
-      static char text[kFrameMax + 1];
-      if (length > kFrameMax) {
-        return;
-      }
-      std::memcpy(text, payload, length);
-      text[length] = '\0';
+      // 昇降部の state は画面の指示より長い（kLiftStateTextMax。kFrameMax では切らない）
       LiftArmState state;
       LiftFullState full;
-      if (decode_lift_state_arm(text, &state) && decode_lift_state_full(text, &full)) {
+      if (decode_lift_frame(reinterpret_cast<const char*>(payload), length, &state, &full)) {
         set_lift_state(state, full, millis());
       }
       break;

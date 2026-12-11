@@ -97,6 +97,16 @@ struct LiftFullState {
 
 bool decode_lift_state_full(const char* text, LiftFullState* out);
 
+// 昇降部の state の長さの上限（hve LIFT_STATE_TEXT_MAX。firmware/lift/lib/lift_core/cmd_codec.h）。
+// state は繋がっている上部モジュールの数で伸び、最悪で約 1.8 KB。
+// 画面・本システムの指示の上限（1024）とは別に持つ（2026-12-11。1024 で切っていて、
+// dg が繋ぐと state を 1 通も受けられず展開が LIFT_LINK で断られた）。
+constexpr size_t kLiftStateTextMax = 2304;
+
+// 昇降部から受けた 1 フレーム（NUL 終端なし）を読む。長すぎる・どちらかが読めなければ false
+// （両方とも読めたときだけ書く）。同じタスクからしか呼ばない（中の写しは static）。
+bool decode_lift_frame(const char* data, size_t len, LiftArmState* arm, LiftFullState* full);
+
 // hello（protocol-arm §2.1）。書き込んだバイト数を返す（足りなければ 0）
 size_t encode_hello(char* out, size_t out_size);
 

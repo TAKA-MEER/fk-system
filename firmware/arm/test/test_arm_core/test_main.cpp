@@ -1,3 +1,4 @@
+#include <string>
 // WP-ARM-01 の試験（env:native）。DetailedDesign-arm.md §9。
 // ArmMachine::step() を通して書く（純関数だけの試験で済ませない）。
 // 閾値の境界（直前と直後）を必ず入れる。
@@ -982,6 +983,66 @@ void test_decode_lift_state_full() {
   TEST_ASSERT_TRUE(s.owner.empty());
   TEST_ASSERT_TRUE(s.goto_status.empty());
   TEST_ASSERT_FALSE(decode_lift_state_full("{\"t\":\"hold\"}", &s));
+}
+
+// 6 本の modules を並べた昇降部の state（hve の最悪 1787 B 相当以上）。pad_to が 0 でなければ
+// 最後の } の前に空白を足してその長さにする。
+static std::string big_lift_state(size_t pad_to) {
+  std::string t =
+      "{\"t\":\"state\",\"height_mm\":812,\"height_ok\":true,\"state\":\"MOVING\","
+      "\"ceiling\":{\"standalone\":\"camera\"},\"owner\":\"arm\",\"owner_name\":\"fk-arm\","
+      "\"owner_operator\":\"auto\",\"homed\":true,\"ui_clients\":3,\"modules\":[";
+  const char* names[] = {"fk-arm", "dg-observe-0001", "fk-system-00001", "hve-cam-0000001",
+                         "diag-0000000001", "spare-000000001"};
+  for (int i = 0; i < 6; ++i) {
+    if (i) t += ",";
+    t += "{\"name\":\"";
+    t += names[i];
+    t += "\",\"role\":\"observe\",\"operator\":\"auto\",\"ceiling_sensor\":false,"
+         "\"busy_label\":\"\xe6\xb8\xac\xe5\xae\x9a\xe4\xb8\xad\xe3\x81\xa7\xe3\x81\x99\xe3\x80\x82"
+         "\xe6\x98\x87\xe9\x99\x8d\xe6\xa9\x9f\xe3\x82\x92\xe5\x8b\x95\xe3\x81\x8b\xe3\x81\x97"
+         "\xe3\x81\xa6\xe3\x81\x84\xe3\x81\xbe\xe3\x81\x99"
+         "\xef\xbc\x88\xe3\x81\x97\xe3\x81\xb0\xe3\x82\x89\xe3\x81\x8f\xe3\x81\x8a\xe5\xbe\x85"
+         "\xe3\x81\xa1\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xef\xbc\x89\","
+         "\"ip\":\"192.168.255.255\",\"fw\":\"0.1.0-dev+abcdef01\"}";
+  }
+  t += "],\"goto\":{\"by\":\"fk-arm\",\"press\":2,\"target_mm\":1000,\"status\":\"MOVING\","
+       "\"reason\":\"NONE\"},\"arm\":{\"attached\":true,\"link\":true,\"confirm\":null,"
+       "\"out\":true},\"warn\":{\"on\":true,\"audible\":\"yes\",\"reason\":\"\"},"
+       "\"provisional\":[\"lift_speed\",\"ceiling_margin\",\"warn_lead\"]";
+  if (pad_to > t.size() + 1) t += std::string(pad_to - t.size() - 1, ' ');
+  t += "}";
+  return t;
+}
+
+void test_decode_lift_frame_accepts_long_state() {
+  // 2026-12-11: 1024 B で切っていて、dg が繋ぐと state を受けられず展開が断られた
+  const std::string worst = big_lift_state(0);
+  TEST_ASSERT_TRUE(worst.size() >= 1787);
+  TEST_ASSERT_TRUE(worst.size() <= kLiftStateTextMax);
+  LiftArmState a;
+  LiftFullState f;
+  TEST_ASSERT_TRUE(decode_lift_frame(worst.data(), worst.size(), &a, &f));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(a.link));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::YES), static_cast<int>(a.out));
+  TEST_ASSERT_EQUAL_INT(812, f.height_mm);
+  TEST_ASSERT_EQUAL_STRING("fk-arm", f.goto_by.c_str());
+  // 上限ちょうどは読む・1 バイト超えは読まない（書かない）
+  const std::string at_max = big_lift_state(kLiftStateTextMax);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(kLiftStateTextMax), static_cast<int>(at_max.size()));
+  LiftArmState a2;
+  LiftFullState f2;
+  TEST_ASSERT_TRUE(decode_lift_frame(at_max.data(), at_max.size(), &a2, &f2));
+  TEST_ASSERT_EQUAL_INT(812, f2.height_mm);
+  const std::string over = big_lift_state(kLiftStateTextMax + 1);
+  LiftArmState a3;
+  LiftFullState f3;
+  TEST_ASSERT_FALSE(decode_lift_frame(over.data(), over.size(), &a3, &f3));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ArmTri::NUL), static_cast<int>(a3.link));
+  // NUL 終端の無いフレームの後ろを読まない（len までで切る）
+  std::string tail = worst + "garbage";
+  TEST_ASSERT_TRUE(decode_lift_frame(tail.data(), worst.size(), &a, &f));
+  TEST_ASSERT_FALSE(decode_lift_frame("{\"t\":\"hold\"}", 12, &a, &f));
 }
 
 void test_encode_lift_commands() {
@@ -3635,6 +3696,7 @@ int main() {
   RUN_TEST(test_decode_lift_state_arm);
   RUN_TEST(test_decode_pc_kinds_and_measure_range);
   RUN_TEST(test_decode_lift_state_full);
+  RUN_TEST(test_decode_lift_frame_accepts_long_state);
   RUN_TEST(test_encode_lift_commands);
   RUN_TEST(test_encode_ui_state_includes_pc_and_meas);
   RUN_TEST(test_encode_hello_and_arm);

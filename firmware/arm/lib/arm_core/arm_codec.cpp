@@ -419,3 +419,21 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   warn["reason"] = state.warn_reason == nullptr ? "" : state.warn_reason;
   return finish(doc, out, out_size);
 }
+
+bool decode_lift_frame(const char* data, size_t len, LiftArmState* arm, LiftFullState* full) {
+  if (data == nullptr || arm == nullptr || full == nullptr || len > kLiftStateTextMax) {
+    return false;
+  }
+  // WS のフレームは NUL 終端されていない。decode_lift_state_* は C 文字列なので写す。
+  static char text[kLiftStateTextMax + 1];
+  std::memcpy(text, data, len);
+  text[len] = '\0';
+  LiftArmState a;
+  LiftFullState f;
+  if (!decode_lift_state_arm(text, &a) || !decode_lift_state_full(text, &f)) {
+    return false;
+  }
+  *arm = a;
+  *full = f;
+  return true;
+}
