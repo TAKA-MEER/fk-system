@@ -269,15 +269,21 @@ class WsLiftPort(LiftPort):
 
     lower() が呼ばれている間、lift_cmd_period_ms ごとに hold (dir down) を送る。
     持ち主が無いか fk のときだけ押す。press は持ち主が無い間に下げ始めるときだけ
-    増やす。state が lift_state_stale_ms 届かなければ自分で閉じて hello からやり直す。
+    増やす。state が lift_state_stale_ms 届かなければ値を使わず、何も送らない
+    （昇降部は 600 ms 指示が途切れると自分で止まる）。lift_reconnect_ms 届かなければ
+    自分で閉じて hello からやり直す（無線は 0.4〜1 秒止まることがあり、古いだけで
+    繋ぎ直すと繋ぎ直しを繰り返す。hve protocol-modules §3.2。2026-12-11）。
     """
 
     def __init__(self, host: str = "hve-lift.local", port: int = 80,
                  cmd_period_ms: float = 100, state_stale_ms: float = 500,
-                 lower_speed_mmps: int = 100, goto_speed_mmps: int = 40):
+                 lower_speed_mmps: int = 100, goto_speed_mmps: int = 40,
+                 reconnect_ms: float = 3000):
         self._host, self._port = host, int(port)
         self._period_ms = float(cmd_period_ms)
         self._stale_ms = float(state_stale_ms)
+        # 繋ぎ直すのは値を使わない時間より長く届かないときだけ（短くは指定させない）
+        self._reconnect_ms = max(float(reconnect_ms), self._stale_ms)
         self._speed = int(lower_speed_mmps)
         self._goto_speed = int(goto_speed_mmps)
         self._lock = threading.Lock()
@@ -449,17 +455,18 @@ class WsLiftPort(LiftPort):
                             with self._lock:
                                 self._state, self._state_ms = msg, _now_ms()
                     with self._lock:
-                        state = self._state
-                    self._maybe_send(conn, state)
-                    # state が古くなったら自分で閉じて hello からやり直す。
+                        state, received = self._state, self._state_ms
+                    now = _now_ms()
+                    # state が古い間は何も送らない（古い持ち主・高さで押し続けない。
+                    # 昇降部は指示が 600 ms 途切れると自分で止まる）
+                    if received is not None and now - received <= self._stale_ms:
+                        self._maybe_send(conn, state)
+                    # もっと長く届かなければ自分で閉じて hello からやり直す。
                     # 繋いだあと一度も来ないときも、繋いだ時刻から数える（一度も来ない接続で
                     # 永久に留まらない）
-                    with self._lock:
-                        received = self._state_ms
-                    now = _now_ms()
-                    if received is not None and now - received > self._stale_ms:
+                    if received is not None and now - received > self._reconnect_ms:
                         break
-                    if received is None and now - connected_ms > self._stale_ms:
+                    if received is None and now - connected_ms > self._reconnect_ms:
                         break
             except Exception:
                 time.sleep(0.05)

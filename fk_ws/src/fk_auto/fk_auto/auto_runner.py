@@ -62,6 +62,7 @@ _NODE_PARAMS = {
     'heartbeat_period_ms': 200, 'runner_stall_ms': 500, 'runner_period_ms': 100,
     'state_period_ms': 500, 'lift_cmd_period_ms': 100, 'lift_host': 'hve-lift.local',
     'lift_port': 80, 'lift_lower_speed_mmps': 100, 'no_lower_move_max_m': 0.0,
+    'lift_reconnect_ms': 3000.0,
     # お立会試験の仮の流れ（DetailedDesign-witness.md §5。WAIVER(demo): W-2）
     'arm_ctl_host': 'fk-arm.local', 'arm_ctl_port': 80, 'lift_goto_speed_mmps': 40,
     'fk_web_host': '0.0.0.0', 'fk_web_port': 8091, 'th_rosbridge_port': 9090,
@@ -261,7 +262,8 @@ class AutoRunner(Node):
                 cmd_period_ms=self.get_parameter('lift_cmd_period_ms').value,
                 state_stale_ms=self.get_parameter('lift_state_stale_ms').value,
                 lower_speed_mmps=int(self.get_parameter('lift_lower_speed_mmps').value),
-                goto_speed_mmps=int(self.get_parameter('lift_goto_speed_mmps').value))
+                goto_speed_mmps=int(self.get_parameter('lift_goto_speed_mmps').value),
+                reconnect_ms=self.get_parameter('lift_reconnect_ms').value)
             self._lift_port = lift
         self._arm_ctl = None
         if ros_arm and arm_ctl is None:

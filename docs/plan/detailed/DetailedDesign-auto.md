@@ -210,7 +210,7 @@ th の 8-g の受け手（th `feat/era3-measure` `41e253b0`）と偽の th を�
 | **奪わない** | `state.owner` が無いか、持ち主の名前が `fk` のときだけ押す。人・ss・アームの制御器が持っている間は押さずに待つ（人のときは状態機械が §2.2 で `PAUSED` にする。ss のときは関門が ss の様子で止めている）。持ち主がいる間に `press` を増やさない |
 | `press` | 持ち主が無い間に下げ始めるときだけ増やす（同じ `press` は持ち主を失ったあと取り返せない）。数は接続ごと |
 | 状態の写し方（`LiftStatus`） | `at_bottom` ← `bottom`／`height_above_bottom_mm` ← `height_mm`（`height_ok` が偽なら `None`）／`origin_ok` ← `homed`／`operator_is_human` ← 持ち主の操作者が人なら `True`、自動か持ち主なしなら `False`／`arm_link_ok` ← `arm.link`／`arm_stowed` ← `arm.out` の否定（`null` なら `None`）／`mechanism_attached` ← `arm.attached`。**`state` が `lift_state_stale_ms` 届かない・つながっていないときは `status()` が `None`** |
-| 繋ぎ直し | `state` が `lift_state_stale_ms` 届かなければ自分で閉じ、`hello` からやり直す |
+| 繋ぎ直し | `state` が `lift_state_stale_ms` 届かなければ値を使わず、昇降部へ何も送らない（昇降部は指示が 600 ms 途切れると自分で止まる）。`lift_reconnect_ms` 届かなければ自分で閉じ、`hello` からやり直す（2026-12-11。それまでは `lift_state_stale_ms` で繋ぎ直していた） |
 | 実行器 | WebSocket は別スレッドで受け、最新の `state` だけを渡す（ROS 2 の実行器を塞がない） |
 | 起動 | `auto_runner` の本番の起動で `WsLiftPort` を作る |
 
