@@ -61,7 +61,21 @@ if ! docker image inspect fk_ws-fk_robot >/dev/null 2>&1; then
     docker compose build
 fi
 
-# ── 4. 起こす
+# ── 4. 昇降部・アームの制御器の名前をホストで引く
+# コンテナの中では .local（mDNS）の名前を引けないので、ホストで引いたアドレスを
+# コンテナの /etc/hosts に書く（2026-12-11。引けないと昇降部にも腕にも繋がらない）
+FK_HOSTS=""
+for name in $(sed -n 's/^ *\(lift_host\|arm_ctl_host\): *"\?\([^"]*\)"\?.*/\2/p' src/fk_bringup/config/params.yaml); do
+    ip="$(getent ahostsv4 "$name" 2>/dev/null | awk 'NR==1{print $1}')"
+    if [ -n "$ip" ]; then
+        info "${name} → ${ip}"
+        FK_HOSTS+="${ip} ${name}"$'\n'
+    else
+        err "${name} の名前を引けない（電源・無線を確かめて。繋がらないまま起こす）"
+    fi
+done
+
+# ── 5. 起こす
 ip_list="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
 info "ROS_DOMAIN_ID=${FK_DOMAIN_ID}。ビルド（約 50 秒）のあと auto_runner を起こす"
 info "お立会試験の仮の画面: http://<この PC の IP>:${FK_WEB_PORT}/"
@@ -74,6 +88,7 @@ info "止めるときは Ctrl-C"
 INNER='
 set -eo pipefail
 trap "exit 130" INT TERM
+printf "%s" "$FK_HOSTS" >> /etc/hosts
 source /opt/ros/humble/setup.bash
 cd /root/fk_ws
 colcon build &
@@ -81,7 +96,7 @@ wait $!
 source install/setup.bash
 exec ros2 launch fk_bringup fk.launch.py
 '
-RUN=(docker compose run --rm --name "$CONTAINER" -e ROS_DOMAIN_ID="$FK_DOMAIN_ID")
+RUN=(docker compose run --rm --name "$CONTAINER" -e ROS_DOMAIN_ID="$FK_DOMAIN_ID" -e FK_HOSTS="$FK_HOSTS")
 
 if [ -t 0 ]; then
     # 端末から: Ctrl-C は端末を通ってコンテナの中に届く
