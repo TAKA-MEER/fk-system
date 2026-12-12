@@ -34,6 +34,8 @@ bash fk_ws/sim/sim_up.sh <記述のパス>  # .yaml で終わるときは記述�
 | `RENDER_CAM_PITCH_BIAS_DEG`／`RENDER_CAM_YAW_BIAS_DEG`／`RENDER_CAM_ROLL_BIAS_DEG` | ss の設定の取り付けの値へ描く側だけ足す固定のずれ（度。符号は ss の `camera_T` の定義どおり） | 0 |
 | `RENDER_CAM_PITCH_NOISE_DEG`／`RENDER_CAM_YAW_NOISE_DEG` | 描く向きの 1 枚ごとのばらつきの標準偏差（度） | 0 |
 | `RENDER_ERR_SEED` | ばらつきの乱数の種（同じ種なら同じ並び） | 0 |
+| `FAKE_ARM_COVER_GEOM` | 1 のとき、シーンの記述に盤ごとの `covers` があれば偽の腕はカバーを場所で判定する（機体の真の位置から先の円とカバーの重なり。WP-PANEL-13）。0 で今までどおり回数の選びだけ。腕ありの選びのときだけ使う | 1 |
+| `FAKE_ARM_TIP_FORWARD_M`／`FAKE_ARM_TIP_RADIUS_M` | 場所で判定するときの、先の前への距離と先の円の半径（m）。腕ありの選びのときだけ使う | 1.76／0.02 |
 
 `ROS_DOMAIN_ID=78`・`network_mode: host`・FastDDS は UDP だけ（th の
 プロファイル）。`th_robot` コンテナには触らない。GPU は渡さない。
@@ -49,6 +51,11 @@ FK_SIM_ARM=1 FAKE_ARM_COVER_COUNT=1 bash fk_ws/sim/sim_up.sh  # 最初の点が 
 `/ws/pc` のサーバ。昇降部は `sim_hve` の偽物（18080）へ `role: arm` で繋ぐ）が立ち上がり、
 `auto_runner` の `mechanism_bypass: false`・`arm_ctl_host: 127.0.0.1`・`arm_ctl_port`
 （`FAKE_ARM_PC_PORT` 既定 8930）で起きる。偽物は `sim_fk` が止まると一緒に止まる（別に止める手続きは要らない）。
+
+シーンの記述に盤ごとの `covers`（天板の長方形の一覧）があれば、偽物は機体の真の位置
+（Gazebo）から先の位置を出し、先の円がカバーにかかれば `cover` を返します
+（`FAKE_ARM_COVER_GEOM=0` で切れます。回数の選び `FAKE_ARM_COVER_COUNT` とは
+どちらかが当たれば `cover`）。
 
 ### 何が起きるか
 

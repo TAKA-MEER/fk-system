@@ -21,6 +21,11 @@ WebSocket の出入り（`/ws/pc` のサーバ・昇降部の `/ws/module` の�
   `contact`（先端を下げる。`fake_arm_phase_s` 秒）→ `saved`（`fake_arm_phase_s` 秒）→
   `tip_up`（`fake_arm_phase_s` 秒。先端を戻す）→ `raise_back`（`goto` で始めの高さへ）→
   `done`。`fake_arm_cover_count` 回目までは `lower` の途中で止めて上げ戻し、結果 `cover`。
+- カバーを場所で判定する選び（`--pose-source gazebo`。WP-PANEL-13）: `measure` を受けたとき
+  機体の真の位置（Gazebo の `/get_entity_state`。描画サービスと同じ取り方・実体名）を呼び手から
+  取り、先の位置の円（半径 `fake_arm_tip_radius_m`）がシーンの `covers` のどれかの天板の
+  長方形にかかれば、回数の選びとどちらかが当たったときに `cover` の流れにする。位置が
+  取れないときはかからない扱いで警告を 1 回だけ出す。既定は `none`（今までどおり位置を取らない）。
 - やめる（`stop`・`pc_link` の途切れ・昇降部の state の途切れ・持ち主が arm でなくなった。
   §13.2 の「やめる」）: 昇降部へ `hold stop` → `release`。先端は止めるが下げたままにし、
   `tip_clear` は `false` のまま残る。自分からは上げ戻さない・続きをしない。
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import threading
 import time
@@ -60,6 +66,11 @@ DEFAULT_PHASE_S = 0.3
 DEFAULT_LOWER_MM = 100.0
 DEFAULT_COVER_COUNT = 0
 DEFAULT_PC_PORT = 8930
+DEFAULT_TIP_FORWARD_M = 1.76      # fake_arm_tip_forward_m（機体の中心から先の前への距離）
+DEFAULT_TIP_RADIUS_M = 0.02       # fake_arm_tip_radius_m（先の円の半径）
+GAZEBO_STATE_SERVICE = "/get_entity_state"   # sim_render と同じサービス
+ROBOT_ENTITY = "th_robot"                  # sim_render と同じ実体名（既定）
+POSE_TIMEOUT_S = 2.0
 
 
 def _now_ms() -> float:
@@ -75,6 +86,72 @@ def _tri_str(v) -> object:
     return None
 
 
+def tip_position(pose, tip_forward_m):
+    """機体の位置 `(x, y, yaw)` と先の前への距離から、先の位置 `(x, y)` を出す（純関数）。"""
+    x, y, yaw = (float(pose[0]), float(pose[1]), float(pose[2]))
+    f = float(tip_forward_m)
+    return (x + f * math.cos(yaw), y + f * math.sin(yaw))
+
+
+def tip_cover_hit(pose, tip_forward_m, tip_radius_m, covers):
+    """先の円がカバーの天板の長方形にかかるか（純関数。ROS を読まない）。
+
+    戻り値は `(かかったか, かかったカバーの番号か None)`。番号は `covers` の並びでの位置。
+    カバーの `yaw` は盤の `front_yaw` と同じ取り方: `w` の向きは yaw の向きに直交する
+    盤の幅の向き（単位ベクトル `(-sin yaw, cos yaw)`）、`d` の向きは奥行きの向き
+    （yaw の向き。その逆向きでも長方形は同じ）。判定は長方形の局所座標での最近点との
+    距離が半径以下かで、角の丸みも正しく扱う（各軸の比較だけでは角の外側を誤判定する）。
+    """
+    tx, ty = tip_position(pose, tip_forward_m)
+    r = float(tip_radius_m)
+    for i, cover in enumerate(covers or []):
+        dx, dy = tx - float(cover["x"]), ty - float(cover["y"])
+        yaw = float(cover["yaw"])
+        sy, cy = math.sin(yaw), math.cos(yaw)
+        u = -sy * dx + cy * dy     # 幅の向き（w）
+        v = -cy * dx - sy * dy     # 奥行きの向き（d）
+        du = max(abs(u) - float(cover["w"]) / 2.0, 0.0)
+        dv = max(abs(v) - float(cover["d"]) / 2.0, 0.0)
+        if math.hypot(du, dv) <= r:
+            return True, i
+    return False, None
+
+
+def _flatten_scene_json_covers(data):
+    out = []
+    for panel in data.get("panels", []):
+        for cover in panel.get("covers", []) or []:
+            out.append({**cover, "panel_id": panel.get("id", "")})
+    return out
+
+
+def load_covers(scene_dir):
+    """シーンのディレクトリ（生成物の `scene.json`）か記述のパスからカバーの一覧を読む。
+
+    `--scene-dir` は生成物のディレクトリを受け、無いときは記述 YAML のパスも受ける
+    （既存の起動の流儀は描画サービスの `scene_dir`＝生成物のディレクトリ）。
+    """
+    if not scene_dir:
+        return []
+    path = str(scene_dir)
+    if os.path.isdir(path):
+        json_path = os.path.join(path, "scene.json")
+        if os.path.isfile(json_path):
+            with open(json_path, encoding="utf-8") as f:
+                return _flatten_scene_json_covers(json.load(f))
+        for name in sorted(os.listdir(path)):
+            if name.endswith((".yaml", ".yml")):
+                return load_covers(os.path.join(path, name))
+        raise FileNotFoundError(f"scene.json も記述 YAML もありません: {path}")
+    if path.endswith(".json"):
+        with open(path, encoding="utf-8") as f:
+            return _flatten_scene_json_covers(json.load(f))
+    if path.endswith((".yaml", ".yml")):
+        from fk_sim.scene.model import all_covers, load_scene
+        return all_covers(load_scene(path))
+    raise ValueError(f"シーンのディレクトリか YAML/JSON のパスでなければいけません: {path}")
+
+
 @dataclass
 class FakeArmConfig:
     """起動の値（引数・環境変数で渡す。名前は names §2・§5.1 に倣った）。"""
@@ -85,6 +162,11 @@ class FakeArmConfig:
     pc_port: int = DEFAULT_PC_PORT          # fake_arm_pc_port
     lift_host: str = "127.0.0.1"            # fake_arm_lift_host
     lift_port: int = 18080                  # fake_arm_lift_port
+    tip_forward_m: float = DEFAULT_TIP_FORWARD_M  # fake_arm_tip_forward_m
+    tip_radius_m: float = DEFAULT_TIP_RADIUS_M    # fake_arm_tip_radius_m
+    pose_source: str = "none"                     # fake_arm_pose_source（gazebo | none）
+    scene_dir: str = ""                           # fake_arm_scene_dir（生成物のディレクトリ）
+    covers: list = field(default_factory=list)    # 場所で判定するカバーの一覧
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +239,16 @@ class FakeArmModel:
         self._cover_seen = 0                # 受けた measure の数（cover の回数に使う）
         self._saw_owner_arm = False
         self._outbox: list[dict] = []
+        # --- カバーを場所で判定する選び（WP-PANEL-13）---
+        # pose_provider は () -> (x, y, yaw) | None の呼び手。試験が差し替え、
+        # gazebo のときはサーバが Gazebo の取り手を入れる。
+        self.pose_provider = None
+        self._pose_warned = False
+        self.pose_warnings: list[str] = []
+        self.cover_judge_logs: list[str] = []
+        self._geom_cover = False
+        self._geom_cover_index: int | None = None
+        self._geom_tip = None
 
     # ------------------------------------------------------------------ 受信
 
@@ -274,6 +366,7 @@ class FakeArmModel:
             self._reject("PC_LINK")
         else:
             self._cover_seen += 1
+            self._judge_cover()
             self.meas_result = None
             self.meas_reason = None
             self._range_target_mm = int(range_mm)
@@ -290,6 +383,44 @@ class FakeArmModel:
             self._press += 1
             self._outbox.append({"t": "hold", "press": self._press, "dir": "down",
                                  "speed": LIFT_MEAS_LOWER_SPEED})
+
+    def _judge_cover(self) -> None:
+        """measure を受けたときのカバーの場所の判定（`pose_source: gazebo` のときだけ）。
+
+        位置を取り手から取り、先の円とカバーで判定する。位置が取れないときは
+        かからない扱い、警告は 1 回だけ。判定したら 1 行ログを残す。
+        """
+        self._geom_cover = False
+        self._geom_cover_index = None
+        self._geom_tip = None
+        if self.cfg.pose_source != "gazebo":
+            return
+        pose = None
+        if self.pose_provider is not None:
+            try:
+                pose = self.pose_provider()
+            except Exception:
+                pose = None
+        if pose is None:
+            if not self._pose_warned:
+                self._pose_warned = True
+                msg = ("fake_arm: 機体の位置が取れないためカバーはなしとして扱います"
+                       "（警告は 1 回だけ）")
+                self.pose_warnings.append(msg)
+                print(msg, flush=True)
+            line = "fake_arm cover判定: tip=(unknown) cover=なし（位置が取れない）"
+            self.cover_judge_logs.append(line)
+            print(line, flush=True)
+            return
+        hit, index = tip_cover_hit(pose, self.cfg.tip_forward_m,
+                                   self.cfg.tip_radius_m, self.cfg.covers)
+        self._geom_cover = hit
+        self._geom_cover_index = index if hit else None
+        self._geom_tip = tip_position(pose, self.cfg.tip_forward_m)
+        line = (f"fake_arm cover判定: tip=({self._geom_tip[0]:.3f},{self._geom_tip[1]:.3f}) "
+                f"cover={index if hit else 'なし'}")
+        self.cover_judge_logs.append(line)
+        print(line, flush=True)
 
     def _reject(self, reason: str) -> None:
         self.meas_result = "rejected"
@@ -405,8 +536,10 @@ class FakeArmModel:
             self.lowered_mm = int(round(self.start_height_mm - self._lift_height))
         if ph == "lower":
             span = (now_ms - self._phase_since_ms) / 1000.0
-            if self._cover_seen <= self.cfg.cover_count and span >= self.cfg.phase_s:
-                # cover: lower の途中で止めて上げ戻し、結果 cover（§6 の設定）
+            count_cover = self._cover_seen <= self.cfg.cover_count
+            if (count_cover or self._geom_cover) and span >= self.cfg.phase_s:
+                # cover: 回数の選びか場所の判定のどちらかが当たれば、lower の途中で
+                # 止めて上げ戻し、結果 cover（§6 の設定・WP-PANEL-13）
                 self._press += 1
                 self._outbox.append({"t": "hold", "press": self._press, "dir": "stop", "speed": 0})
                 self._outbox.append({"t": "release", "press": self._press})
@@ -633,9 +766,89 @@ def lift_link_thread(model: FakeArmModel, cfg: FakeArmConfig, send_queue, stop) 
                     pass
 
 
+class GazeboPoseProvider:
+    """Gazebo の `/get_entity_state` から機体の真の位置を取る取り手（遅れて rclpy を読む）。
+
+    描画サービス（`sim_render.poll_gazebo_once`）と同じサービス・実体名・応答の読み方
+    (`pose_from_gazebo`) を使い、measure のたびに 1 回の通話で取る。常時監視はしない。
+    専用の実行器を別スレッドで回し、呼び出し側は終わるまで待つだけにする。
+    rclpy が無い・サービスが見えない・時間切れのときは `None`（かからない扱い）。
+    """
+
+    def __init__(self, entity: str = ROBOT_ENTITY, service: str = GAZEBO_STATE_SERVICE,
+                 timeout_s: float = POSE_TIMEOUT_S):
+        self._entity = str(entity)
+        self._service = str(service)
+        self._timeout_s = float(timeout_s)
+        self._client = None
+        self._try_init_done = False
+
+    def _ensure(self):
+        if self._try_init_done:
+            return self._client
+        self._try_init_done = True
+        try:
+            import rclpy
+            from rclpy.executors import SingleThreadedExecutor
+            from rclpy.node import Node
+            from gazebo_msgs.srv import GetEntityState
+            if not rclpy.ok():
+                rclpy.init()
+            node = Node("fk_fake_arm_pose")
+            self._client = node.create_client(GetEntityState, self._service)
+            executor = SingleThreadedExecutor()
+            executor.add_node(node)
+            thread = threading.Thread(target=executor.spin, daemon=True)
+            thread.start()
+            self._node, self._executor, self._thread = node, executor, thread
+        except Exception:
+            self._client = None
+        return self._client
+
+    def get(self):
+        client = self._ensure()
+        if client is None:
+            return None
+        try:
+            from gazebo_msgs.srv import GetEntityState
+            from fk_sim.sim_render import pose_from_gazebo
+            if not client.wait_for_service(timeout_sec=self._timeout_s):
+                return None
+            req = GetEntityState.Request()
+            req.name = self._entity
+            future = client.call_async(req)
+            deadline = time.monotonic() + self._timeout_s
+            while not future.done():
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.01)
+            return pose_from_gazebo(future.result())
+        except Exception:
+            return None
+
+    __call__ = get
+
+
+def attach_gazebo_pose_provider(model: FakeArmModel, cfg: FakeArmConfig,
+                                provider_factory=None):
+    """サーバの起動時に Gazebo の位置の取り手を model へ入れる（aiohttp なしで呼べる）。
+
+    `pose_source` が `gazebo` で取り手がまだ無いときだけ入れる。既に入っていれば
+    変えず、`none` のときも入れない。`provider_factory` は試験が差し替える
+    （既定は `GazeboPoseProvider`）。入れた（または既にある）取り手を返す。
+    """
+    if cfg.pose_source != "gazebo" or model.pose_provider is not None:
+        return model.pose_provider
+    provider = (provider_factory or GazeboPoseProvider)()
+    model.pose_provider = provider.get
+    return model.pose_provider
+
+
 def run_server(model: FakeArmModel, cfg: FakeArmConfig) -> None:
     """`/ws/pc` のサーバを回す（aiohttp。無ければ異常終了する）。"""
     from aiohttp import web
+
+    attach_gazebo_pose_provider(model, cfg)
 
     import asyncio
     import queue
@@ -736,7 +949,13 @@ def build_config(args=None) -> FakeArmConfig:
     p.add_argument("--phase-s", type=float, default=None, help="fake_arm_phase_s")
     p.add_argument("--lower-mm", type=float, default=None, help="fake_arm_lower_mm")
     p.add_argument("--cover-count", type=int, default=None, help="fake_arm_cover_count")
+    p.add_argument("--tip-forward-m", type=float, default=None, help="fake_arm_tip_forward_m")
+    p.add_argument("--tip-radius-m", type=float, default=None, help="fake_arm_tip_radius_m")
+    p.add_argument("--pose-source", choices=("gazebo", "none"), default=None,
+                   help="fake_arm_pose_source")
+    p.add_argument("--scene-dir", default=None, help="fake_arm_scene_dir")
     ns, _ = p.parse_known_args(args)
+    scene_dir = ns.scene_dir if ns.scene_dir is not None else _env("FAKE_ARM_SCENE_DIR", "")
     return FakeArmConfig(
         move_s=ns.move_s if ns.move_s is not None else _env_float("FAKE_ARM_MOVE_S", DEFAULT_MOVE_S),
         phase_s=ns.phase_s if ns.phase_s is not None else _env_float("FAKE_ARM_PHASE_S", DEFAULT_PHASE_S),
@@ -745,6 +964,11 @@ def build_config(args=None) -> FakeArmConfig:
         pc_port=ns.pc_port if ns.pc_port is not None else _env_int("FAKE_ARM_PC_PORT", DEFAULT_PC_PORT),
         lift_host=ns.lift_host if ns.lift_host is not None else _env("FAKE_ARM_LIFT_HOST", "127.0.0.1"),
         lift_port=ns.lift_port if ns.lift_port is not None else _env_int("FAKE_ARM_LIFT_PORT", 18080),
+        tip_forward_m=ns.tip_forward_m if ns.tip_forward_m is not None else _env_float("FAKE_ARM_TIP_FORWARD_M", DEFAULT_TIP_FORWARD_M),
+        tip_radius_m=ns.tip_radius_m if ns.tip_radius_m is not None else _env_float("FAKE_ARM_TIP_RADIUS_M", DEFAULT_TIP_RADIUS_M),
+        pose_source=ns.pose_source if ns.pose_source is not None else _env("FAKE_ARM_POSE_SOURCE", "none"),
+        scene_dir=scene_dir,
+        covers=load_covers(scene_dir) if scene_dir else [],
     )
 
 

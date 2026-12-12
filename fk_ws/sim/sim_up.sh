@@ -26,6 +26,10 @@
 #               FAKE_ARM_MOVE_S・FAKE_ARM_PHASE_S・FAKE_ARM_LOWER_MM・FAKE_ARM_COVER_COUNT も
 #               compose へ渡す（既定は docker-compose.yml のとおり）
 #   RENDER_*    描画の誤差（WP-SIM-18。RENDER_LIFT_BIAS_MM など 8 つ。既定 0 = 誤差なし）
+#               FAKE_ARM_COVER_GEOM（既定 1。WP-PANEL-13）: 1 のとき、シーンの記述に
+#               covers があれば偽の腕は機体の真の位置からカバーを場所で判定する（gazebo）。
+#               0 で今までどおり（回数の選びだけ）。FAKE_ARM_TIP_FORWARD_M・
+#               FAKE_ARM_TIP_RADIUS_M（既定 1.76・0.02）も compose へ渡す。
 #
 # 前提: パイプされていないこと（docker が使えること）。ROS_DOMAIN_ID は 78 固定。
 set -euo pipefail
@@ -158,6 +162,10 @@ RENDER_CAM_PITCH_NOISE_DEG="${RENDER_CAM_PITCH_NOISE_DEG:-}"
 RENDER_CAM_YAW_NOISE_DEG="${RENDER_CAM_YAW_NOISE_DEG:-}"
 RENDER_ERR_SEED="${RENDER_ERR_SEED:-}"
 export RENDER_LIFT_BIAS_MM RENDER_LIFT_NOISE_MM RENDER_CAM_PITCH_BIAS_DEG RENDER_CAM_YAW_BIAS_DEG RENDER_CAM_ROLL_BIAS_DEG RENDER_CAM_PITCH_NOISE_DEG RENDER_CAM_YAW_NOISE_DEG RENDER_ERR_SEED
+FAKE_ARM_COVER_GEOM="${FAKE_ARM_COVER_GEOM:-}"
+FAKE_ARM_TIP_FORWARD_M="${FAKE_ARM_TIP_FORWARD_M:-}"
+FAKE_ARM_TIP_RADIUS_M="${FAKE_ARM_TIP_RADIUS_M:-}"
+export FK_SIM_ARM FAKE_ARM_PC_PORT FAKE_ARM_MOVE_S FAKE_ARM_PHASE_S FAKE_ARM_LOWER_MM FAKE_ARM_COVER_COUNT FAKE_ARM_COVER_GEOM FAKE_ARM_TIP_FORWARD_M FAKE_ARM_TIP_RADIUS_M
 echo "== compose で sim_th・sim_hve・sim_fk を起こす =="
 echo "注意: th の像（fk-sim-stack/th:latest）のビルドは時間がかかります（初回）"
 if [ "$FK_SIM_ARM" = "1" ]; then

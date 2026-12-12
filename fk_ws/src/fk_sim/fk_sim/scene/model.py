@@ -29,6 +29,13 @@
         lugs: four                 # four（四隅）| none | 点の列 [[x, y, z], ...]。既定は four
                                    # 点の列はちょうど 4 個で、盤ローカルで前左・前右・後左・後右の
                                    # 象限に 1 個ずつ（x・y は金具の座の中心、z はリングの中心の高さ）
+        covers:                    # 任意。排気口のカバーの天板の長方形の一覧（偽の腕の判定に使う）
+          - x: 1.0                 # 中心（ワールド座標）
+            y: 2.0
+            yaw: 0.0               # 盤の front_yaw と同じ取り方（正面の外向き法線の yaw）
+            w: 0.3                 # 幅（盤の幅の向き。yaw の向きに直交する）
+            d: 0.2                 # 奥行きの向き（yaw の向き）
+            top: 2.5               # 天板の高さ
     obstacles:                     # 箱。床に置く
       - center: [x, y]
         size: [sx, sy, sz]
@@ -211,6 +218,7 @@ def validate_scene(raw, where="記述", base_dir=None):
             panel["lugs"] = _validate_lug_points(lugs_raw, panel, w)
         if panel["width"] <= 0 or panel["depth"] <= 0 or panel["height"] <= 0:
             raise SceneError(f"{w} の width・depth・height は正の数でなければいけません")
+        panel["covers"] = _validate_covers(p.get("covers", []), w)
         panels.append(panel)
     scene["panels"] = panels
 
@@ -327,6 +335,40 @@ def _validate_lug_points(points, panel, where):
         raise SceneError(
             f"{where}.lugs の点の列は前左・前右・後左・後右の象限に 1 個ずつ必要です（付いた角: {corners}）")
     return validated
+
+
+def _validate_covers(covers_raw, where):
+    """盤の `covers`（排気口のカバーの天板の長方形の一覧）を検査して返す。
+
+    各カバーは x・y・yaw・w・d・top（すべて数）。大きさ w・d は正でなければ
+    いけない。欄が無ければ空の一覧（今までの記述はそのまま読める）。
+    """
+    if covers_raw is None:
+        covers_raw = []
+    if not isinstance(covers_raw, list):
+        raise SceneError(f"{where}.covers は一覧でなければいけません")
+    covers = []
+    for i, craw in enumerate(covers_raw):
+        cw = f"{where}.covers[{i}]"
+        if not isinstance(craw, dict):
+            raise SceneError(f"{cw} は辞書でなければいけません")
+        cover = {k: _num(_req(craw, k, cw), f"{cw}.{k}")
+                 for k in ("x", "y", "yaw", "w", "d", "top")}
+        if cover["w"] <= 0 or cover["d"] <= 0:
+            raise SceneError(f"{cw} の w・d は正の数でなければいけません")
+        if cover["top"] < 0:
+            raise SceneError(f"{cw}.top は負の数でなければいけません")
+        covers.append(cover)
+    return covers
+
+
+def all_covers(scene):
+    """シーンのすべての盤のカバーを 1 つの一覧にする（盤の id を `panel_id` に足す）。"""
+    out = []
+    for panel in scene["panels"]:
+        for cover in panel.get("covers", []):
+            out.append({**cover, "panel_id": panel["id"]})
+    return out
 
 
 def panel_yaw(panel):

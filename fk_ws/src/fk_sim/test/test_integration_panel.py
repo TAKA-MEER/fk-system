@@ -141,7 +141,8 @@ def _respond_factory(fake, panels):
 class PanelHarness:
     """fake_th + fake lift + fake arm + auto_runner（mechanism_bypass: false）。"""
 
-    def __init__(self, cover_count=0, panels=((3.0, 0.0),)):
+    def __init__(self, cover_count=0, panels=((3.0, 0.0),), covers=None,
+                 pose_from_fake=False):
         from fk_sim import fake_arm as _fa
 
         self.lift = FakeLiftServer()
@@ -149,7 +150,9 @@ class PanelHarness:
         self.pc_port = _free_port()
         cfg = FakeArmConfig(move_s=0.2, phase_s=0.1, lower_mm=100.0,
                             cover_count=cover_count, pc_port=self.pc_port,
-                            lift_host="127.0.0.1", lift_port=self.lift.port)
+                            lift_host="127.0.0.1", lift_port=self.lift.port,
+                            pose_source="gazebo" if covers else "none",
+                            covers=list(covers or []))
         self.arm_model = FakeArmModel(cfg)
         self._arm_stop = threading.Event()
         self._arm_thread = threading.Thread(
@@ -161,6 +164,10 @@ class PanelHarness:
         self.fake = FakeThNode(parameter_overrides=_overrides(
             dict(measure_link_timeout_ms=600, status_period_ms=50,
                  interface_version="1", nav_time_ms=300)))
+        if pose_from_fake:
+            # 偽の腕の位置の取り手に fake_th の機体の位置を差し込む（Gazebo の代わり）。
+            self.arm_model.pose_provider = lambda: (
+                self.fake.model.x, self.fake.model.y, self.fake.model.yaw)
         self.ss = FakeSs(responder=_respond_factory(self.fake, self.panels))
         self._pre = [self.ss.advance]
         params = dict(RUNNER_PARAMS, mechanism_bypass=False, fk_web_port=0)
@@ -299,6 +306,35 @@ def test_panel_five_points_done(panel_harness):
         assert f"{name}=done" in reason, reason
     assert h.arm_model._cover_seen == 5, h.arm_model._cover_seen
     assert not h.errors
+
+
+@needs_lift
+def test_panel_cover_at_corner_point_remeasured_done():
+    """架空のカバーが四隅の near_left の点にかかる場面: COVER_BACK で下がって done。
+
+    手計算: 盤は (3.0, 0.0)・幅 1.0・奥行き 0.6・front_yaw=π（ss の矩形の向き）。
+    近い面の中央は (3.0-0.3, 0)=(2.7, 0)、n=(-1, 0)、幅の向き w=(0, -1)。
+    near_left は s=-0.1（内側 100 mm）・t=-0.4 なので (2.8, 0.4)。その点に
+    中心を置いた 0.08 角の架空のカバーを置く。偽の腕の位置は fake_th の
+    機体の位置（真の位置の代わり）を差し込む。
+    """
+    cover = {"x": 2.8, "y": 0.4, "yaw": math.pi, "w": 0.08, "d": 0.08, "top": 2.5}
+    h = PanelHarness(cover_count=0, panels=((3.0, 0.0),), covers=[cover],
+                     pose_from_fake=True)
+    try:
+        _to_select(h)
+        assert h.command("auto.start", ids=h.ids())[0]
+        assert wait_until(lambda: h.phase == "FINISH", LONG_S), h.state
+        rows = _result_rows(h)
+        assert rows and rows[0][1] == "DONE", rows
+        assert "near_left=done" in rows[0][2], rows  # cover のあと下げて測り直し done
+        # 最初の点（center）のあと near_left で cover が1回以上あった分の measure がある。
+        assert h.arm_model._cover_seen >= 6, h.arm_model._cover_seen
+        assert any("cover=0" in line for line in h.arm_model.cover_judge_logs), \
+            h.arm_model.cover_judge_logs
+        assert not h.errors
+    finally:
+        h.close()
 
 
 @needs_lift

@@ -125,6 +125,11 @@ services:
       FAKE_ARM_PHASE_S: ${FAKE_ARM_PHASE_S:-0.3}
       FAKE_ARM_LOWER_MM: ${FAKE_ARM_LOWER_MM:-100}
       FAKE_ARM_COVER_COUNT: ${FAKE_ARM_COVER_COUNT:-0}
+      # カバーを場所で判定する選び（WP-PANEL-13）。1 のとき、シーンに covers が
+      # あれば偽物を --pose-source gazebo で起こす。0 で今までどおり。
+      FAKE_ARM_COVER_GEOM: ${FAKE_ARM_COVER_GEOM:-1}
+      FAKE_ARM_TIP_FORWARD_M: ${FAKE_ARM_TIP_FORWARD_M:-1.76}
+      FAKE_ARM_TIP_RADIUS_M: ${FAKE_ARM_TIP_RADIUS_M:-0.02}
     volumes:
       - type: bind
         source: ${FK_REPO:?}
@@ -140,6 +145,12 @@ services:
       - type: bind
         source: ${FK_REPO:?}/sim_out
         target: /root/fk_ws/sim_out
+      # シーンの生成物（scene.json の covers を偽の腕が読む。WP-PANEL-13）。
+      # sim_hve と同じ生成物を、読み取り専用で読めるようにする。
+      - type: bind
+        source: ${SCENE_DIR_SRC:?}
+        target: /sim/scene
+        read_only: true
       - type: bind
         source: ${FK_WS:?}/src
         target: /root/fk_ws/src
@@ -178,13 +189,19 @@ services:
         PARAMS="$$(python3 -c "from ament_index_python.packages import get_package_share_directory; print(get_package_share_directory('fk_bringup'))")/config/params.yaml"
         if [ "$${FK_SIM_ARM:-0}" = "1" ]; then
           echo "sim_fk: 腕ありの選び（FK_SIM_ARM=1）。偽物のアームの制御器を起こします"
+          ARM_GEOM_ARGS=""
+          if [ "$${FAKE_ARM_COVER_GEOM:-1}" != "0" ] && python3 -c "import json,sys; d=json.load(open('/sim/scene/scene.json')); sys.exit(0 if any(p.get('covers') for p in d.get('panels', [])) else 1)" 2>/dev/null; then
+            ARM_GEOM_ARGS="--scene-dir /sim/scene --pose-source gazebo --tip-forward-m $${FAKE_ARM_TIP_FORWARD_M:-1.76} --tip-radius-m $${FAKE_ARM_TIP_RADIUS_M:-0.02}"
+            echo "sim_fk: カバーを場所で判定します（シーンに covers あり。FAKE_ARM_COVER_GEOM=0 で切れます）"
+          fi
           python3 -m fk_sim.fake_arm \
             --pc-port $${FAKE_ARM_PC_PORT:-8930} \
             --lift-host 127.0.0.1 --lift-port 18080 \
             --move-s $${FAKE_ARM_MOVE_S:-1.0} \
             --phase-s $${FAKE_ARM_PHASE_S:-0.3} \
             --lower-mm $${FAKE_ARM_LOWER_MM:-100} \
-            --cover-count $${FAKE_ARM_COVER_COUNT:-0} &
+            --cover-count $${FAKE_ARM_COVER_COUNT:-0} \
+            $$ARM_GEOM_ARGS &
           for i in $$(seq 1 50); do
             (exec 3<>/dev/tcp/127.0.0.1/$${FAKE_ARM_PC_PORT:-8930}) 2>/dev/null && { exec 3>&- 3<&-; break; }
             sleep 0.2
