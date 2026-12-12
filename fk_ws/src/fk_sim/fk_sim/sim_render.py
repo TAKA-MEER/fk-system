@@ -380,15 +380,26 @@ def http_post_json(url: str, obj, timeout: float = 2.0):
 # ---------------------------------------------------------------------------
 # `/frame` の応答（読み取り専用。描画の呼び出しは引数で受ける）
 
-def render_frame(store: StateStore, render_fn) -> bytes | None:
-    """今の向き・高さ・位置で 1 枚描く。どれかが読めていなければ `None`（503）。"""
+def render_frame(store: StateStore, render_fn, err_cfg: RenderErrorConfig | None = None,
+                 err_rng=None, log_fn=None) -> bytes | None:
+    """今の向き・高さ・位置で 1 枚描く。どれかが読めていなければ `None`（503）。
+
+    誤差の設定があれば、snapshot の高さ・向きを描く側だけ摂動してから渡し、
+    足した誤差を 1 行ログに残す（誤差が全部 0 なら摂動もログも無い）。
+    """
     cam, lift_mm, pose = store.snapshot()
     if not frame_ready(cam, lift_mm, pose):
         return None
+    cfg = err_cfg or RenderErrorConfig()
+    drawn = perturb_height_yaw_pitch(lift_mm, cam["yaw_deg"], cam["pitch_deg"], cfg,
+                                     rng=err_rng)
+    if log_fn is not None and cfg.has_error:
+        log_fn(format_render_error(lift_mm, cam["yaw_deg"], cam["pitch_deg"], drawn, cfg))
+    drawn_mm, drawn_yaw, drawn_pitch = drawn
     x, y, yaw = pose
-    return render_fn(x=x, y=y, yaw=yaw, height_m=float(lift_mm) / 1000.0,
-                     cam_yaw_deg=float(cam["yaw_deg"]),
-                     cam_pitch_deg=float(cam["pitch_deg"]))
+    return render_fn(x=x, y=y, yaw=yaw, height_m=float(drawn_mm) / 1000.0,
+                     cam_yaw_deg=float(drawn_yaw),
+                     cam_pitch_deg=float(drawn_pitch))
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +415,10 @@ def _start_http_server(core, store, render_fn, port: int):
                 return
             try:
                 t0 = time.monotonic()
-                data = render_frame(store, render_fn)
+                if hasattr(core, "render_once"):
+                    data = core.render_once()
+                else:
+                    data = render_frame(store, render_fn)
                 if os.environ.get("SIM_RENDER_DEBUG"):
                     cam, lift_mm, pose = store.snapshot()
                     core.log("info",
@@ -438,6 +452,9 @@ class SimRender:
 
     def __init__(self, params: dict, logger=None):
         self.params = dict(params)
+        self.render_error = render_error_from_params(params)
+        self._err_rng = random.Random(self.render_error.render_err_seed)
+        self._err_lock = threading.Lock()
         self._logger = logger
         self.store = StateStore()
         self._stop = threading.Event()
@@ -458,9 +475,19 @@ class SimRender:
     def _render_fn(self, **kwargs):
         with self._renderer_lock:
             if self._renderer is None:
-                from fk_sim.render.core import Renderer
-                self._renderer = Renderer(self.params["scene_dir"])
+                from fk_sim.render.core import Renderer, load_ss_camera
+                # 固定のずれは描画器の camera の写しにだけ足す（ss には名目の値のまま）
+                camera = camera_with_render_bias(load_ss_camera(), self.render_error)
+                self._renderer = Renderer(self.params["scene_dir"], camera=camera)
             return self._renderer.render(seed=0, **kwargs)
+
+    def render_once(self):
+        """snapshot を誤差の関数に通して 1 枚描く（`/frame` の配線。乱数は種から 1 列）。"""
+        with self._err_lock:
+            return render_frame(
+                self.store, self._render_fn, err_cfg=self.render_error,
+                err_rng=self._err_rng,
+                log_fn=lambda msg: self.log("info", msg))
 
     # --- 観察（カメラ・昇降部） ---------------------------------------------
 

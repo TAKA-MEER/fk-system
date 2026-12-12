@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fk_sim.sim_render import (  # noqa: E402
     RenderErrorConfig,
+    SimRender,
     StateStore,
     camera_with_render_bias,
     perturb_height_yaw_pitch,
@@ -299,6 +300,86 @@ def test_perturb_noise_same_seed_same_sequence_and_sigma():
                for _ in range(1000)]
     assert statistics.pstdev(heights) == pytest.approx(10.0, rel=0.15)
     assert statistics.fmean(heights) == pytest.approx(1000.0, abs=1.5)
+
+
+# --- 配線: render_frame / SimRender.render_once ---------------------------
+
+
+def _ready_store():
+    store = StateStore()
+    store.set_cam({"yaw_deg": 25.0, "pitch_deg": -10.0, "yaw_zeroed": True})
+    store.set_lift(1300.0)
+    store.set_pose(1.0, 2.0, 0.7)
+    return store
+
+
+def test_render_frame_applies_error_and_logs_one_line_per_frame():
+    """配線: 渡る高さ・向きが誤差の関数を通った値で、ログが 1 枚 1 行。"""
+    seen, logs = {}, []
+    cfg = RenderErrorConfig(render_lift_bias_mm=30.0, render_cam_yaw_noise_deg=2.0,
+                            render_cam_pitch_noise_deg=1.0, render_err_seed=3)
+
+    def render_fn(**kwargs):
+        seen.update(kwargs)
+        return b"jpeg"
+
+    rng = random.Random(3)
+    assert render_frame(_ready_store(), render_fn, err_cfg=cfg, err_rng=rng,
+                        log_fn=logs.append) == b"jpeg"
+    exp_rng = random.Random(3)  # 引く順は高さ（0 なので引かない）・ヨー・ピッチ
+    exp_yaw = 25.0 + exp_rng.gauss(0.0, 2.0)
+    exp_pitch = -10.0 + exp_rng.gauss(0.0, 1.0)
+    assert seen == {"x": 1.0, "y": 2.0, "yaw": 0.7, "height_m": 1.33,
+                    "cam_yaw_deg": exp_yaw, "cam_pitch_deg": exp_pitch}
+    assert len(logs) == 1
+    assert "height_mm 1300.0->1330.0" in logs[0]
+    assert "diff +30" in logs[0]
+
+
+def test_render_frame_zero_error_no_log_and_same_values():
+    seen, logs = {}, []
+
+    def render_fn(**kwargs):
+        seen.update(kwargs)
+        return b"jpeg"
+
+    assert render_frame(_ready_store(), render_fn, err_cfg=RenderErrorConfig(),
+                        err_rng=_CountingRng(), log_fn=logs.append) == b"jpeg"
+    assert seen == {"x": 1.0, "y": 2.0, "yaw": 0.7, "height_m": 1.3,
+                    "cam_yaw_deg": 25.0, "cam_pitch_deg": -10.0}
+    assert logs == []
+
+
+def test_sim_render_render_once_wires_params_to_render_and_log():
+    """呼び出し側: SimRender のパラメータが render_once を通って描画器とログに届く。"""
+    logs = []
+
+    class _Logger:
+        def info(self, msg):
+            logs.append(msg)
+
+        def warn(self, msg):
+            raise AssertionError(msg)
+
+    class _FakeRenderer:
+        def __init__(self):
+            self.seen = {}
+
+        def render(self, **kwargs):
+            self.seen.update(kwargs)
+            return b"jpeg"
+
+    core = SimRender({"render_lift_bias_mm": 30.0, "render_err_seed": 5}, logger=_Logger())
+    core.store = _ready_store()
+    fake = _FakeRenderer()
+    core._renderer = fake
+    assert core.render_once() == b"jpeg"
+    assert fake.seen["height_m"] == pytest.approx(1.33)
+    assert fake.seen["cam_yaw_deg"] == 25.0
+    assert len(logs) == 1 and "height_mm" in logs[0]
+    # 2 枚目も 1 行（毎回 1 行。0 なら 0 行は上の試験）
+    assert core.render_once() == b"jpeg"
+    assert len(logs) == 2
 
 
 def test_render_frame_not_ready_returns_none_without_rendering():
