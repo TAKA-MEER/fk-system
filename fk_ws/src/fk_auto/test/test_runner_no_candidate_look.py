@@ -125,9 +125,12 @@ def test_no_candidate_look_exhausted_is_no_path_with_look_angles():
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
     ts = turns(w)
-    assert len(ts) == Params().look_max
+    # WP-AUTO-36: no_path の訪問は終わりに 1 回だけ試し直す。各回 look_max 回旋回する
+    assert len(ts) == 2 * Params().look_max
     assert abs(ts[0].angle_rad - math.radians(Params().look_turn_deg)) < 1e-9
     assert abs(ts[1].angle_rad - math.radians(-2.0 * Params().look_turn_deg)) < 1e-9
+    assert abs(ts[2].angle_rad - math.radians(Params().look_turn_deg)) < 1e-9
+    assert abs(ts[3].angle_rad - math.radians(-2.0 * Params().look_turn_deg)) < 1e-9
     assert goals(w) == []                      # 候補も立ち位置も出せていない
 
 
@@ -147,7 +150,7 @@ def test_no_candidate_look_rejected_is_no_path_immediately():
     w.start()
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
-    assert len(turns(w)) == 1
+    assert len(turns(w)) == 2       # 各回 1 回だけ（WP-AUTO-36 の試し直しで計 2 回）
     assert goals(w) == []
 
 
@@ -169,7 +172,7 @@ def test_no_candidate_look_cancelled_is_no_path_immediately():
     w.start()
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
-    assert len(turns(w)) == 1
+    assert len(turns(w)) == 2       # 各回 1 回だけ（WP-AUTO-36 の試し直しで計 2 回）
     assert goals(w) == []
 
 
@@ -192,7 +195,8 @@ def test_no_candidate_look_shares_count_with_path_unknown_look():
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
     ts = turns(w)
-    assert len(ts) == Params().look_max        # path_unknown 1 回 + 候補無し 1 回だけ
+    # 各回 path_unknown 1 回 + 候補無し 1 回だけ。WP-AUTO-36 の試し直しでもう 1 回同じ回し方をする
+    assert len(ts) == 2 * Params().look_max
     assert abs(ts[0].angle_rad - math.radians(Params().look_turn_deg)) < 1e-9
     assert abs(ts[1].angle_rad - math.radians(-2.0 * Params().look_turn_deg)) < 1e-9
 

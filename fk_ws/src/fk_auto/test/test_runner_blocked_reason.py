@@ -129,7 +129,8 @@ def test_stand_corner_obstacle_counts_as_reroute_until_no_path():
     w.start(["P001"])
     w.until_phase("FINISH")
     assert w.results() == [("P001", "SKIPPED", "no_path")]
-    assert w.th_cmds().count("meas.reroute") == Params().reroute_max
+    # WP-AUTO-36: no_path の訪問は終わりに 1 回だけ試し直すので、再計算は 2 回ぶん（各回 reroute_max）
+    assert w.th_cmds().count("meas.reroute") == 2 * Params().reroute_max
     assert ("P001", "SKIPPED", "stand_blocked") not in w.results()
 
 
