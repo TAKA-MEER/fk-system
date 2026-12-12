@@ -829,12 +829,26 @@ class GazeboPoseProvider:
     __call__ = get
 
 
+def attach_gazebo_pose_provider(model: FakeArmModel, cfg: FakeArmConfig,
+                                provider_factory=None):
+    """サーバの起動時に Gazebo の位置の取り手を model へ入れる（aiohttp なしで呼べる）。
+
+    `pose_source` が `gazebo` で取り手がまだ無いときだけ入れる。既に入っていれば
+    変えず、`none` のときも入れない。`provider_factory` は試験が差し替える
+    （既定は `GazeboPoseProvider`）。入れた（または既にある）取り手を返す。
+    """
+    if cfg.pose_source != "gazebo" or model.pose_provider is not None:
+        return model.pose_provider
+    provider = (provider_factory or GazeboPoseProvider)()
+    model.pose_provider = provider.get
+    return model.pose_provider
+
+
 def run_server(model: FakeArmModel, cfg: FakeArmConfig) -> None:
     """`/ws/pc` のサーバを回す（aiohttp。無ければ異常終了する）。"""
     from aiohttp import web
 
-    if cfg.pose_source == "gazebo" and model.pose_provider is None:
-        model.pose_provider = GazeboPoseProvider().get
+    attach_gazebo_pose_provider(model, cfg)
 
     import asyncio
     import queue

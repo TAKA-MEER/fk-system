@@ -12,11 +12,15 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import inspect  # noqa: E402
+
 import pytest  # noqa: E402
 from test_fake_arm_unit import Drive, _goto_arrived  # noqa: E402
 
+from fk_sim import fake_arm  # noqa: E402
 from fk_sim.fake_arm import (  # noqa: E402
-    FakeArmConfig, FakeArmModel, load_covers, tip_cover_hit, tip_position,
+    FakeArmConfig, FakeArmModel, attach_gazebo_pose_provider, build_config,
+    load_covers, tip_cover_hit, tip_position,
 )
 
 COVER = {"x": 0.0, "y": 0.0, "yaw": 0.0, "w": 0.4, "d": 0.4, "top": 2.5}
@@ -167,6 +171,80 @@ def test_wiring_cover_count_or_geometry():
     _finish_cover(d)
     d.run_measure_to_done(2)
     assert d.m.meas_result == "done"
+
+
+def test_build_config_reads_covers_from_scene_dir_arg_and_env(tmp_path, monkeypatch):
+    # 架空の scene.json を書き、手で決めた covers が引数でも環境変数でも読まれることを確かめる。
+    c1 = {"x": 1.0, "y": 2.0, "yaw": 0.3, "w": 0.4, "d": 0.2, "top": 2.5}
+    c2 = {"x": -1.5, "y": 0.5, "yaw": -0.2, "w": 0.1, "d": 0.3, "top": 2.35}
+    expected = [{**c1, "panel_id": "P9"}, {**c2, "panel_id": "P2"}]
+    scene_dir = tmp_path / "gen"
+    scene_dir.mkdir()
+    (scene_dir / "scene.json").write_text(json.dumps({"panels": [
+        {"id": "P9", "covers": [c1]},
+        {"id": "P2", "covers": [c2]},
+        {"id": "P3"}]}), encoding="utf-8")
+    cfg = build_config(["--scene-dir", str(scene_dir)])
+    assert cfg.scene_dir == str(scene_dir)
+    assert cfg.covers == expected
+    monkeypatch.setenv("FAKE_ARM_SCENE_DIR", str(scene_dir))
+    cfg_env = build_config([])
+    assert cfg_env.scene_dir == str(scene_dir)
+    assert cfg_env.covers == expected
+
+
+class _FakeGazeboProvider:
+    def get(self):
+        return (1.0, 2.0, 0.5)
+
+
+def _counting_factory(made):
+    def factory():
+        made.append(1)
+        return _FakeGazeboProvider()
+    return factory
+
+
+def test_attach_provider_gazebo_installs_when_absent():
+    # gazebo で取り手が無ければ差し替えた工場の取り手が入り、呼べる形になる。
+    model = FakeArmModel(_cfg(pose_source="gazebo"))
+    assert model.pose_provider is None
+    made = []
+    installed = attach_gazebo_pose_provider(model, model.cfg, _counting_factory(made))
+    assert made == [1]
+    assert installed is model.pose_provider
+    assert model.pose_provider() == (1.0, 2.0, 0.5)
+
+
+def test_attach_provider_keeps_existing_and_skips_factory():
+    # 既に入っていれば変えず、工場も呼ばない。
+    model = FakeArmModel(_cfg(pose_source="gazebo"))
+    existing = lambda: (9.0, 9.0, 9.0)  # noqa: E731
+    model.pose_provider = existing
+    made = []
+    result = attach_gazebo_pose_provider(model, model.cfg, _counting_factory(made))
+    assert result is existing
+    assert model.pose_provider is existing
+    assert made == []
+
+
+def test_attach_provider_none_never_installs():
+    # none なら取り手が無くても入れない。既にある取り手は消さない。
+    model = FakeArmModel(_cfg(pose_source="none"))
+    made = []
+    assert attach_gazebo_pose_provider(model, model.cfg, _counting_factory(made)) is None
+    assert model.pose_provider is None
+    assert made == []
+    existing = lambda: (9.0, 9.0, 9.0)  # noqa: E731
+    model.pose_provider = existing
+    assert attach_gazebo_pose_provider(model, model.cfg, _counting_factory(made)) is existing
+    assert model.pose_provider is existing
+    assert made == []
+
+
+def test_run_server_calls_attach_helper():
+    # 呼ぶ側の配線: run_server が実際に helper を呼ぶ形であること（呼び出しを消す変異を捕まえる）。
+    assert "attach_gazebo_pose_provider(model, cfg)" in inspect.getsource(fake_arm.run_server)
 
 
 def test_wiring_pose_source_none_never_calls_provider():
