@@ -41,6 +41,17 @@ RENDER_CAM_ROLL_BIAS_DEG="${RENDER_CAM_ROLL_BIAS_DEG:-0}"
 RENDER_CAM_PITCH_NOISE_DEG="${RENDER_CAM_PITCH_NOISE_DEG:-0}"
 RENDER_CAM_YAW_NOISE_DEG="${RENDER_CAM_YAW_NOISE_DEG:-0}"
 RENDER_ERR_SEED="${RENDER_ERR_SEED:-0}"
+# rclpy のパラメータは宣言（double）の型で決まるため、整数で渡されたら小数表記にする
+for _v in RENDER_LIFT_BIAS_MM RENDER_LIFT_NOISE_MM RENDER_CAM_PITCH_BIAS_DEG \
+          RENDER_CAM_YAW_BIAS_DEG RENDER_CAM_ROLL_BIAS_DEG RENDER_CAM_PITCH_NOISE_DEG \
+          RENDER_CAM_YAW_NOISE_DEG; do
+  case "${!_v}" in
+    *.*|*e*|*E*|-*.*) ;;
+    ''|*[!0-9-]*) ;;
+    *) printf -v "$_v" '%s.0' "${!_v}" ;;
+  esac
+done
+unset _v
 
 PIDS=()
 cleanup() {
