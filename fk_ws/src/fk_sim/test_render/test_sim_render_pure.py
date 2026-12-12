@@ -382,6 +382,62 @@ def test_sim_render_render_once_wires_params_to_render_and_log():
     assert len(logs) == 2
 
 
+def test_sim_render_render_fn_passes_biased_camera_to_renderer(monkeypatch):
+    """呼び出し側: _render_fn が固定のずれを足した camera の写しを Renderer へ渡す。
+
+    `fk_sim.render.core` の Renderer と load_ss_camera を差し替え、渡った camera の
+    pitch_offset_rad・yaw_offset_rad・roll_rad が「ss の値＋手で計算したずれ
+    （度→ラジアン）」になっていることを確かめる。全部 0 のときは ss の値と == 。
+    """
+    from fk_sim.render import core as render_core
+
+    ss_camera = {
+        "K": (1482.80, 0.0, 638.13),
+        "pitch_offset_rad": 0.2,
+        "yaw_offset_rad": -0.1,
+        "roll_rad": 0.05,
+        "height_offset_m": 1.80,
+    }
+    captured = {}
+
+    class _FakeRenderer:
+        def __init__(self, scene_dir, camera=None):
+            captured["scene_dir"] = scene_dir
+            captured["camera"] = camera
+
+        def render(self, **kwargs):
+            return b"jpeg"
+
+    monkeypatch.setattr(render_core, "Renderer", _FakeRenderer)
+    monkeypatch.setattr(render_core, "load_ss_camera", lambda: ss_camera)
+
+    core = SimRender({
+        "scene_dir": "scene",
+        "render_cam_pitch_bias_deg": 2.0,
+        "render_cam_yaw_bias_deg": -3.0,
+        "render_cam_roll_bias_deg": 1.5,
+    })
+    assert core._render_fn(x=0.0, y=0.0, yaw=0.0, height_m=1.3,
+                           cam_yaw_deg=0.0, cam_pitch_deg=0.0) == b"jpeg"
+    camera = captured["camera"]
+    assert captured["scene_dir"] == "scene"
+    assert camera["pitch_offset_rad"] == pytest.approx(0.2 + math.radians(2.0))
+    assert camera["yaw_offset_rad"] == pytest.approx(-0.1 + math.radians(-3.0))
+    assert camera["roll_rad"] == pytest.approx(0.05 + math.radians(1.5))
+    # 写しであり、元の ss の辞書は変わっていない
+    assert camera is not ss_camera
+    assert ss_camera["pitch_offset_rad"] == 0.2
+    assert ss_camera["yaw_offset_rad"] == -0.1
+    assert ss_camera["roll_rad"] == 0.05
+
+    # 全部 0 なら、渡る camera は ss の値とそのまま ==
+    captured.clear()
+    core_zero = SimRender({"scene_dir": "scene"})
+    assert core_zero._render_fn(x=0.0, y=0.0, yaw=0.0, height_m=1.3,
+                                cam_yaw_deg=0.0, cam_pitch_deg=0.0) == b"jpeg"
+    assert captured["camera"] == ss_camera
+
+
 def test_render_frame_not_ready_returns_none_without_rendering():
     store = StateStore()
     called = []
