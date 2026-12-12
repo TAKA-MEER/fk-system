@@ -19,14 +19,29 @@ import base64
 import json
 import math
 import os
+import random
 import socket
 import struct
 import threading
 import time
 import urllib.request
 
+import dataclasses
+
 GAZEBO_STATE_SERVICE = "/get_entity_state"
 OBSERVE_NAME = "sim-render"
+
+#: 描画の誤差のパラメータ名（`DetailedDesign-sim.md` §4.1。ノードのパラメータと env も同じ名前）
+RENDER_ERROR_PARAM_NAMES = (
+    "render_lift_bias_mm",
+    "render_lift_noise_mm",
+    "render_cam_pitch_bias_deg",
+    "render_cam_yaw_bias_deg",
+    "render_cam_roll_bias_deg",
+    "render_cam_pitch_noise_deg",
+    "render_cam_yaw_noise_deg",
+    "render_err_seed",
+)
 
 
 def _is_number(value) -> bool:
@@ -131,6 +146,108 @@ def frame_ready(cam, lift_height_mm, pose) -> bool:
     if not _is_number(lift_height_mm) or pose is None:
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# 描画の誤差（WP-SIM-18。DetailedDesign-sim.md §4.1）
+#
+# 実機では昇降機の高さとカメラの姿勢に誤差が出る。描く側だけ値をずらし、
+# ss には名目の値（報告された高さ・向き・ss の設定）のまま渡すことで、
+# 「校正が完全に合っている」状態を避ける。既定はすべて 0 で、いまの絵と変わらない。
+
+@dataclasses.dataclass(frozen=True)
+class RenderErrorConfig:
+    """描画に足す誤差（§4.1 の表）。単位は欄ごとに mm / 度。既定はすべて 0。"""
+
+    render_lift_bias_mm: float = 0.0
+    render_lift_noise_mm: float = 0.0
+    render_cam_pitch_bias_deg: float = 0.0
+    render_cam_yaw_bias_deg: float = 0.0
+    render_cam_roll_bias_deg: float = 0.0
+    render_cam_pitch_noise_deg: float = 0.0
+    render_cam_yaw_noise_deg: float = 0.0
+    render_err_seed: int = 0
+
+    @property
+    def has_error(self) -> bool:
+        """誤差が何かあるか（種だけでは誤差にならない）。"""
+        return any(float(getattr(self, name)) != 0.0
+                   for name in RENDER_ERROR_PARAM_NAMES[:-1])
+
+    @property
+    def is_zero(self) -> bool:
+        return not self.has_error
+
+
+def render_error_from_params(params) -> RenderErrorConfig:
+    """パラメータの辞書（ノードの宣言と同じ名前）から誤差の設定を作る。無い欄は 0。"""
+    params = params or {}
+    values = {}
+    for name in RENDER_ERROR_PARAM_NAMES[:-1]:
+        value = params.get(name, 0.0)
+        values[name] = float(value) if _is_number(value) else 0.0
+    seed = params.get("render_err_seed", 0)
+    values["render_err_seed"] = int(seed) if _is_number(seed) else 0
+    return RenderErrorConfig(**values)
+
+
+def camera_with_render_bias(camera, cfg: RenderErrorConfig) -> dict:
+    """ss の設定の camera の辞書の写しに、取り付けの固定のずれ（度→ラジアン）を足す。
+
+    足す欄は ss の `camera_T` の定義どおり `pitch_offset_rad`・`yaw_offset_rad`・
+    `roll_rad`（ pitch・yaw は応答の角度に足され、roll は光軸まわりの傾き、正は
+    「カメラの右が下へ回る」）。元の辞書は変えない。
+    """
+    out = dict(camera)
+    out["pitch_offset_rad"] = float(camera["pitch_offset_rad"]) + math.radians(
+        float(cfg.render_cam_pitch_bias_deg))
+    out["yaw_offset_rad"] = float(camera["yaw_offset_rad"]) + math.radians(
+        float(cfg.render_cam_yaw_bias_deg))
+    out["roll_rad"] = float(camera["roll_rad"]) + math.radians(
+        float(cfg.render_cam_roll_bias_deg))
+    return out
+
+
+def perturb_height_yaw_pitch(height_mm, yaw_deg, pitch_deg, cfg: RenderErrorConfig,
+                             rng=None):
+    """報告された高さ・向きから、描く高さ・向きを返す（1 枚ごとの偏り＋ばらつき）。
+
+    高さは mm のまま。ばらつきは `rng.gauss`（無ければ `render_err_seed` の
+    `random.Random`）で、引く順は高さ・ヨー・ピッチ。ばらつきが 0 の欄は乱数を
+    引かず、偏りも無い欄は入力をそのまま返す（既定で今と完全に同じ）。
+    """
+    if rng is None and (cfg.render_lift_noise_mm != 0.0
+                          or cfg.render_cam_yaw_noise_deg != 0.0
+                          or cfg.render_cam_pitch_noise_deg != 0.0):
+        rng = random.Random(cfg.render_err_seed)
+    height = height_mm
+    if cfg.render_lift_bias_mm != 0.0:
+        height = float(height_mm) + float(cfg.render_lift_bias_mm)
+    if cfg.render_lift_noise_mm != 0.0:
+        if height is height_mm:
+            height = float(height_mm)
+        height = float(height) + rng.gauss(0.0, float(cfg.render_lift_noise_mm))
+    yaw = yaw_deg
+    if cfg.render_cam_yaw_noise_deg != 0.0:
+        yaw = float(yaw_deg) + rng.gauss(0.0, float(cfg.render_cam_yaw_noise_deg))
+    pitch = pitch_deg
+    if cfg.render_cam_pitch_noise_deg != 0.0:
+        pitch = float(pitch_deg) + rng.gauss(0.0, float(cfg.render_cam_pitch_noise_deg))
+    return height, yaw, pitch
+
+
+def format_render_error(height_mm, yaw_deg, pitch_deg, drawn, cfg: RenderErrorConfig) -> str:
+    """1 枚ごとに残す誤差のログ 1 行（報告の値・描いた値・差。ss の推定と突き合わせる用）。"""
+    drawn_h, drawn_yaw, drawn_pitch = drawn
+    return (
+        "render_error: "
+        f"height_mm {height_mm}->{drawn_h} (diff {float(drawn_h) - float(height_mm):+.6g}) "
+        f"yaw_deg {yaw_deg}->{drawn_yaw} (diff {float(drawn_yaw) - float(yaw_deg):+.6g}) "
+        f"pitch_deg {pitch_deg}->{drawn_pitch} (diff {float(drawn_pitch) - float(pitch_deg):+.6g}) "
+        f"cam_bias_deg pitch={cfg.render_cam_pitch_bias_deg} "
+        f"yaw={cfg.render_cam_yaw_bias_deg} roll={cfg.render_cam_roll_bias_deg} "
+        f"seed={cfg.render_err_seed}"
+    )
 
 
 # ---------------------------------------------------------------------------

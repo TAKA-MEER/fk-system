@@ -10,12 +10,19 @@ import math
 import os
 import sys
 
+import random
+import statistics
+
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fk_sim.sim_render import (  # noqa: E402
+    RenderErrorConfig,
     StateStore,
+    camera_with_render_bias,
+    perturb_height_yaw_pitch,
+    render_error_from_params,
     ceiling_distance_mm,
     ceiling_height_from_scene,
     ceiling_payload,
@@ -172,6 +179,126 @@ def test_render_frame_passes_observed_values():
     assert render_frame(store, render_fn) == b"jpeg"
     assert seen == {"x": 1.0, "y": 2.0, "yaw": 0.7, "height_m": 1.3,
                     "cam_yaw_deg": 25.0, "cam_pitch_deg": -10.0}
+
+
+# --- 描画の誤差（WP-SIM-18） ---------------------------------------------
+
+
+class _CountingRng:
+    """乱数を引いた回数を数える代役（0 のときに引かないことを確かめる）。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def gauss(self, mu, sigma):
+        self.calls.append((mu, sigma))
+        return 0.0
+
+
+def _camera():
+    """合成した camera の辞書（numpy の欄を含む本物と同じ形）。"""
+    import numpy as np
+
+    return {
+        "K": np.array([[1000.0, 0.0, 640.0], [0.0, 1000.0, 360.0], [0.0, 0.0, 1.0]]),
+        "dist": np.zeros(5),
+        "mount_x_m": 0.1, "mount_y_m": -0.2, "forward_offset_m": 0.085,
+        "optical_offset_m": 0.08, "height_offset_m": 1.8,
+        "pitch_offset_rad": 0.2, "yaw_offset_rad": -0.1, "roll_rad": 0.05,
+    }
+
+
+def _assert_camera_equal(a, b):
+    import numpy as np
+
+    assert set(a) == set(b)
+    for key in a:
+        if isinstance(a[key], np.ndarray):
+            assert np.array_equal(a[key], b[key]), key
+        else:
+            assert a[key] == b[key], key
+
+
+def test_render_error_default_is_zero_and_draws_no_randomness():
+    """既定（全部 0）: 高さ・向き・camera の辞書が入力と完全に同じで、乱数を引かない。"""
+    cfg = RenderErrorConfig()
+    assert cfg.is_zero and not cfg.has_error
+    rng = _CountingRng()
+    drawn = perturb_height_yaw_pitch(1300.0, 25.0, -10.0, cfg, rng=rng)
+    assert drawn == (1300.0, 25.0, -10.0)
+    assert rng.calls == []
+    cam = _camera()
+    out = camera_with_render_bias(cam, cfg)
+    assert out is not cam
+    _assert_camera_equal(out, cam)
+
+
+def test_render_error_from_params_names_and_defaults():
+    cfg = render_error_from_params({})
+    assert cfg == RenderErrorConfig()
+    cfg = render_error_from_params({
+        "render_lift_bias_mm": 30, "render_cam_pitch_bias_deg": 1.5,
+        "render_err_seed": 7, "unrelated": 9})
+    assert cfg.render_lift_bias_mm == 30.0
+    assert cfg.render_cam_pitch_bias_deg == 1.5
+    assert cfg.render_err_seed == 7
+    assert cfg.has_error
+    # 種だけでは誤差にならない
+    assert render_error_from_params({"render_err_seed": 7}).is_zero
+
+
+def test_perturb_height_bias_and_orientation_noise_only_draw_when_nonzero():
+    """偏り: 高さ +30 mm がそのとおり足される。ばらつき 0 の欄は乱数を引かない。"""
+    rng = _CountingRng()
+    cfg = RenderErrorConfig(render_lift_bias_mm=30.0)
+    assert perturb_height_yaw_pitch(1300.0, 25.0, -10.0, cfg, rng=rng) == (1330.0, 25.0, -10.0)
+    assert rng.calls == []
+    # ヨーのばらつきだけあるときはヨー 1 回だけ引く（代役は 0.0 を返す）
+    cfg = RenderErrorConfig(render_cam_yaw_noise_deg=2.0)
+    assert perturb_height_yaw_pitch(1300.0, 25.0, -10.0, cfg, rng=rng)[1] == 25.0
+    assert rng.calls == [(0.0, 2.0)]
+
+
+def test_camera_bias_adds_degrees_converted_per_field_only():
+    """固定のずれ: roll・pitch・yaw の度が対応する欄にだけラジアンで足され、元は変わらない。"""
+    cam = _camera()
+    before = dict(cam)
+    cfg = RenderErrorConfig(render_cam_pitch_bias_deg=2.0,
+                            render_cam_yaw_bias_deg=3.0,
+                            render_cam_roll_bias_deg=-1.0)
+    out = camera_with_render_bias(cam, cfg)
+    assert out["pitch_offset_rad"] == pytest.approx(before["pitch_offset_rad"] + math.radians(2.0))
+    assert out["yaw_offset_rad"] == pytest.approx(before["yaw_offset_rad"] + math.radians(3.0))
+    assert out["roll_rad"] == pytest.approx(before["roll_rad"] + math.radians(-1.0))
+    # ほかの欄は写しのまま
+    for key in before:
+        if key not in ("pitch_offset_rad", "yaw_offset_rad", "roll_rad"):
+            import numpy as np
+            if isinstance(before[key], np.ndarray):
+                assert np.array_equal(out[key], before[key]), key
+            else:
+                assert out[key] == before[key], key
+    _assert_camera_equal(cam, before)
+
+
+def test_perturb_noise_same_seed_same_sequence_and_sigma():
+    """ばらつき: 同じ種で同じ並び・違う種で違う並び・標準偏差がおおよそ指定どおり。"""
+    cfg = RenderErrorConfig(render_lift_noise_mm=10.0, render_cam_yaw_noise_deg=1.0,
+                            render_cam_pitch_noise_deg=0.5, render_err_seed=42)
+
+    def draws(seed):
+        rng = random.Random(seed)
+        c = RenderErrorConfig(render_lift_noise_mm=10.0, render_cam_yaw_noise_deg=1.0,
+                              render_cam_pitch_noise_deg=0.5, render_err_seed=seed)
+        return [perturb_height_yaw_pitch(1000.0, 0.0, 0.0, c, rng=rng) for _ in range(20)]
+
+    assert draws(42) == draws(42)
+    assert draws(42) != draws(43)
+    rng = random.Random(42)
+    heights = [perturb_height_yaw_pitch(1000.0, 0.0, 0.0, cfg, rng=rng)[0]
+               for _ in range(1000)]
+    assert statistics.pstdev(heights) == pytest.approx(10.0, rel=0.15)
+    assert statistics.fmean(heights) == pytest.approx(1000.0, abs=1.5)
 
 
 def test_render_frame_not_ready_returns_none_without_rendering():
