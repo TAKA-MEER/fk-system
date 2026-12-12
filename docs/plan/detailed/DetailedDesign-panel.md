@@ -114,7 +114,7 @@
 - `arm_bottom_at_lift_bottom_mm` は**昇降機が下端にあるときの、起こした腕の下端の床からの高さ**。腕の取り付けが決まっていないので仮の値（§5）。
 - `raise_mm` が `witness_raise_height_max_mm` を越えたら、その盤は `SKIPPED`・`arm_space_blocked`（十分に上げられないときは旋回しない。spec §1）。
 - 腕を起こしたあとの旋回・並進の関門（§4）は、昇降機の高さが `raise_mm − witness_height_tol_mm` 以上を求める。
-- **点ごとに上げ直す**（2026-12-09 追記。WP-PANEL-02 の結合試験で分かった）: 測定の流れは昇降機を下げてから始めの高さへ `goto` で戻すが、昇降部は着いたとみなす幅（偽物で 10 mm）の手前で止まるので、点を重ねると少しずつ下がり、数点で関門の `raise_mm − witness_height_tol_mm` を割って止まる。**1 点を測り終えて次の点へ向く前（`TURN_FRONT` の頭）に、昇降機が `raise_mm − witness_height_tol_mm / 2` より下なら、`raise_mm` へ上げ直してから進む**（新しい `goto`。関門は一時停止のあとの上げ戻しと同じ行）。
+- **点ごとに上げ直す**（2026-12-09 追記。WP-PANEL-02 の結合試験で分かった）: 測定の流れは昇降機を下げてから始めの高さへ `goto` で戻すが、昇降部は着いたとみなす幅（偽物で 10 mm）の手前で止まるので、点を重ねると少しずつ下がり、数点で関門の `raise_mm − witness_height_tol_mm` を割って止まる。**1 点を測り終えて次の点へ向く前（`TURN_FRONT` の頭）に、昇降機が `raise_mm − witness_height_tol_mm / 2` より下なら、`raise_mm` へ上げ直してから進む**（新しい `goto`。関門は一時停止のあとの上げ戻しと同じ行）。**最後の点のあと格納へ向く前（`TURN_STOW` の頭）も同じ**（2026-12-13 追記。`WP-PANEL-14`。カバーを場所で判定する sim で、最後の点でカバーに 2 回かかると上げ戻しのたびに約 9 mm ずつ下がり、格納へ向く旋回の関門が `lift_too_low` で止めた）。
 
 ---
 
@@ -183,3 +183,4 @@
 | **WP-PANEL-03** | §2.2 の昇降機の口の `goto` の決まり（`WsLiftPort`・`FakeLift`・`PanelWorker`・`WitnessRunner`）と §3 の点ごとの上げ直し。WP-PANEL-02 の結合試験の継ぎ目を外せるようにする | WP-PANEL-01 |
 | **WP-PANEL-12** | §2.2 の「腕の範囲の問い合わせ」（`ADJUST` の間は出さない・`panel_clear_retry_ms` で出し直す・古い id の答えを使わない）と値 1 つ（2026-12-10） | WP-PANEL-11 |
 | **WP-PANEL-13** | §6 の「カバーを場所で判定する」（偽物・シーンの記述の `covers` の読み・sim の一式の配線）（2026-12-13） | WP-PANEL-12 |
+| **WP-PANEL-14** | §3 の点ごとの上げ直しを、格納へ向く前（`TURN_STOW` の頭）にも入れる（2026-12-13） | WP-PANEL-13 |
