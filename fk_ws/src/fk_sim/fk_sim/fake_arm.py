@@ -21,11 +21,13 @@ WebSocket の出入り（`/ws/pc` のサーバ・昇降部の `/ws/module` の�
   `contact`（先端を下げる。`fake_arm_phase_s` 秒）→ `saved`（`fake_arm_phase_s` 秒）→
   `tip_up`（`fake_arm_phase_s` 秒。先端を戻す）→ `raise_back`（`goto` で始めの高さへ）→
   `done`。`fake_arm_cover_count` 回目までは `lower` の途中で止めて上げ戻し、結果 `cover`。
-- カバーを場所で判定する選び（`--pose-source gazebo`。WP-PANEL-13）: `measure` を受けたとき
-  機体の真の位置（Gazebo の `/get_entity_state`。描画サービスと同じ取り方・実体名）を呼び手から
-  取り、先の位置の円（半径 `fake_arm_tip_radius_m`）がシーンの `covers` のどれかの天板の
-  長方形にかかれば、回数の選びとどちらかが当たったときに `cover` の流れにする。位置が
-  取れないときはかからない扱いで警告を 1 回だけ出す。既定は `none`（今までどおり位置を取らない）。
+- カバーを場所で判定する選び（`--pose-source gazebo`。WP-PANEL-13）: 起動時に裏スレッドが
+  機体の真の位置（Gazebo の `/get_entity_state`。描画サービスと同じ取り方・実体名）を
+  周期に取り、最新の位置を持っておく。`measure` を受けたときはその最新値を読むだけにし
+  （同期に取らない。初回のサービス発見の遅れで状態の配信を止めない）、先の位置の円
+  （半径 `fake_arm_tip_radius_m`）がシーンの `covers` のどれかの天板の長方形にかかれば、
+  回数の選びとどちらかが当たったときに `cover` の流れにする。最新値が無い・古いときは
+  かからない扱いで警告を 1 回だけ出す。既定は `none`（今までどおり位置を取らない）。
 - やめる（`stop`・`pc_link` の途切れ・昇降部の state の途切れ・持ち主が arm でなくなった。
   §13.2 の「やめる」）: 昇降部へ `hold stop` → `release`。先端は止めるが下げたままにし、
   `tip_clear` は `false` のまま残る。自分からは上げ戻さない・続きをしない。
@@ -71,6 +73,8 @@ DEFAULT_TIP_RADIUS_M = 0.02       # fake_arm_tip_radius_m（先の円の半径�
 GAZEBO_STATE_SERVICE = "/get_entity_state"   # sim_render と同じサービス
 ROBOT_ENTITY = "th_robot"                  # sim_render と同じ実体名（既定）
 POSE_TIMEOUT_S = 2.0
+POSE_POLL_S = 0.2       # 位置の裏スレッドが取り手を呼ぶ周期（5 Hz）
+POSE_MAX_AGE_S = 1.0    # この秒数より古い最新値は「位置が取れない」として扱う
 
 
 def _now_ms() -> float:
@@ -241,8 +245,14 @@ class FakeArmModel:
         self._outbox: list[dict] = []
         # --- カバーを場所で判定する選び（WP-PANEL-13）---
         # pose_provider は () -> (x, y, yaw) | None の呼び手。試験が差し替え、
-        # gazebo のときはサーバが Gazebo の取り手を入れる。
+        # gazebo のときはサーバが Gazebo の取り手を入れる。measure の処理では
+        # これを呼ばない。起動時に裏スレッドが周期で呼び、最新の位置を下に持っておく。
         self.pose_provider = None
+        self._pose_lock = threading.Lock()
+        self._latest_pose = None
+        self._latest_pose_at: float | None = None
+        self._pose_poll_thread = None
+        self._pose_poll_stop = None
         self._pose_warned = False
         self.pose_warnings: list[str] = []
         self.cover_judge_logs: list[str] = []
@@ -384,23 +394,36 @@ class FakeArmModel:
             self._outbox.append({"t": "hold", "press": self._press, "dir": "down",
                                  "speed": LIFT_MEAS_LOWER_SPEED})
 
+    def set_latest_pose(self, pose, at: float | None = None) -> None:
+        """裏スレッドが取った最新の位置を置く（`None` は置かない）。"""
+        if pose is None:
+            return
+        with self._pose_lock:
+            self._latest_pose = (float(pose[0]), float(pose[1]), float(pose[2]))
+            self._latest_pose_at = time.monotonic() if at is None else float(at)
+
+    def latest_pose(self, max_age_s: float = POSE_MAX_AGE_S):
+        """最新の位置を返す。まだ無い・`max_age_s` より古いときは `None`。"""
+        with self._pose_lock:
+            pose, at = self._latest_pose, self._latest_pose_at
+        if pose is None or at is None or time.monotonic() - at > max_age_s:
+            return None
+        return pose
+
     def _judge_cover(self) -> None:
         """measure を受けたときのカバーの場所の判定（`pose_source: gazebo` のときだけ）。
 
-        位置を取り手から取り、先の円とカバーで判定する。位置が取れないときは
-        かからない扱い、警告は 1 回だけ。判定したら 1 行ログを残す。
+        裏スレッドが持っている最新の位置を読むだけにし、取り手を同期に呼ばない
+        （初回のサービス発見の遅れで状態の配信が止まらないようにする）。最新値が
+        まだ無い・古いときは「位置が取れない」と同じ扱い（かからない・警告1回）。
+        判定したら 1 行ログを残す。
         """
         self._geom_cover = False
         self._geom_cover_index = None
         self._geom_tip = None
         if self.cfg.pose_source != "gazebo":
             return
-        pose = None
-        if self.pose_provider is not None:
-            try:
-                pose = self.pose_provider()
-            except Exception:
-                pose = None
+        pose = self.latest_pose()
         if pose is None:
             if not self._pose_warned:
                 self._pose_warned = True
@@ -770,7 +793,9 @@ class GazeboPoseProvider:
     """Gazebo の `/get_entity_state` から機体の真の位置を取る取り手（遅れて rclpy を読む）。
 
     描画サービス（`sim_render.poll_gazebo_once`）と同じサービス・実体名・応答の読み方
-    (`pose_from_gazebo`) を使い、measure のたびに 1 回の通話で取る。常時監視はしない。
+    (`pose_from_gazebo`) を使い、起動時に回し始める裏スレッドが周期で 1 回ずつ取る。
+    measure の処理からは呼ばず、その裏スレッドが持つ最新値を読むだけにする
+    （初回のサービス発見に約2秒かかっても状態の配信を止めないため）。
     専用の実行器を別スレッドで回し、呼び出し側は終わるまで待つだけにする。
     rclpy が無い・サービスが見えない・時間切れのときは `None`（かからない扱い）。
     """
@@ -829,18 +854,52 @@ class GazeboPoseProvider:
     __call__ = get
 
 
+def _pose_poll_loop(model: FakeArmModel, stop: threading.Event) -> None:
+    """裏スレッドで取り手を周期に呼び、最新の位置を model に持っておく。
+
+    取り手は毎回 `model.pose_provider` を見直すので、起動後に差し替えられても
+    新しい取り手を使う。measure の処理はここでブロックしない。
+    終了の合図は通常来ない（サーバと一緒に終わる）ため、スレッドは daemon にする。
+    """
+    while not stop.is_set():
+        provider = model.pose_provider
+        pose = None
+        if provider is not None:
+            try:
+                pose = provider()
+            except Exception:
+                pose = None
+        if pose is not None:
+            try:
+                model.set_latest_pose(pose)
+            except Exception:
+                pass
+        stop.wait(POSE_POLL_S)
+
+
 def attach_gazebo_pose_provider(model: FakeArmModel, cfg: FakeArmConfig,
                                 provider_factory=None):
-    """サーバの起動時に Gazebo の位置の取り手を model へ入れる（aiohttp なしで呼べる）。
+    """サーバの起動時に Gazebo の位置の取り手と裏スレッドを入れる（aiohttp なしで呼べる）。
 
     `pose_source` が `gazebo` で取り手がまだ無いときだけ入れる。既に入っていれば
     変えず、`none` のときも入れない。`provider_factory` は試験が差し替える
     （既定は `GazeboPoseProvider`）。入れた（または既にある）取り手を返す。
+    裏スレッドは `POSE_POLL_S` ごとに取り手を呼び `model.set_latest_pose` で
+    最新値を持っておくので、measure の処理はブロックしない。
     """
-    if cfg.pose_source != "gazebo" or model.pose_provider is not None:
+    if cfg.pose_source != "gazebo":
         return model.pose_provider
-    provider = (provider_factory or GazeboPoseProvider)()
-    model.pose_provider = provider.get
+    if model.pose_provider is None:
+        provider = (provider_factory or GazeboPoseProvider)()
+        model.pose_provider = provider.get
+    thread = getattr(model, "_pose_poll_thread", None)
+    if thread is None or not thread.is_alive():
+        stop = threading.Event()
+        thread = threading.Thread(target=_pose_poll_loop, args=(model, stop),
+                                  daemon=True, name="fake-arm-pose-poll")
+        model._pose_poll_stop = stop
+        model._pose_poll_thread = thread
+        thread.start()
     return model.pose_provider
 
 

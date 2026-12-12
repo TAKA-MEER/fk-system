@@ -13,14 +13,16 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import inspect  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
 
 import pytest  # noqa: E402
 from test_fake_arm_unit import Drive, _goto_arrived  # noqa: E402
 
 from fk_sim import fake_arm  # noqa: E402
 from fk_sim.fake_arm import (  # noqa: E402
-    FakeArmConfig, FakeArmModel, attach_gazebo_pose_provider, build_config,
-    load_covers, tip_cover_hit, tip_position,
+    POSE_MAX_AGE_S, FakeArmConfig, FakeArmModel, attach_gazebo_pose_provider,
+    build_config, load_covers, tip_cover_hit, tip_position,
 )
 
 COVER = {"x": 0.0, "y": 0.0, "yaw": 0.0, "w": 0.4, "d": 0.4, "top": 2.5}
@@ -111,6 +113,8 @@ def _cfg(**kw):
 
 
 def _drive(provider, **kw):
+    # 取り手は裏スレッドが周期に呼ぶ（attach で回し始める）。measure の処理は
+    # その最新値を読むだけなので、ここでは裏スレッドに1回呼ばせて最新値を持たせる。
     model = FakeArmModel(_cfg(**kw))
     calls = []
 
@@ -119,6 +123,14 @@ def _drive(provider, **kw):
         return provider() if callable(provider) else provider
 
     model.pose_provider = counting
+    if model.cfg.pose_source == "gazebo":
+        attach_gazebo_pose_provider(model, model.cfg)
+        deadline = time.monotonic() + 5.0
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.005)
+        if provider is not None:
+            while model.latest_pose() is None and time.monotonic() < deadline:
+                time.sleep(0.005)
     return Drive(model), calls
 
 
@@ -133,12 +145,78 @@ def _finish_cover(d):
     assert d.m.meas_result == "cover"
 
 
+def _finish_done(d):
+    # measure を受けたあとを done まで進める（run_measure_to_done の後半の写し）。
+    for _ in range(600):
+        if d.m.meas_phase != "lower":
+            break
+        d.height = max(0.0, d.height - 5.0)
+        d.tick()
+    for _ in range(600):
+        if d.m.meas_phase == "raise_back":
+            break
+        d.tick()
+    assert d.m.meas_phase == "raise_back"
+    goto_msg = d.m.lift_resend(d.t)
+    d.height = d.state()["meas"]["start_height_mm"]
+    d.goto = _goto_arrived(goto_msg["press"], goto_msg["target_mm"])
+    d.tick(2)
+    d.goto = None
+    assert d.m.meas_result == "done"
+
+
+def test_judge_does_not_call_slow_provider_synchronously():
+    # 遅い取り手（2秒）を差し込んでも、measure の処理はすぐ返る（時間で縛る）。
+    # 同期に呼ぶ形に戻すとこの試験の時間が 2 秒以上になって赤くなる。
+    started = threading.Event()
+
+    def slow():
+        started.set()
+        time.sleep(2.0)
+        return (0.0, 0.0, 0.0)
+
+    model = FakeArmModel(_cfg())
+    model.pose_provider = slow
+    attach_gazebo_pose_provider(model, model.cfg)
+    assert started.wait(5.0), "裏スレッドが取り手を呼んでいない"
+    d = Drive(model)
+    d.goto_deploy()
+    t0 = time.monotonic()
+    d.measure(1)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5, f"measure の処理が {elapsed:.2f}s かかった（同期に取っている）"
+    assert d.m.meas_phase == "lower"
+    _finish_done(d)  # 最新値がまだ無いのでかからない扱いで done
+
+
+def test_judge_stale_latest_pose_is_unavailable():
+    # かかる位置の最新値でも、古ければ「位置が取れない」と同じ扱い（done・警告1回）。
+    model = FakeArmModel(_cfg())
+    model.set_latest_pose((0.0, 0.0, 0.0), at=time.monotonic() - (POSE_MAX_AGE_S + 1.0))
+    d = Drive(model)
+    d.goto_deploy()
+    d.run_measure_to_done(1)
+    assert d.m.meas_result == "done"
+    assert len(model.pose_warnings) == 1
+
+
+def test_judge_fresh_latest_pose_hits_cover():
+    # 新しい最新値ならかかる判定になる（取り手は無くても最新値だけで決まる）。
+    model = FakeArmModel(_cfg())
+    model.set_latest_pose((0.0, 0.0, 0.0))
+    d = Drive(model)
+    d.goto_deploy()
+    d.measure(1)
+    _finish_cover(d)
+    assert "cover=0" in model.cover_judge_logs[-1]
+
+
 def test_wiring_hit_position_is_cover():
     # 位置 (0,0,0)・先へ 1.0 m → 先 (1, 0) にカバーがあるので cover。
     d, calls = _drive((0.0, 0.0, 0.0))
+    assert calls, "裏スレッドが位置の取り手を呼んでいない"
     d.goto_deploy()
     d.measure(1)
-    assert calls, "位置の取り手が呼ばれていない"
     _finish_cover(d)
     assert d.m.cover_judge_logs and "cover=0" in d.m.cover_judge_logs[-1]
 
