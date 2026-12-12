@@ -77,6 +77,15 @@ services:
       SCENE_DIR: /sim/scene
       POSE_SOURCE: gazebo
       ROBOT_ENTITY: th_robot
+      # 描画の誤差（WP-SIM-18。既定 0 = 誤差なし。sim_up.sh から渡す）
+      RENDER_LIFT_BIAS_MM: ${RENDER_LIFT_BIAS_MM:-0}
+      RENDER_LIFT_NOISE_MM: ${RENDER_LIFT_NOISE_MM:-0}
+      RENDER_CAM_PITCH_BIAS_DEG: ${RENDER_CAM_PITCH_BIAS_DEG:-0}
+      RENDER_CAM_YAW_BIAS_DEG: ${RENDER_CAM_YAW_BIAS_DEG:-0}
+      RENDER_CAM_ROLL_BIAS_DEG: ${RENDER_CAM_ROLL_BIAS_DEG:-0}
+      RENDER_CAM_PITCH_NOISE_DEG: ${RENDER_CAM_PITCH_NOISE_DEG:-0}
+      RENDER_CAM_YAW_NOISE_DEG: ${RENDER_CAM_YAW_NOISE_DEG:-0}
+      RENDER_ERR_SEED: ${RENDER_ERR_SEED:-0}
     volumes:
       - type: bind
         source: ${FK_REPO:?}
