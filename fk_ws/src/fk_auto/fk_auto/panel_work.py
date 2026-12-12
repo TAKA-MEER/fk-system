@@ -842,7 +842,8 @@ class PanelWorker(ArmPort):
 
         1 点を測り終えて次の点へ向く前（TURN_FRONT の頭）に、昇降機の高さが
         ``raise_mm - witness_height_tol_mm / 2`` より下なら ``raise_mm`` へ上げ直す
-        （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。
+        （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。最後の点のあと
+        格納へ向く前（TURN_STOW の頭）も同じ（WP-PANEL-14）。
         """
         if self._point_raise_done:
             # 今の点の上げ直しは 1 回だけ（ARRIVED が来たら高さを再び見ない）。
@@ -980,6 +981,13 @@ class PanelWorker(ArmPort):
                 self._enter("TURN_STOW")
 
     def _do_turn_stow(self, s):
+        # 格納へ向く前（最後の点のあと）も点ごとの上げ直しを 1 回だけ入れる（§3、WP-PANEL-14）。
+        # 最後の点の終わりでは _next_point が _point_raise_done を消しているので、
+        # ここで新しい点の上げ直しとして 1 回出せる。ARRIVED のあとは印が立って
+        # 再び出さない（幅の端で止まっても繰り返さない）。背面側へ回り直す
+        # （_stow_side_yaw のとき）も同じ段の頭なのでそのまま効く。
+        if self._point_raise(s):
+            return
         tgt = self._stow_side_yaw if self._stow_side_yaw is not None else self._side_yaw
         self._advance_turn(s, tgt, "CHECK_STOW")
 

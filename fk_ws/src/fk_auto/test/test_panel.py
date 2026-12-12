@@ -1199,8 +1199,9 @@ def test_point_raise_once_per_point_when_lift_stops_short():
                              (("center", "done"), ("near_left", "done"),
                               ("near_right", "done"), ("far_left", "done"),
                               ("far_right", "done")))]
-    # LIFT_UP 1 回 + 点ごとの上げ直し 5 回（各点の TURN_FRONT で 1 回だけ）
-    assert [g[0] for g in w.lift.gotos] == [1000.0] * 6
+    # LIFT_UP 1 回 + 点ごとの上げ直し 6 回（各点の TURN_FRONT で 1 回ずつと、
+    # 最後の点のあとの TURN_STOW で 1 回。WP-PANEL-14）
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 7
 
 
 def test_point_raise_not_sent_when_height_above_half_tol():
@@ -1224,6 +1225,91 @@ def test_point_raise_halts_when_height_unreadable():
     out = w.wait_done()
     assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
     assert w.worker.last_halt_reason == "lift_height_unreadable"
+
+
+class CoverLoweringArmCtl(OutcomeTh):
+    """measure のたびに昇降機を少し下げ、結果は OutcomeTh の順序どおり返す。"""
+
+    def __init__(self, lift, outcomes, drop_mm=3.0):
+        super().__init__(outcomes)
+        self._lift = lift
+        self._drop_mm = drop_mm
+        self.heights_after_measure = []
+
+    def measure(self, r, lo, mid):
+        super().measure(r, lo, mid)
+        self._lift.height_mm -= self._drop_mm
+        self.heights_after_measure.append(self._lift.height_mm)
+
+
+def test_point_raise_before_turn_stow_when_last_point_low():
+    # 最後の点の測定のあと高さが raise - tol/2（990）より下なら、TURN_STOW の
+    # 旋回より先に raise への上げ直しを出してから旋回する（WP-PANEL-14）。
+    w = PW()
+    w.enter()
+    w.arm = LoweringArmCtl(w.lift, absolute=985.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [v for _, v in out[0].points] == ["done"] * 5
+    # LIFT_UP 1 回 + 2 点目以降の TURN_FRONT の上げ直し 4 回 + TURN_STOW の上げ直し 1 回
+    # （1 点目の TURN_FRONT ではまだ下がっていない）
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 6
+    # 最後の上げ直しは最後の測定のあと・最後の旋回（TURN_STOW）より前に出る
+    assert w.arm.measures[-1][2] < w.lift.gotos[-1][1] < w.turns()[-1].at_ms
+
+
+def test_point_raise_before_turn_stow_after_cover_limit_on_last_point():
+    # 最後の点で cover を重ねると上げ戻しのたびに少しずつ下がり、TURN_STOW の
+    # 関門（raise - tol = 980）を割る。cover の上限で点を終えても、旋回の前に
+    # 上げ直してから旋回し、lift_too_low で止まらない（WP-PANEL-14）。
+    w = PW()
+    w.enter()
+    # 1 点目から 4 点目は done、5 点目は cover を上限まで重ねる
+    w.arm = CoverLoweringArmCtl(w.lift, ["done"] * 4 + ["cover"] * 10, drop_mm=3.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE" and w.worker.last_halt_reason == ""
+    assert out[0].points[-1] == ("far_right", "cover")
+    back = [c for c in w.translates() if c.side == "BACKWARD"
+            and c.distance_m == pytest.approx(0.05)]
+    assert len(back) == 6    # 最後の点だけ 0.30 / 0.05 = 6 まで下げて cover の上限
+    # 最後の cover の測定の直後は raise - tol（980）より下まで下がっている
+    assert w.arm.heights_after_measure[-1] < 980.0
+    # LIFT_UP 1 回 + 5 点目の TURN_FRONT の上げ直し 1 回 + TURN_STOW の上げ直し 1 回
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 3
+    assert w.arm.measures[-1][2] < w.lift.gotos[-1][1] < w.turns()[-1].at_ms
+
+
+def test_no_point_raise_before_turn_stow_when_height_sufficient():
+    # 高さが raise - tol/2 以上なら TURN_STOW の上げ直しは出さない（今までどおり旋回だけ）。
+    w = PW()
+    w.enter()
+    w.arm = LoweringArmCtl(w.lift, absolute=995.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [g[0] for g in w.lift.gotos] == [1000.0]   # 出るのは最初の LIFT_UP だけ
+
+
+def test_point_raise_before_turn_stow_once_when_lift_stops_short():
+    # 上げ直しが着いたとみなす幅の端（raise - 15 mm）で止まっても、
+    # TURN_STOW の上げ直しは 1 回だけ（繰り返さない）。
+    w = PW()
+    w.enter()
+    w.lift = ShortLift(height_mm=0.0)
+    w.worker._lift = w.lift
+    w.arm = LoweringArmCtl(w.lift, absolute=985.0)
+    w.worker._arm = w.arm
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [g[0] for g in w.lift.gotos] == [1000.0] * 7
+    # 最後の測定のあとに出る goto は TURN_STOW の上げ直しの 1 回だけ
+    assert len([g for g in w.lift.gotos if g[1] > w.arm.measures[-1][2]]) == 1
 
 
 def test_cancel_lift_resume_sends_new_goto_when_lift_lowered():
