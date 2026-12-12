@@ -3,7 +3,17 @@ import logging
 
 from fk_auto import core
 from fk_auto.fakes import FakeArm
+from fk_auto.runner import logger as runner_logger
 from test_runner_world import WPanel, World
+
+
+class _LogCapture(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.INFO)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
 
 
 
@@ -15,7 +25,7 @@ def no_path_wait(w, panel_id, side="front"):
     w.until(lambda: (panel_id, "SKIPPED", "no_path", side) in w.results_side())
 
 
-def test_retry_after_map_expands_measures_and_replaces_result(caplog):
+def test_retry_after_map_expands_measures_and_replaces_result():
     """① 最初の盤は地図の外で no_path。2 面目を回るうちに道が開け、終わりに試し直して測れる。"""
     w = World([WPanel(3.0, 0.0), WPanel(5.0, 3.0)], mechanism=True,
               arm=FakeArm(work_ms=200))
@@ -25,8 +35,15 @@ def test_retry_after_map_expands_measures_and_replaces_result(caplog):
     w.th.model.set_blocked(True)                # 最初の盤へは経路が引けない
     no_path_wait(w, "P001")
     w.th.model.set_blocked(False)               # 2 面目を回るうちに地図が広がった
-    with caplog.at_level(logging.INFO):
+    capture = _LogCapture()
+    old_level = runner_logger.level
+    runner_logger.addHandler(capture)
+    runner_logger.setLevel(logging.INFO)
+    try:
         w.until_phase("FINISH")
+    finally:
+        runner_logger.removeHandler(capture)
+        runner_logger.setLevel(old_level)
     # 試し直しの結果が前の no_path を置き換える（同じ盤の結果は 1 つだけ）
     assert w.results_side() == [
         ("P001", "DONE", "", "front"),
@@ -34,7 +51,7 @@ def test_retry_after_map_expands_measures_and_replaces_result(caplog):
     ]
     # meas.goal: P001 の初回・P002・P001 の試し直し の 3 回
     assert len(goals(w)) == 3
-    retry_logs = [r.message for r in caplog.records if "試し直" in r.message]
+    retry_logs = [m for m in capture.messages if "試し直" in m]
     assert len(retry_logs) == 1 and "P001/front" in retry_logs[0]
 
 

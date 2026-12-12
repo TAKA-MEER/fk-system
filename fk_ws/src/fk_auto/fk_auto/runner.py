@@ -27,6 +27,8 @@ from fk_auto import diag as _diagmod
 from fk_auto.core import HaltEvent, Pose, SkipEvent
 from fk_auto.ports import ArmPort, LiftPort, SsCleanup, SsPort, SsResult, ThPort, ThReply, ThResult
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # 外へ見せるもの（段階 B でメッセージ AutoState・Layout・Panel・PanelResults にする。names.md §4.1）
 # ---------------------------------------------------------------------------
@@ -846,7 +848,7 @@ class Runner:
             for key in targets:
                 self._no_path_retried.add(key)
             names = ", ".join(f"{pid}/{side}" for pid, side in targets)
-            logging.getLogger(__name__).info("no_path の盤を試し直す: %s", names)
+            logger.info("no_path の盤を試し直す: %s", names)
             self._diag("retry_no_path", targets=[{"panel_id": pid, "side": side}
                                                  for pid, side in targets])
             self._cur, self._cur_side = targets[0]
