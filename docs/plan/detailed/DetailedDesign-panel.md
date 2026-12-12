@@ -159,6 +159,7 @@
 
 - **測定の流れの結果に `cover` を足す**（「測る点に排気口のカバーがあって当てなかった」）。[-arm.md](DetailedDesign-arm.md) §13.1 の `meas.result` の値に足すが、**カバーとみなす基準はアームの制御器の側で後で決める**（`FK-V6`）。ファームはまだ `cover` を出さない。本システムの口（`ArmCtlStatus.meas_result`）は受けられるようにする。
 - **偽物 `fk_sim.fake_arm`**: `/ws/pc` を話す WebSocket のサーバ（`hello`・`ping`・`goto`・`measure`・`stop`・`stow_confirm` を受け、状態を 100 ms ごとに配信。欄はファームと同じ）。`goto` は `fake_arm_move_s` 秒で `deployed`／`stowed`。`measure` は `lower` → `saved` → `raise_back` を各 `fake_arm_phase_s` 秒で進めて `done`（昇降機は動かさない）。**`cover` を返す回数を設定で選べる**（カバーの流れを sim で通すため）。`meas_ready` は `true`。
+- **カバーを場所で判定する（2026-12-13 `WP-PANEL-13`）**: 回数の選び（上）だけでは、どの点がカバーに当たるかが実物と合わない（実物のカバーは四隅の点にかかることがある。大きさは現場再現版のシーンにだけ書く）。そこで偽物は、シーンの記述に `covers`（[-sim.md](DetailedDesign-sim.md) §2）があれば、`measure` を受けたときの**機体の真の位置**（Gazebo の `/get_entity_state`。描画サービスと同じ取り方）から測定器の先の位置（機体の中心から向きの方へ `fake_arm_tip_forward_m` ＝ 1.76 m）を出し、**先の円（半径 `fake_arm_tip_radius_m` ＝ 0.02 m）がどれかのカバーの天板の長方形にかかれば `cover` を返す**。位置が取れないときはかからない扱いにして 1 回だけ警告を出す。回数の選びはそのまま残し、どちらかが当たれば `cover`。
 - sim の一式（`fk_ws/sim`）に、偽物を `sim_fk` の中で立てる選び（既定は今までどおり腕なし・`mechanism_bypass: true`）を足す。選んだときは `mechanism_bypass: false`・`arm_ctl_host`／`arm_ctl_port` を偽物へ向ける。
 
 ---
@@ -181,3 +182,4 @@
 | **WP-PANEL-02** | §6 の偽物と sim の選び・コンテナの結合試験（`fake_th` と偽物で 1 面を 5 点） | WP-PANEL-01 |
 | **WP-PANEL-03** | §2.2 の昇降機の口の `goto` の決まり（`WsLiftPort`・`FakeLift`・`PanelWorker`・`WitnessRunner`）と §3 の点ごとの上げ直し。WP-PANEL-02 の結合試験の継ぎ目を外せるようにする | WP-PANEL-01 |
 | **WP-PANEL-12** | §2.2 の「腕の範囲の問い合わせ」（`ADJUST` の間は出さない・`panel_clear_retry_ms` で出し直す・古い id の答えを使わない）と値 1 つ（2026-12-10） | WP-PANEL-11 |
+| **WP-PANEL-13** | §6 の「カバーを場所で判定する」（偽物・シーンの記述の `covers` の読み・sim の一式の配線）（2026-12-13） | WP-PANEL-12 |
