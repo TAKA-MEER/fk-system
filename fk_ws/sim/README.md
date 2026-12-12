@@ -29,6 +29,8 @@ bash fk_ws/sim/sim_up.sh <記述のパス>  # .yaml で終わるときは記述�
 | `FK_SIM_ARM` | 1 のとき腕ありの選び（WP-PANEL-02）。偽物のアームの制御器を `sim_fk` の中で起こして `mechanism_bypass: false`（`arm_ctl_host`／`arm_ctl_port` を偽物へ向ける）。既定 0 は腕なし（今までどおり `mechanism_bypass: true`） | 0 |
 | `FAKE_ARM_PC_PORT` | 偽物のアームの制御器（`fk_sim.fake_arm`）の `/ws/pc` の待ち受け（腕ありの選びのとき。hve の偽物・描画と重ならない） | 8930 |
 | `FAKE_ARM_MOVE_S`／`FAKE_ARM_PHASE_S`／`FAKE_ARM_LOWER_MM`／`FAKE_ARM_COVER_COUNT` | 偽物の値（起こす・格納にかかる秒・測定の段の秒・下げた量で止まる mm・最初の何回 `cover`）。腕ありの選びのときだけ使う | 1.0／0.3／100／0 |
+| `FAKE_ARM_COVER_GEOM` | 1 のとき、シーンの記述に盤ごとの `covers` があれば偽の腕はカバーを場所で判定する（機体の真の位置から先の円とカバーの重なり。WP-PANEL-13）。0 で今までどおり回数の選びだけ。腕ありの選びのときだけ使う | 1 |
+| `FAKE_ARM_TIP_FORWARD_M`／`FAKE_ARM_TIP_RADIUS_M` | 場所で判定するときの、先の前への距離と先の円の半径（m）。腕ありの選びのときだけ使う | 1.76／0.02 |
 
 `ROS_DOMAIN_ID=78`・`network_mode: host`・FastDDS は UDP だけ（th の
 プロファイル）。`th_robot` コンテナには触らない。GPU は渡さない。
@@ -44,6 +46,11 @@ FK_SIM_ARM=1 FAKE_ARM_COVER_COUNT=1 bash fk_ws/sim/sim_up.sh  # 最初の点が 
 `/ws/pc` のサーバ。昇降部は `sim_hve` の偽物（18080）へ `role: arm` で繋ぐ）が立ち上がり、
 `auto_runner` の `mechanism_bypass: false`・`arm_ctl_host: 127.0.0.1`・`arm_ctl_port`
 （`FAKE_ARM_PC_PORT` 既定 8930）で起きる。偽物は `sim_fk` が止まると一緒に止まる（別に止める手続きは要らない）。
+
+シーンの記述に盤ごとの `covers`（天板の長方形の一覧）があれば、偽物は機体の真の位置
+（Gazebo）から先の位置を出し、先の円がカバーにかかれば `cover` を返します
+（`FAKE_ARM_COVER_GEOM=0` で切れます。回数の選び `FAKE_ARM_COVER_COUNT` とは
+どちらかが当たれば `cover`）。
 
 ### 何が起きるか
 
