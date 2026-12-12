@@ -634,10 +634,14 @@ def main():
             self.declare_parameter("fixed_yaw", 0.0)
             self.declare_parameter("ceiling_period_ms", 150)
             self.declare_parameter("ceiling_sensor_offset_m", 0.0)
+            for _name in RENDER_ERROR_PARAM_NAMES[:-1]:
+                self.declare_parameter(_name, 0.0)
+            self.declare_parameter("render_err_seed", 0)
             params = {k: self.get_parameter(k).value for k in (
                 "scene_dir", "frame_port", "camera_host", "lift_host", "pose_source",
                 "robot_entity", "fixed_x", "fixed_y", "fixed_yaw",
-                "ceiling_period_ms", "ceiling_sensor_offset_m")}
+                "ceiling_period_ms", "ceiling_sensor_offset_m",
+                *RENDER_ERROR_PARAM_NAMES)}
             if not params["scene_dir"]:
                 raise SystemExit("scene_dir が要る（生成器の出力）")
             self.core = SimRender(params, logger=self.get_logger())

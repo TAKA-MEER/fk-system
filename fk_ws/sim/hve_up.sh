@@ -32,6 +32,15 @@ FIXED_Y="${FIXED_Y:-2.5}"
 FIXED_YAW="${FIXED_YAW:-1.5708}"
 POSE_SOURCE="${POSE_SOURCE:-fixed}"
 ROBOT_ENTITY="${ROBOT_ENTITY:-th_robot}"
+# 描画の誤差（WP-SIM-18。既定 0 = 誤差なし）
+RENDER_LIFT_BIAS_MM="${RENDER_LIFT_BIAS_MM:-0}"
+RENDER_LIFT_NOISE_MM="${RENDER_LIFT_NOISE_MM:-0}"
+RENDER_CAM_PITCH_BIAS_DEG="${RENDER_CAM_PITCH_BIAS_DEG:-0}"
+RENDER_CAM_YAW_BIAS_DEG="${RENDER_CAM_YAW_BIAS_DEG:-0}"
+RENDER_CAM_ROLL_BIAS_DEG="${RENDER_CAM_ROLL_BIAS_DEG:-0}"
+RENDER_CAM_PITCH_NOISE_DEG="${RENDER_CAM_PITCH_NOISE_DEG:-0}"
+RENDER_CAM_YAW_NOISE_DEG="${RENDER_CAM_YAW_NOISE_DEG:-0}"
+RENDER_ERR_SEED="${RENDER_ERR_SEED:-0}"
 
 PIDS=()
 cleanup() {
@@ -82,7 +91,15 @@ python3 -m fk_sim.sim_render --ros-args \
   -p "lift_host:=127.0.0.1:$LIFT_PORT" \
   -p "pose_source:=$POSE_SOURCE" \
   -p "robot_entity:=$ROBOT_ENTITY" \
-  -p "fixed_x:=$FIXED_X" -p "fixed_y:=$FIXED_Y" -p "fixed_yaw:=$FIXED_YAW" &
+  -p "fixed_x:=$FIXED_X" -p "fixed_y:=$FIXED_Y" -p "fixed_yaw:=$FIXED_YAW" \
+  -p "render_lift_bias_mm:=$RENDER_LIFT_BIAS_MM" \
+  -p "render_lift_noise_mm:=$RENDER_LIFT_NOISE_MM" \
+  -p "render_cam_pitch_bias_deg:=$RENDER_CAM_PITCH_BIAS_DEG" \
+  -p "render_cam_yaw_bias_deg:=$RENDER_CAM_YAW_BIAS_DEG" \
+  -p "render_cam_roll_bias_deg:=$RENDER_CAM_ROLL_BIAS_DEG" \
+  -p "render_cam_pitch_noise_deg:=$RENDER_CAM_PITCH_NOISE_DEG" \
+  -p "render_cam_yaw_noise_deg:=$RENDER_CAM_YAW_NOISE_DEG" \
+  -p "render_err_seed:=$RENDER_ERR_SEED" &
 PIDS+=($!)
 wait_port 127.0.0.1 "$FRAME_PORT" 15
 

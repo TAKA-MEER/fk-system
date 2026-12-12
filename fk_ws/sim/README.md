@@ -29,6 +29,11 @@ bash fk_ws/sim/sim_up.sh <記述のパス>  # .yaml で終わるときは記述�
 | `FK_SIM_ARM` | 1 のとき腕ありの選び（WP-PANEL-02）。偽物のアームの制御器を `sim_fk` の中で起こして `mechanism_bypass: false`（`arm_ctl_host`／`arm_ctl_port` を偽物へ向ける）。既定 0 は腕なし（今までどおり `mechanism_bypass: true`） | 0 |
 | `FAKE_ARM_PC_PORT` | 偽物のアームの制御器（`fk_sim.fake_arm`）の `/ws/pc` の待ち受け（腕ありの選びのとき。hve の偽物・描画と重ならない） | 8930 |
 | `FAKE_ARM_MOVE_S`／`FAKE_ARM_PHASE_S`／`FAKE_ARM_LOWER_MM`／`FAKE_ARM_COVER_COUNT` | 偽物の値（起こす・格納にかかる秒・測定の段の秒・下げた量で止まる mm・最初の何回 `cover`）。腕ありの選びのときだけ使う | 1.0／0.3／100／0 |
+| `RENDER_LIFT_BIAS_MM` | 描くときに報告された昇降機の高さへ足す偏り（mm。WP-SIM-18） | 0 |
+| `RENDER_LIFT_NOISE_MM` | 描く高さの 1 枚ごとのばらつきの標準偏差（mm） | 0 |
+| `RENDER_CAM_PITCH_BIAS_DEG`／`RENDER_CAM_YAW_BIAS_DEG`／`RENDER_CAM_ROLL_BIAS_DEG` | ss の設定の取り付けの値へ描く側だけ足す固定のずれ（度。符号は ss の `camera_T` の定義どおり） | 0 |
+| `RENDER_CAM_PITCH_NOISE_DEG`／`RENDER_CAM_YAW_NOISE_DEG` | 描く向きの 1 枚ごとのばらつきの標準偏差（度） | 0 |
+| `RENDER_ERR_SEED` | ばらつきの乱数の種（同じ種なら同じ並び） | 0 |
 
 `ROS_DOMAIN_ID=78`・`network_mode: host`・FastDDS は UDP だけ（th の
 プロファイル）。`th_robot` コンテナには触らない。GPU は渡さない。
