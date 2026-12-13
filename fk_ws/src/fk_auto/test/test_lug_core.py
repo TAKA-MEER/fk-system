@@ -46,18 +46,158 @@ def test_lug_to_map_rotates_and_measures_distance():
 
 
 def test_merge_lugs_weighted_average_by_distance():
-    # 近い見え方（1 m）と遠い見え方（5 m）を合わせる。期待値は重み 1/σ² の加重平均。
+    # 距離方向に沿う見え方（1 m）と first_pose 不明の見え方（5 m）を合わせる。
+    # 位置は情報行列の合成、weight_sum と高さ・向きの重みは情報行列の trace。
     s1 = P.lug_sigma0_m + P.lug_sigma_k * 1.0 ** 2
     s5 = P.lug_sigma0_m + P.lug_sigma_k * 5.0 ** 2
-    w1, w5 = 1.0 / s1 ** 2, 1.0 / s5 ** 2
-    expected = (w1 * 1.0 + w5 * 1.04) / (w1 + w5)
+    w1 = 1.0 / s1 ** 2 + 1.0 / (P.lug_sigma_bearing0_m + P.lug_sigma_bearing_k * 1.0) ** 2
+    w5 = 2.0 / s5 ** 2  # 2 回目は first_pose が無いので等方
+    expected = (1.0 / s1 ** 2 * 1.0 + 1.0 / s5 ** 2 * 1.04) / (1.0 / s1 ** 2 + 1.0 / s5 ** 2)
     ledger = merge_lugs([], [MapLug(1.0, 0.0, distance_m=1.0)], P, first_pose=Pose(0, 0, 0))
     ledger = merge_lugs(ledger, [MapLug(1.04, 0.0, distance_m=5.0)], P)
     assert len(ledger) == 1
     assert abs(ledger[0].x - expected) < 1e-9
     assert ledger[0].count == 2
+    assert abs(ledger[0].weight_sum - (w1 + w5)) < 1e-6
     # 単純平均ではない
     assert abs(ledger[0].x - 1.02) > 0.005
+
+
+def _direct_observation_information(point, origin, distance, params=P):
+    """試験側で幾何から独立に計算する 2×2 情報行列。"""
+    sr = params.lug_sigma0_m + params.lug_sigma_k * distance ** 2
+    radial = 1.0 / sr ** 2
+    dx, dy = point[0] - origin[0], point[1] - origin[1]
+    norm = math.hypot(dx, dy)
+    if norm <= 0.001:
+        return radial, 0.0, radial
+    ux, uy = dx / norm, dy / norm
+    sb = params.lug_sigma_bearing0_m + params.lug_sigma_bearing_k * distance
+    bearing = 1.0 / sb ** 2
+    return (radial * ux ** 2 + bearing * uy ** 2,
+            (radial - bearing) * ux * uy,
+            radial * uy ** 2 + bearing * ux ** 2)
+
+
+def _direct_inverse(matrix):
+    xx, xy, yy = matrix
+    det = xx * yy - xy ** 2
+    return yy / det, -xy / det, xx / det
+
+
+def _direct_matvec(matrix, vector):
+    xx, xy, yy = matrix
+    return xx * vector[0] + xy * vector[1], xy * vector[0] + yy * vector[1]
+
+
+def test_merge_lugs_different_view_directions_cancel_range_error():
+    # 真値 (3,0)。両方の見え方は d=3 として与え、別方位の距離方向誤差 +0.2 m を含む。
+    obs = [((3.2, 0.0), (0.0, 0.0)), ((3.0, 0.2), (3.0, -3.0))]
+    info = [_direct_observation_information(pt, origin, 3.0) for pt, origin in obs]
+    total = tuple(sum(m[i] for m in info) for i in range(3))
+    rhs = [0.0, 0.0]
+    for (x, y), matrix in zip((o[0] for o in obs), info):
+        bx, by = _direct_matvec(matrix, (x, y))
+        rhs[0] += bx
+        rhs[1] += by
+    cxx, cxy, cyy = _direct_inverse(total)
+    expected = (cxx * rhs[0] + cxy * rhs[1], cxy * rhs[0] + cyy * rhs[1])
+    ledger = merge_lugs([], [MapLug(3.2, 0.0, distance_m=3.0)], P, first_pose=Pose(0, 0, 0))
+    ledger = merge_lugs(ledger, [MapLug(3.0, 0.2, distance_m=3.0)], P, first_pose=Pose(3, -3, 0))
+    assert len(ledger) == 1 and ledger[0].count == 2
+    assert math.dist((ledger[0].x, ledger[0].y), (3.0, 0.0)) < 0.03
+    old_round_error = math.dist((3.1, 0.1), (3.0, 0.0))
+    actual_error = math.dist((ledger[0].x, ledger[0].y), (3.0, 0.0))
+    assert math.dist((ledger[0].x, ledger[0].y), expected) < 1e-9
+    assert old_round_error - actual_error >= 0.1
+
+
+def test_merge_lugs_same_range_direction_keeps_range_error():
+    first = Pose(0.0, 0.0, 0.0)
+    ledger = merge_lugs([], [MapLug(3.2, 0.0, distance_m=3.0)], P, first_pose=first)
+    ledger = merge_lugs(ledger, [MapLug(3.2, 0.0, distance_m=3.0)], P, first_pose=first)
+    assert len(ledger) == 1 and ledger[0].count == 2
+    assert math.dist((ledger[0].x, ledger[0].y), (3.2, 0.0)) < 0.01
+
+
+def test_merge_lugs_anisotropic_match_range_but_not_bearing():
+    seed = merge_lugs([], [MapLug(3.0, 0.0, distance_m=3.0)], P, first_pose=Pose(0, 0, 0))
+    radial = merge_lugs(seed, [MapLug(3.25, 0.0, distance_m=3.25)], P, first_pose=Pose(0, 0, 0))
+    bearing = merge_lugs(seed, [MapLug(3.0, 0.15, distance_m=3.0)], P, first_pose=Pose(0, 0, 0))
+    # 0.10 m 方位差は C_obs を足すと閾値内だが、台帳共分散だけでは閾値外。
+    bearing_near = merge_lugs(seed, [MapLug(3.0, 0.10, distance_m=3.0)], P, first_pose=Pose(0, 0, 0))
+    assert len(radial) == 1 and radial[0].count == 2
+    assert len(bearing) == 2
+    assert len(bearing_near) == 1 and bearing_near[0].count == 2
+    ledger_cov = _direct_inverse(_direct_observation_information((3.0, 0.0), (0.0, 0.0), 3.0))
+    obs_near = _direct_observation_information((3.0, 0.10), (0.0, 0.0), 3.0)
+    obs_near_cov = _direct_inverse(obs_near)
+    near_s_yy = ledger_cov[2] + obs_near_cov[2] + P.lug_cov_floor_m ** 2
+    assert 0.10 ** 2 / near_s_yy < P.lug_merge_chi2
+    assert 0.10 ** 2 / (ledger_cov[2] + P.lug_cov_floor_m ** 2) > P.lug_merge_chi2
+    obs = _direct_observation_information((3.25, 0.0), (0.0, 0.0), 3.25)
+    obs_cov = _direct_inverse(obs)
+    s = (ledger_cov[0] + obs_cov[0] + P.lug_cov_floor_m ** 2,
+         ledger_cov[1] + obs_cov[1], ledger_cov[2] + obs_cov[2] + P.lug_cov_floor_m ** 2)
+    q = _direct_inverse(s)
+    assert q[0] * 0.25 ** 2 <= P.lug_merge_chi2
+    obs_b = _direct_observation_information((3.0, 0.15), (0.0, 0.0), 3.0)
+    cb = _direct_inverse(obs_b)
+    sb = (ledger_cov[0] + cb[0] + P.lug_cov_floor_m ** 2,
+          ledger_cov[1] + cb[1], ledger_cov[2] + cb[2] + P.lug_cov_floor_m ** 2)
+    qb = _direct_inverse(sb)
+    assert qb[2] * 0.15 ** 2 > P.lug_merge_chi2
+
+
+def test_merge_lugs_covariance_floor_prevents_overconfident_split():
+    repeated = [MapLug(1.0, 0.0, distance_m=1.0) for _ in range(20)]
+    ledger = merge_lugs([], repeated, P, first_pose=Pose(0, 0, 0))
+    near = merge_lugs(ledger, [MapLug(1.0, 0.04, distance_m=1.0)], P,
+                      first_pose=Pose(0, 0, 0))
+    no_floor = merge_lugs(ledger, [MapLug(1.0, 0.04, distance_m=1.0)],
+                          Params(lug_cov_floor_m=0.0), first_pose=Pose(0, 0, 0))
+    assert len(near) == 1 and near[0].count == 21
+    assert len(no_floor) == 2
+    ledger_info = tuple(20.0 * v for v in _direct_observation_information((1.0, 0.0), (0, 0), 1.0))
+    ledger_cov = _direct_inverse(ledger_info)
+    obs_cov = _direct_inverse(_direct_observation_information((1.0, 0.04), (0, 0), 1.0))
+    with_floor = ledger_cov[2] + obs_cov[2] + P.lug_cov_floor_m ** 2
+    without_floor = ledger_cov[2] + obs_cov[2]
+    assert 0.04 ** 2 / with_floor < P.lug_merge_chi2
+    assert 0.04 ** 2 / without_floor > P.lug_merge_chi2
+
+
+def test_merge_lugs_legacy_isotropic_ledger_is_upgraded():
+    legacy = LedgerLug(1.0, 0.0, None, 100.0, 1, Pose(0, 0, 0))
+    merged = merge_lugs([legacy], [MapLug(1.02, 0.0, distance_m=1.0)], P, Pose(0, 0, 0))
+    assert len(merged) == 1
+    assert 1.0 < merged[0].x < 1.02
+    assert merged[0].weight_sum > legacy.weight_sum
+    assert merged[0].info_xx is not None and merged[0].info_yy is not None
+
+
+def test_merge_lugs_seam_yaw_filter_precedes_mahalanobis_match():
+    pose = Pose(0, 0, 0)
+    seam = [MapLug(2.0, 0.0, distance_m=2.0, ring_yaw_rad=_deg(0), ring_yaw_std_deg=8),
+            MapLug(2.0, 0.05, distance_m=2.0, ring_yaw_rad=_deg(40), ring_yaw_std_deg=8)]
+    ledger = merge_lugs([], seam, P, pose)
+    assert len(ledger) == 2
+    cov_l = _direct_inverse(_direct_observation_information((2.0, 0.0), (0, 0), 2.0))
+    cov_o = _direct_inverse(_direct_observation_information((2.0, 0.05), (0, 0), 2.0))
+    s = (cov_l[0] + cov_o[0] + P.lug_cov_floor_m ** 2, cov_l[1] + cov_o[1],
+         cov_l[2] + cov_o[2] + P.lug_cov_floor_m ** 2)
+    q = _direct_inverse(s)
+    assert q[2] * 0.05 ** 2 < P.lug_merge_chi2  # 距離判定だけならまとめる範囲
+
+
+def test_merge_lugs_missing_or_coincident_first_pose_uses_isotropic_fallback():
+    same = MapLug(1.0, 2.0, distance_m=1.0)
+    for pose in (None, Pose(1.0005, 2.0, 0.0)):
+        ledger = merge_lugs([], [same], P, first_pose=pose)
+        ledger = merge_lugs(ledger, [same], P, first_pose=pose)
+        assert len(ledger) == 1 and ledger[0].count == 2
+        assert abs(ledger[0].info_xy) < 1e-9
+        assert abs(ledger[0].info_xx - ledger[0].info_yy) < 1e-9
 
 
 def test_merge_lugs_same_lug_from_two_poses_is_one():
@@ -942,7 +1082,7 @@ def test_merge_always_boundary():
 def test_merge_nearest_candidate_wins_regardless_of_ledger_order():
     # 新しい金具から 8 mm の A と 45 mm の B が両方まとまりうるとき（B との向きの差 5°）、
     # 台帳の順にかかわらず近い A にまとまり、B の位置は動かない（WP-AUTO-40 差し戻し）
-    w = core._lug_weight(1.0, P)
+    w = 2.0 / (P.lug_sigma0_m + P.lug_sigma_k) ** 2
     pose = Pose(-1, 0, 0)
     lug_a = LedgerLug(0.008, 0.0, None, w, 1, pose, _deg(80), 3.0)
     lug_b = LedgerLug(0.045, 0.0, None, w, 1, pose, _deg(30), 3.0)
@@ -954,6 +1094,17 @@ def test_merge_nearest_candidate_wins_regardless_of_ledger_order():
         merged_a = [l for l in out if l.count == 2]
         assert len(unchanged_b) == 1, out
         assert len(merged_a) == 1 and merged_a[0].x < 0.008, out
+
+
+def test_merge_candidate_uses_smallest_mahalanobis_not_euclidean_distance():
+    # A は 70 mm と近いが強い情報で不確かさが小さく、B は 150 mm 遠くても不確かさが大きい。
+    # どちらも候補閾値内だが、d² が小さい B にまとめる。
+    pose = Pose(0, 0, 0)
+    a = LedgerLug(1.07, 0.0, None, 10000.0, 1, pose)
+    b = LedgerLug(1.15, 0.0, None, 0.1, 1, pose)
+    result = merge_lugs([a, b], [MapLug(1.0, 0.0, distance_m=1.0)], P, pose)
+    assert len(result) == 2
+    assert result[0].count == 1 and result[1].count == 2
 
 
 def test_merge_yaw_diff_compared_to_k_times_combined_std():
@@ -1019,12 +1170,24 @@ def test_merge_yaw_mean_weighted_period():
 def test_merge_yaw_params_defaults_and_yaml():
     assert Params().lug_merge_yaw_k == 2.0
     assert Params().lug_merge_always_m == 0.02
+    assert Params().lug_merge_m == 0.5
+    assert Params().lug_merge_chi2 == 9.0
+    assert Params().lug_cov_floor_m == 0.015
+    assert Params().lug_sigma_k == 0.012
+    assert Params().lug_sigma_bearing0_m == 0.005
+    assert Params().lug_sigma_bearing_k == 0.006
     import os
     here = os.path.dirname(__file__)
     yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
     text = open(yml, encoding="utf-8").read()
     assert "    lug_merge_yaw_k: 2.0\n" in text
     assert "    lug_merge_always_m: 0.02\n" in text
+    assert "    lug_merge_m: 0.5\n" in text
+    assert "    lug_merge_chi2: 9.0\n" in text
+    assert "    lug_cov_floor_m: 0.015\n" in text
+    assert "    lug_sigma_k: 0.012\n" in text
+    assert "    lug_sigma_bearing0_m: 0.005\n" in text
+    assert "    lug_sigma_bearing_k: 0.006\n" in text
 
 
 def _scene38_ledger(ring_yaw):
