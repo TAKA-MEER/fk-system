@@ -85,6 +85,8 @@ class Params:
     # 既定で金具の道のみ。自律測定は ss の矩形を使わない）
     lug_conf_min: float = 0.5
     lug_merge_m: float = 0.08
+    lug_merge_yaw_deg: float = 15.0
+    lug_merge_yaw_std_max_deg: float = 10.0
     lug_sigma0_m: float = 0.01
     lug_sigma_k: float = 0.001
     lug_line_tol_m: float = 0.05
@@ -204,11 +206,15 @@ class SsLug:
     """ss の吊り金具（拾った吊り金具ごと。依頼した時点の機体基準。前が x・左が y）。
 
     height_m はリングの高さ（無ければ None）。conf は確からしさ。
+    ring_yaw_rad はリング面の向き（機体基準・[0, π)・180° 周期。読めなければ None）
+    とそのばらつきの見積もり（度。読めなければ None）。
     """
     x_m: float
     y_m: float
     height_m: Optional[float] = None
     conf: float = 0.0
+    ring_yaw_rad: Optional[float] = None
+    ring_yaw_std_deg: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +225,8 @@ class MapLug:
     height_m: Optional[float] = None
     conf: float = 0.0
     distance_m: float = 0.0      # 依頼した時点の機体の中心からの水平の距離
+    ring_yaw_rad: Optional[float] = None       # リング面の向き（地図の座標・[0, π)）
+    ring_yaw_std_deg: Optional[float] = None   # そのばらつきの見積もり（度）
 
 
 @dataclass
@@ -233,6 +241,8 @@ class LedgerLug:
     weight_sum: float = 0.0
     count: int = 0
     first_pose: Optional[Pose] = None
+    ring_yaw_rad: Optional[float] = None       # リング面の向き（地図の座標・[0, π)）
+    ring_yaw_std_deg: Optional[float] = None   # まとめた向きのばらつきの見積もり（度）
 
 
 @dataclass(frozen=True)
@@ -649,16 +659,37 @@ def panel_raise_mm(panel: Panel, params: Optional[Params] = None) -> float:
 # lug_to_map・merge_lugs・estimate_panels（§2.9・§3）
 # ---------------------------------------------------------------------------
 
+def _fold_pi(a: float) -> float:
+    """角度を 180° 周期で [0, π) に畳む（リング面の向き用）。"""
+    return a % math.pi
+
+
+def _yaw_diff_pi(a: float, b: float) -> float:
+    """180° 周期の向きどうしの最小の差（絶対値。0〜π/2）。"""
+    d = (a - b) % math.pi
+    return min(d, math.pi - d)
+
+
+def _yaw_mean_pi(a: float, wa: float, b: float, wb: float) -> float:
+    """180° 周期の向きの重みつき平均（角度を 2 倍して平均し、半分にして [0, π) に戻す）。"""
+    x = wa * math.cos(2.0 * a) + wb * math.cos(2.0 * b)
+    y = wa * math.sin(2.0 * a) + wb * math.sin(2.0 * b)
+    return _fold_pi(0.5 * math.atan2(y, x))
+
+
 def lug_to_map(lug: SsLug, request_pose: Pose) -> MapLug:
     """ss の金具（依頼した時点の機体基準）を、依頼した時点の自己位置で地図の座標に直す。
 
     あわせて機体の中心からの水平の距離を添える（重みの分母になる）。
+    リング面の向きにも機体の向きを足し、π で畳んで [0, π) にする。
     """
     c, s = math.cos(request_pose.yaw), math.sin(request_pose.yaw)
+    yaw = None if lug.ring_yaw_rad is None else _fold_pi(lug.ring_yaw_rad + request_pose.yaw)
     return MapLug(x=request_pose.x + c * lug.x_m - s * lug.y_m,
                   y=request_pose.y + s * lug.x_m + c * lug.y_m,
                   height_m=lug.height_m, conf=lug.conf,
-                  distance_m=math.hypot(lug.x_m, lug.y_m))
+                  distance_m=math.hypot(lug.x_m, lug.y_m),
+                  ring_yaw_rad=yaw, ring_yaw_std_deg=lug.ring_yaw_std_deg)
 
 
 def _lug_weight(distance_m: float, p: Params) -> float:
@@ -674,19 +705,47 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
     位置を遠くから見たものほど軽くした加重平均に直す（重み = 1/σ²、σ = lug_sigma0_m +
     lug_sigma_k × d²）。無ければ足す。金具ごとに重みの合計・見えた回数・最初に見えたときの
     機体の位置を持つ。高さは重み付き平均（無い見え方が混ざるときは None のまま残す）。
+
+    リング面の向きも見る（WP-AUTO-38。DetailedDesign-auto.md §2.9 の「まとめ方」）:
+    新しい金具と台帳の金具の両方に向きがあり、両方のばらつきが
+    lug_merge_yaw_std_max_deg 以下のときだけ、向きの差（180° 周期で最小の差）が
+    lug_merge_yaw_deg を超えたら同じ金具にしない。それ以外は距離だけで見る。
+    まとめた向きは位置と同じ重みで 180° 周期の平均にする。台帳のばらつきは、
+    分散を重みつき平均した値の平方根（無い側があるときは有る側の値をそのまま使う）。
     """
-    out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
+    yaw_max_rad = math.radians(params.lug_merge_yaw_deg)
+    std_max_deg = params.lug_merge_yaw_std_max_deg
+    out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose,
+                     l.ring_yaw_rad, l.ring_yaw_std_deg) for l in ledger]
     for nl in new_lugs:
         w = _lug_weight(nl.distance_m, params)
         hit = None
         for l in out:
-            if math.hypot(l.x - nl.x, l.y - nl.y) <= params.lug_merge_m:
-                hit = l
-                break
+            if math.hypot(l.x - nl.x, l.y - nl.y) > params.lug_merge_m:
+                continue
+            if (l.ring_yaw_rad is not None and nl.ring_yaw_rad is not None
+                    and l.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None
+                    and l.ring_yaw_std_deg <= std_max_deg and nl.ring_yaw_std_deg <= std_max_deg
+                    and _yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad) > yaw_max_rad):
+                continue    # 近いが向きが違う金具（継ぎ目をはさむ隣の金具）とはまとめない
+            hit = l
+            break
         if hit is None:
-            out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose))
+            out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose,
+                                 nl.ring_yaw_rad, nl.ring_yaw_std_deg))
         else:
             total = hit.weight_sum + w
+            if hit.ring_yaw_rad is not None and nl.ring_yaw_rad is not None:
+                hit.ring_yaw_rad = _yaw_mean_pi(hit.ring_yaw_rad, hit.weight_sum,
+                                                nl.ring_yaw_rad, w)
+            elif hit.ring_yaw_rad is None:
+                hit.ring_yaw_rad = nl.ring_yaw_rad
+            if hit.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None:
+                hit.ring_yaw_std_deg = math.sqrt(
+                    (hit.weight_sum * hit.ring_yaw_std_deg ** 2
+                     + w * nl.ring_yaw_std_deg ** 2) / total)
+            elif hit.ring_yaw_std_deg is None:
+                hit.ring_yaw_std_deg = nl.ring_yaw_std_deg
             hit.x = (hit.x * hit.weight_sum + nl.x * w) / total
             hit.y = (hit.y * hit.weight_sum + nl.y * w) / total
             if hit.height_m is not None and nl.height_m is not None:

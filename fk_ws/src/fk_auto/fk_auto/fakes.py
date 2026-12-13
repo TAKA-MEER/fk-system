@@ -1263,7 +1263,7 @@ def facing_ss_rect(world_x: float, world_y: float, front_yaw: float, width_m: fl
 def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=None,
                         bias_k=0.0, bias_dir=(1.0, 0.0), false_lugs=(), with_height=True,
                         conf=0.9, front_inset_m=0.135, side_inset_m=0.025, height_m=2.39, pos_std_m=0.02,
-                        yaw_std_deg=1.0, reason="completed"):
+                        yaw_std_deg=1.0, reason="completed", ring_yaw=True, ring_yaw_std_deg=1.0):
     """場面の盤の四隅の金具から、依頼した時点の機体から見えるものを機体基準で返す responder。
 
     pose_provider は依頼のたびに呼ばれる、依頼した時点の機体の位置（core.Pose）。
@@ -1277,6 +1277,9 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
       中心からの水平の距離。距離に比例して大きくなるずれ。重みの試験に使う）。
     - false_lugs: (x, y) の一覧。盤でない物の上の偽の金具（高さなし）。
     - with_height: 高さの欄を返さない場面は False（None で返す）。
+    - ring_yaw: リング面の向きを返すか。実物の取付規則でリング面は盤の中心を通るので、
+      金具から盤の中心への向きを [0, π) で返し、依頼した時点の機体の座標に直す。
+      返さない場面は False（None で返す）。ring_yaw_std_deg はそのばらつき（度）。
     """
     def _to_body(pose, wx, wy):
         dx, dy = wx - pose.x, wy - pose.y
@@ -1313,7 +1316,12 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
                 if bias_k:
                     bx += bias_dir[0] * bias_k * dist * dist
                     by += bias_dir[1] * bias_k * dist * dist
-                lugs.append(core.SsLug(bx, by, height_m if with_height else None, conf))
+                yaw = None
+                if ring_yaw:
+                    world_yaw = math.atan2(cy - wy, cx - wx)
+                    yaw = (world_yaw - pose.yaw) % math.pi
+                lugs.append(core.SsLug(bx, by, height_m if with_height else None, conf,
+                                       yaw, ring_yaw_std_deg if ring_yaw else None))
             # 矩形は今までどおり返す
             rect = facing_ss_rect(cx, cy, fyaw, w, d, pose, pos_std_m=pos_std_m,
                                   yaw_std_deg=yaw_std_deg)
