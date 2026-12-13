@@ -753,11 +753,11 @@ def test_goto_arrives_and_status_is_recorded():
         threading.Thread(target=cam_loop, daemon=True).start()
         import json as _json
         def going_up():
-            # target は hve の偽物の上端（LIFT_TOP_MM=1145）以内でなければならない
-            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-24 で 1145 に定めた）
-            port.goto(1100.0)
+            # target は hve の偽物の上端（LIFT_TOP_MM=845）以内でなければならない
+            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-26 で 845 に定めた）
+            port.goto(840.0)
             st = port.status()
-            return st is not None and st.height_mm is not None and st.height_mm >= 1050.0
+            return st is not None and st.height_mm is not None and st.height_mm >= 800.0
         assert _wait_until(going_up, timeout_s=25), "goto で上がらない"
         assert _wait_until(lambda: port.goto_status() == "ARRIVED", timeout_s=5), \
             "ARRIVED が goto_status() に出ない"
