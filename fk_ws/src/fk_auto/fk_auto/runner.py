@@ -767,7 +767,9 @@ class Runner:
         self._diag("ss_result", job=job_kind, panel_id=self._cur, side=self._cur_side,
                    reason=res.reason,
                    req_pose={"x": req.x, "y": req.y, "yaw": req.yaw},
-                   lugs=[{"x_m": l.x_m, "y_m": l.y_m, "height_m": l.height_m, "conf": l.conf}
+                   lugs=[{"x_m": l.x_m, "y_m": l.y_m, "height_m": l.height_m, "conf": l.conf,
+                            "ring_yaw_rad": l.ring_yaw_rad,
+                            "ring_yaw_std_deg": l.ring_yaw_std_deg}
                          for l in res.lugs])
 
     def _diag_estimate(self, phase: str, ledger, prev, panels, grid, error: str = "") -> None:
