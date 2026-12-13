@@ -956,12 +956,45 @@ def test_merge_nearest_candidate_wins_regardless_of_ledger_order():
         assert len(merged_a) == 1 and merged_a[0].x < 0.008, out
 
 
-def test_merge_large_std_yaw_not_compared():
-    # ばらつきが 10° を超える向きは比べない。向きが 40° 違っても距離だけでまとまる
-    for ledger_std, new_std in ((20.0, 1.0), (1.0, 20.0), (20.0, 20.0)):
-        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, ledger_std)], P,
+def test_merge_yaw_diff_compared_to_k_times_combined_std():
+    # 向きの差が lug_merge_yaw_k（2.0）× hypot(ばらつき 1, ばらつき 2) を超えたら分かれる（WP-AUTO-41）
+    # 両方のばらつき 8° なら閾値は 2.0 × 11.3 = 22.6°。距離は 50 mm（向きを見る範囲）
+    for diff, expected in ((25, 2), (20, 1)):
+        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=8.0)], P,
                             first_pose=Pose(-1, 0, 0))
-        ledger = merge_lugs(ledger, [_map_lug(0.0, 0.0, 60, new_std)], P)
+        ledger = merge_lugs(ledger, [_map_lug(0.05, 0.0, 20 + diff, std_deg=8.0)], P)
+        assert len(ledger) == expected, diff
+
+
+def test_merge_yaw_k_scales_with_std_instead_of_fixed_limit():
+    # ばらつき 2° なら閾値 5.7° で差 25° は分かれる（昔の固定 15° のときはまとめていた側）
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=2.0)], P,
+                        first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.05, 0.0, 45, std_deg=2.0)], P)
+    assert len(ledger) == 2
+    # ばらつき 20° なら閾値 56.6° で差 40° はまとまる（昔のばらつきの上限 10° では比べない側）
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=20.0)], P,
+                        first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.05, 0.0, 60, std_deg=20.0)], P)
+    assert len(ledger) == 1
+
+
+def test_merge_yaw_k_uses_both_stds():
+    # 閾値は hypot(ばらつき 1, ばらつき 2)。片方だけの 2.0 × 2 = 4° ではないので、
+    # どちらか一方だけが大きくても（2° と 20°）差 30° はまとまる
+    for ledger_std, new_std in ((2.0, 20.0), (20.0, 2.0)):
+        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=ledger_std)], P,
+                            first_pose=Pose(-1, 0, 0))
+        ledger = merge_lugs(ledger, [_map_lug(0.05, 0.0, 50, std_deg=new_std)], P)
+        assert len(ledger) == 1, (ledger_std, new_std)
+
+
+def test_merge_missing_std_volatility_ignores_yaw_diff():
+    # どちらか一方にばらつきが無い（None）ときは向きを見ず距離だけでまとめる（WP-AUTO-41）
+    for ledger_std, new_std in ((None, 3.0), (3.0, None), (None, None)):
+        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=ledger_std)], P,
+                            first_pose=Pose(-1, 0, 0))
+        ledger = merge_lugs(ledger, [_map_lug(0.05, 0.0, 80, std_deg=new_std)], P)
         assert len(ledger) == 1, (ledger_std, new_std)
 
 
@@ -984,15 +1017,13 @@ def test_merge_yaw_mean_weighted_period():
 
 
 def test_merge_yaw_params_defaults_and_yaml():
-    assert Params().lug_merge_yaw_deg == 15.0
-    assert Params().lug_merge_yaw_std_max_deg == 10.0
+    assert Params().lug_merge_yaw_k == 2.0
     assert Params().lug_merge_always_m == 0.02
     import os
     here = os.path.dirname(__file__)
     yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
     text = open(yml, encoding="utf-8").read()
-    assert "    lug_merge_yaw_deg: 15.0\n" in text
-    assert "    lug_merge_yaw_std_max_deg: 10.0\n" in text
+    assert "    lug_merge_yaw_k: 2.0\n" in text
     assert "    lug_merge_always_m: 0.02\n" in text
 
 

@@ -85,8 +85,7 @@ class Params:
     # 既定で金具の道のみ。自律測定は ss の矩形を使わない）
     lug_conf_min: float = 0.5
     lug_merge_m: float = 0.08
-    lug_merge_yaw_deg: float = 15.0
-    lug_merge_yaw_std_max_deg: float = 10.0
+    lug_merge_yaw_k: float = 2.0
     lug_merge_always_m: float = 0.02
     lug_sigma0_m: float = 0.01
     lug_sigma_k: float = 0.001
@@ -707,17 +706,15 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
     lug_sigma_k × d²）。無ければ足す。金具ごとに重みの合計・見えた回数・最初に見えたときの
     機体の位置を持つ。高さは重み付き平均（無い見え方が混ざるときは None のまま残す）。
 
-    リング面の向きも見る（WP-AUTO-38。DetailedDesign-auto.md §2.9 の「まとめ方」）:
-    新しい金具と台帳の金具の両方に向きがあり、両方のばらつきが
-    lug_merge_yaw_std_max_deg 以下のときだけ、向きの差（180° 周期で最小の差）が
-    lug_merge_yaw_deg を超えたら同じ金具にしない。それ以外は距離だけで見る。
+    リング面の向きも見る（WP-AUTO-41。DetailedDesign-auto.md §2.9 の「まとめ方」）:
+    新しい金具と台帳の金具の両方に向きとばらつきがあるとき、向きの差（180° 周期で最小の差）が
+    lug_merge_yaw_k × hypot(2 つのばらつき) を超えたら同じ金具にしない。ばらつきは度なので、
+    向きの差も度に変換して比べる。それ以外は距離だけで見る。
     ただし距離が lug_merge_always_m 以内なら向きの条件を見ずに同じ金具とする（WP-AUTO-40）。
     条件を満たす候補が複数あるときは、距離が最も近いものを選ぶ（台帳の順には寄らない）。
     まとめた向きは位置と同じ重みで 180° 周期の平均にする。台帳のばらつきは、
     分散を重みつき平均した値の平方根（無い側があるときは有る側の値をそのまま使う）。
     """
-    yaw_max_rad = math.radians(params.lug_merge_yaw_deg)
-    std_max_deg = params.lug_merge_yaw_std_max_deg
     out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose,
                      l.ring_yaw_rad, l.ring_yaw_std_deg) for l in ledger]
     for nl in new_lugs:
@@ -731,8 +728,8 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
             if (dist_m > params.lug_merge_always_m
                     and l.ring_yaw_rad is not None and nl.ring_yaw_rad is not None
                     and l.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None
-                    and l.ring_yaw_std_deg <= std_max_deg and nl.ring_yaw_std_deg <= std_max_deg
-                    and _yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad) > yaw_max_rad):
+                    and math.degrees(_yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad))
+                    > params.lug_merge_yaw_k * math.hypot(l.ring_yaw_std_deg, nl.ring_yaw_std_deg)):
                 continue    # 近いが向きが違う金具（継ぎ目をはさむ隣の金具）とはまとめない
             if dist_m < hit_dist_m:
                 hit = l

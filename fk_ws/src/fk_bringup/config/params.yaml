@@ -55,8 +55,7 @@ auto_runner:
     map_occupied_min: 1
     lug_conf_min: 0.5
     lug_merge_m: 0.08
-    lug_merge_yaw_deg: 15.0
-    lug_merge_yaw_std_max_deg: 10.0
+    lug_merge_yaw_k: 2.0
     lug_merge_always_m: 0.02
     lug_sigma0_m: 0.01
     lug_sigma_k: 0.001
