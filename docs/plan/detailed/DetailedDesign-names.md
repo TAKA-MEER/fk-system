@@ -175,11 +175,15 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `row_yaw_tol_rad` | rad | 0.17 | 暫定（約 10°。同じ列とみなす正面の向きの差） |
 | `lug_layout` | — | `false` | 2026-12-02（[-auto.md](DetailedDesign-auto.md) §2.9。`true` で ss の金具から盤を推定する。ss が金具を返す版が入ったら既定を `true` にし、この設定ごと消す） |
 | `lug_conf_min` | — | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた） |
-| `lug_merge_m` | m | 0.08 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。別の場所から見た同じ金具の差は 5 cm 以内だった） |
+| `lug_merge_m` | m | 0.5 | 2026-12-14 改める（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9。同じ金具の候補にする丸い範囲。以前は 0.08 で同じ金具かどうかを決めていたが、決めるのは `lug_merge_chi2` に移した。距離の方向の誤差は 2 倍の誤差で 30 cm 近くになるため広げた） |
 | `lug_merge_always_m` | m | 0.02 | 2026-12-13（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-40`。sim で同じ金具の位置の差は 12 mm 以内、継ぎ目の 2 個は 35 mm 以上だった） |
 | `lug_merge_yaw_k` | — | 2.0 | 2026-12-13 ユーザー決定（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-41`。向きの差をこの倍数 × hypot(2 つのばらつき) と比べる。`lug_merge_yaw_deg`・`lug_merge_yaw_std_max_deg` はこれで使わなくなる） |
+| `lug_merge_chi2` | — | 9.0 | 2026-12-14（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。マハラノビス距離の 2 乗の上限〈3σ〉） |
+| `lug_cov_floor_m` | m | 0.015 | 2026-12-14（`WP-AUTO-44`。同。比べるときに台帳の共分散の各軸に足す σ。無いと誤差なしの sim で同じ金具が 17 組に分かれた） |
 | `lug_sigma0_m` | m | 0.01 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。金具の位置の重みの σ の距離によらない分。sim で近くの誤差が約 1 cm） |
-| `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
+| `lug_sigma_k` | 1/m | 0.012 | 2026-12-14 改める（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9 の「重み」。距離の方向の σ の d² の係数。sim に見下ろしの角 0.5°・昇降機 20 mm の誤差を入れたとき、距離の方向の誤差は 3 m で中央値 6 cm・4 m で 12 cm だった。以前は向きを分けない σ で 0.001） |
+| `lug_sigma_bearing0_m` | m | 0.005 | 2026-12-14（`WP-AUTO-44`。同。方位の方向の σ の距離によらない分） |
+| `lug_sigma_bearing_k` | — | 0.006 | 2026-12-14（`WP-AUTO-44`。同。方位の方向の σ の d の係数。同じ誤差で方位の方向の誤差は 1〜4 m で中央値 1〜2 cm だった） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
 | `lug_line_gap_max_m` | m | 2.0 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線に沿って隣り合う金具の間がこれを超えたら線を切る。列の金具の間は 1.5 m ほどまで） |
 | `lug_face_support_min` | 割合 | 0.6 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線の金具のうち、外向きに `lug_face_max_m` 以内に塞がったマスがあるものの割合の下限） |
