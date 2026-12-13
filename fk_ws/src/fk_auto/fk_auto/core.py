@@ -712,6 +712,7 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
     lug_merge_yaw_std_max_deg 以下のときだけ、向きの差（180° 周期で最小の差）が
     lug_merge_yaw_deg を超えたら同じ金具にしない。それ以外は距離だけで見る。
     ただし距離が lug_merge_always_m 以内なら向きの条件を見ずに同じ金具とする（WP-AUTO-40）。
+    条件を満たす候補が複数あるときは、距離が最も近いものを選ぶ（台帳の順には寄らない）。
     まとめた向きは位置と同じ重みで 180° 周期の平均にする。台帳のばらつきは、
     分散を重みつき平均した値の平方根（無い側があるときは有る側の値をそのまま使う）。
     """
@@ -722,6 +723,7 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
     for nl in new_lugs:
         w = _lug_weight(nl.distance_m, params)
         hit = None
+        hit_dist_m = math.inf
         for l in out:
             dist_m = math.hypot(l.x - nl.x, l.y - nl.y)
             if dist_m > params.lug_merge_m:
@@ -732,8 +734,9 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
                     and l.ring_yaw_std_deg <= std_max_deg and nl.ring_yaw_std_deg <= std_max_deg
                     and _yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad) > yaw_max_rad):
                 continue    # 近いが向きが違う金具（継ぎ目をはさむ隣の金具）とはまとめない
-            hit = l
-            break
+            if dist_m < hit_dist_m:
+                hit = l
+                hit_dist_m = dist_m
         if hit is None:
             out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose,
                                  nl.ring_yaw_rad, nl.ring_yaw_std_deg))
