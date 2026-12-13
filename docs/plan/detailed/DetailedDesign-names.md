@@ -206,7 +206,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `explore_row_end_m` | m | 0.6 | 暫定（2026-12-09。同。列の端から最初の点までの、列に沿った距離） |
 | `explore_row_step_m` | m | 0.5 | 暫定（2026-12-09。同。列の端の先に並べる点の間隔） |
 | `explore_row_range_m` | m | 3.0 | 暫定（2026-12-09。同。列の端から最も遠い点までの、列に沿った距離の上限） |
-| `panel_raise_margin_mm` | mm | 200.0 | spec（仮）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。「十分に上げる」の余裕） |
+| `panel_raise_margin_mm` | mm | 40.0 | spec（仮）（2026-12-13 に 200 から。昇降機の上端 845 mm に収める。2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。「十分に上げる」の余裕） |
 | `panel_cover_height_mm` | mm | 150.0 | spec（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。排気口のカバーの高さ） |
 | `arm_bottom_at_lift_bottom_mm` | mm | 1700.0 | 暫定（腕の取り付けが未定。実機で決める）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。昇降機が下端にあるときの、起こした腕の下端の床からの高さ） |
 | `panel_align_tol_m` | m | 0.03 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。中心線からのずれをこれ以下なら直さない） |
