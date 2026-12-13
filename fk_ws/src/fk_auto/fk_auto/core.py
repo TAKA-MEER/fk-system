@@ -1431,23 +1431,25 @@ def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset(),
 
 
 def _pairs_on_line_filtered(line: _LugLine, counterparts: Sequence[LedgerLug],
-                            p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
-    """2 面を混ぜた対を捨て、ほかの分け方を探し直す（段 3）。
+                            grid: Grid, p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
+    """盤と盤の間が空きの対候補を先に外し、2 面を混ぜた対も捨て直す（段 3）。
 
-    背中合わせの線（counterparts）の金具が、対の内側（列に沿って両端から
-    lug_match_along_m より内）に 2 個以上入る対は、隣り合う 2 面を混ぜた対として
-    捨てる。その対を禁止して分け方を探し直す。同 じ盤の奥の金具なら両端と
-    そろうので内側に入らない。1 個だけの内側の金具は、列に沿ってずれた奥の
-    対の金具でも起こるため捨てない（場面 B は 2 面の境目の 2 個で起こる）。
+    隣り合う金具の対の内側が空きの対は、背中合わせの線の有無にかかわらず
+    分け方を数える前に禁止する。背中合わせの線（counterparts）の金具が、対の
+    内側（列に沿って両端から lug_match_along_m より内）に 2 個以上入る対は、
+    隣り合う 2 面を混ぜた対として捨てる。その対を禁止して分け方を探し直す。
+    同じ盤の奥の金具なら両端とそろうので内側に入らない。1 個だけの内側の金具は、
+    列に沿ってずれた奥の対の金具でも起こるため捨てない。
     """
-    if not counterparts:
-        return _pairs_on_line(line, p)
     d = line.dir_rad
     ax, ay = math.cos(d), math.sin(d)
     ordered = sorted(line.members, key=lambda l: l.x * ax + l.y * ay)
     index_of = {id(l): k for k, l in enumerate(ordered)}
     ct = sorted(l.x * ax + l.y * ay for l in counterparts)
-    forbidden = set()
+    forbidden = {
+        (k, k + 1) for k in range(len(ordered) - 1)
+        if _inside_free(grid, (ordered[k], ordered[k + 1]), line.outward_rad, p)
+    }
     while True:
         pairs = _pairs_on_line(line, p, frozenset(forbidden), counterparts)
         bad = []
@@ -1555,7 +1557,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         cached = _pairs_for_cache.get(id(line))
         if cached is None:
             counterparts = back_to_back.get(id(line), (None, []))[1]
-            cached = _pairs_on_line_filtered(line, counterparts, p)
+            cached = _pairs_on_line_filtered(line, counterparts, grid, p)
             _pairs_for_cache[id(line)] = cached
         return cached
 
@@ -1590,12 +1592,12 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             if abs(angle_diff(other.dir_rad, line.dir_rad)) > p.row_yaw_tol_rad and \
                abs(abs(angle_diff(other.dir_rad, line.dir_rad)) - math.pi) > p.row_yaw_tol_rad:
                 continue
-            # 線どうしの距離（法線方向）
+            # 奥の対ごとに、手前の対の中点から正面の向きに沿って測る。
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((other.members[0].x - line.members[0].x) * nx
-                            + (other.members[0].y - line.members[0].y) * ny)
             for opair in _pairs_for(other):
                 omx, omy = _pair_mid(opair)
+                dist_line = abs((omx - cand["mid"][0]) * nx
+                                + (omy - cand["mid"][1]) * ny)
                 ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
                 along = abs((omx - cand["mid"][0]) * ax + (omy - cand["mid"][1]) * ay)
                 if along > p.lug_match_along_m:
@@ -1611,7 +1613,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         for sline in one_lines:
             lug = sline.members[0]
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((lug.x - line.members[0].x) * nx + (lug.y - line.members[0].y) * ny)
+            dist_line = abs((lug.x - cand["mid"][0]) * nx + (lug.y - cand["mid"][1]) * ny)
             if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
                 continue
             ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
