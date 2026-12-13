@@ -1592,12 +1592,12 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             if abs(angle_diff(other.dir_rad, line.dir_rad)) > p.row_yaw_tol_rad and \
                abs(abs(angle_diff(other.dir_rad, line.dir_rad)) - math.pi) > p.row_yaw_tol_rad:
                 continue
-            # 線どうしの距離（法線方向）
+            # 奥の対ごとに、手前の対の中点から正面の向きに沿って測る。
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((other.members[0].x - line.members[0].x) * nx
-                            + (other.members[0].y - line.members[0].y) * ny)
             for opair in _pairs_for(other):
                 omx, omy = _pair_mid(opair)
+                dist_line = abs((omx - cand["mid"][0]) * nx
+                                + (omy - cand["mid"][1]) * ny)
                 ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
                 along = abs((omx - cand["mid"][0]) * ax + (omy - cand["mid"][1]) * ay)
                 if along > p.lug_match_along_m:
@@ -1613,7 +1613,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         for sline in one_lines:
             lug = sline.members[0]
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((lug.x - line.members[0].x) * nx + (lug.y - line.members[0].y) * ny)
+            dist_line = abs((lug.x - cand["mid"][0]) * nx + (lug.y - cand["mid"][1]) * ny)
             if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
                 continue
             ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)

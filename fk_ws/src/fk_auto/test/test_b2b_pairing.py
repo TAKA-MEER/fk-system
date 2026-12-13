@@ -143,6 +143,76 @@ def test_no_counterpart_pairing_excludes_inside_free_adjacent_pairs():
     assert centers(blocked_corridor) == [-1.08]
 
 
+def test_depth_uses_each_pair_midpoint_on_tilted_back_line():
+    # WP-AUTO-43: 奥の線を 2.5° 傾け、最初の金具が測る盤から遠い合成場面。
+    # 期待値は盤ごとの手前・奥の対の中点を座標から直接計算する。
+    slope = math.tan(math.radians(2.5))
+    centers = (-0.7, 0.0, 0.7)
+    lugs = []
+    for y in centers:
+        lugs += [lug(0.8, y - 0.25, 0), lug(0.8, y + 0.25, 0)]
+        back_x = 2.8 + slope * y
+        lugs += [lug(back_x, y - 0.25, 3), lug(back_x, y + 0.25, 3)]
+    grid = make_grid(occupied=[(0.7, -1.2, 3.1, 1.2)])
+    panels = estimate_panels(lugs, grid, [], P)
+    by_y = {round(pn.y, 3): pn for pn in panels if math.cos(pn.front_yaw) < -0.9}
+    assert sorted(by_y) == [-0.7, 0.0, 0.7], panels
+    for y in centers:
+        pn = by_y[round(y, 3)]
+        front_mid = (0.8, y)
+        back_mid = (2.8 + slope * y, y)
+        outward = (-1.0, 0.0)
+        distance = abs((back_mid[0] - front_mid[0]) * outward[0]
+                       + (back_mid[1] - front_mid[1]) * outward[1])
+        assert pn.depth_measured and pn.lugs == 4
+        assert abs(2 * pn.front_half_m - (distance + 2 * P.lug_front_inset_m)) < 0.01
+        actual_front = (pn.x + pn.front_half_m * math.cos(pn.front_yaw),
+                        pn.y + pn.front_half_m * math.sin(pn.front_yaw))
+        expected_front = (front_mid[0] + P.lug_front_inset_m * outward[0],
+                          front_mid[1] + P.lug_front_inset_m * outward[1])
+        assert math.dist(actual_front, expected_front) < 0.01
+
+
+def test_l_shape_depth_uses_front_pair_midpoint():
+    # WP-AUTO-43: L 字の奥の 1 個も、手前の対の中点から同じ向きで距離を測る。
+    slope = math.tan(math.radians(2.5))
+    centers = (-0.7, 0.0, 0.7)
+    lugs = []
+    for y in centers:
+        front_x = 0.8 + slope * y + (0.04 if y == 0.0 else 0.0)
+        lugs += [lug(front_x, y - 0.25, 0), lug(front_x, y + 0.25, 0)]
+    target_y = 0.0
+    front_mid = (0.8 + 0.04, target_y)  # 中央の対だけ線の当てはめから 4 cm ずらす。
+    single = (front_mid[0] + 2.0, target_y + 0.25)
+    lugs.append(lug(single[0], single[1], 3))
+    grid = make_grid(occupied=[(0.7, -1.2, 3.1, 1.2)])
+    panels = estimate_panels(lugs, grid, [], P)
+    l_shape = [pn for pn in panels if pn.lugs == 3]
+    assert len(l_shape) == 1, panels
+
+    front_points = [(0.8 + slope * y + (0.04 if y == 0.0 else 0.0), y + dy)
+                    for y in centers for dy in (-0.25, 0.25)]
+    mx = sum(x for x, _ in front_points) / len(front_points)
+    my = sum(y for _, y in front_points) / len(front_points)
+    sxx = sum((x - mx) ** 2 for x, _ in front_points)
+    sxy = sum((x - mx) * (y - my) for x, y in front_points)
+    syy = sum((y - my) ** 2 for _, y in front_points)
+    line_dir = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    normals = ((math.cos(line_dir + math.pi / 2), math.sin(line_dir + math.pi / 2)),
+               (math.cos(line_dir - math.pi / 2), math.sin(line_dir - math.pi / 2)))
+    outward = next(n for n in normals if n[0] < 0)
+    distance = abs((single[0] - front_mid[0]) * outward[0]
+                   + (single[1] - front_mid[1]) * outward[1])
+    pn = l_shape[0]
+    assert pn.depth_measured
+    assert abs(2 * pn.front_half_m - (distance + 2 * P.lug_front_inset_m)) < 0.01
+    actual_front = (pn.x + pn.front_half_m * math.cos(pn.front_yaw),
+                    pn.y + pn.front_half_m * math.sin(pn.front_yaw))
+    expected_front = (front_mid[0] + P.lug_front_inset_m * outward[0],
+                      front_mid[1] + P.lug_front_inset_m * outward[1])
+    assert math.dist(actual_front, expected_front) < 0.01
+
+
 def test_tie_in_match_count_picks_nearest_line():
     # (d) 段 2 の同点: 対の揃う数が同じ候補が 2 本なら近い方を相手にする。
     # 奥の線の外側 0.6 m に、手前の対とそろう対を持つ線（同じ y の金具）を置く。
