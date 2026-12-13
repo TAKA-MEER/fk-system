@@ -993,3 +993,68 @@ def test_scene38_fake_ss_ring_yaw_assembles_all_panels():
     ledger_no_yaw = _scene38_ledger(False)
     panels_no = estimate_panels(ledger_no_yaw, grid, [], P)
     assert len(panels_no) < 3, panels_no
+
+
+# WP-AUTO-38 差し戻し: 機体の向きが 0 でない場面（偽の ss が機体基準で返す向きから
+# 機体の向きを引くことを縛る。向き 0 の場面だけでは引き忘れても緑になる）
+SCENE38_CENTERS = (0.0, 0.7, 1.4)
+SCENE38_POSES_YAW_DEG = (100, 37)
+
+
+def _scene38_corners():
+    # 試験 6 と同じ盤（中心 (1.1, cy)・幅 0.7・奥行き 1.0・正面は西）
+    # の金具の位置と、その盤の中心の組。金具は前面から 0.135・横から 0.025 内側。
+    out = []
+    for cy in SCENE38_CENTERS:
+        for x in (1.1 - 0.5 + 0.135, 1.1 + 0.5 - 0.135):
+            for dy in (-0.325, 0.325):
+                out.append((x, cy + dy, 1.1, cy))
+    return out
+
+
+def _scene38_nonzero_views():
+    from fk_auto.fakes import SsRequestRecord, scene_lug_responder
+    panels = [(1.1, cy, math.pi, 0.7, 1.0) for cy in SCENE38_CENTERS]
+    holder = {}
+    responder = scene_lug_responder(lambda: holder["pose"], panels, ring_yaw=True)
+    views = []
+    for yaw_deg in SCENE38_POSES_YAW_DEG:
+        pose = Pose(0.0, 0.7 if yaw_deg == 100 else 0.2, _deg(yaw_deg))
+        holder["pose"] = pose
+        resp = responder(SsRequestRecord("x", -math.pi, 2 * math.pi, 5.0, 10, 0))
+        views.append((pose, [lug_to_map(l, pose) for l in resp.lugs]))
+    return views
+
+
+def test_scene38_fake_ss_yaw_matches_map_direction_at_nonzero_pose_yaw():
+    # 機体の向き 100° と 37° から見た金具を lug_to_map で地図に直すと、向きは
+    # 金具から盤の中心への地図上の向きと 1° 以内で一致する。偽の ss が機体基準の
+    # 向きを返すとき機体の向きを引いていなければ、ここでずれる。
+    corners = _scene38_corners()
+    for pose, mapped in _scene38_nonzero_views():
+        assert len(mapped) == len(corners)
+        for m in mapped:
+            assert m.ring_yaw_rad is not None
+            x, y, cx, cy = min(corners, key=lambda c: math.hypot(c[0] - m.x, c[1] - m.y))
+            assert math.hypot(x - m.x, y - m.y) < 1e-9
+            expected = math.atan2(cy - y, cx - x) % math.pi
+            d = (m.ring_yaw_rad - expected) % math.pi
+            diff_deg = math.degrees(min(d, math.pi - d))
+            assert diff_deg < 1.0, (pose, m, expected)
+
+
+def test_scene38_fake_ss_nonzero_pose_yaws_assemble_all_panels():
+    # 機体の向きが違う 2 か所（100° と 37°）から見た結果を台帳にまとめても
+    # 同じ金具は 1 個にまとまり（向きのずれで二重にならない）、全部の盤が組める。
+    ledger = []
+    for pose, mapped in _scene38_nonzero_views():
+        ledger = merge_lugs(ledger, list(reversed(mapped)), P, first_pose=pose)
+    assert len(ledger) == 12
+    panels = estimate_panels(ledger, make_grid([(0.6, -0.35, 1.6, 1.75)]), [], P)
+    assert len(panels) == 3, panels
+    for pn, cy in zip(sorted(panels, key=lambda p: p.y), SCENE38_CENTERS):
+        assert abs(pn.x - 1.1) < 0.01, pn
+        assert abs(pn.y - cy) < 0.01, pn
+        assert abs(pn.front_length_m - 0.7) < 0.01, pn
+        assert abs(2 * pn.front_half_m - 1.0) < 0.01, pn
+        assert pn.depth_measured and pn.lugs == 4
