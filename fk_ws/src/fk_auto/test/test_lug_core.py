@@ -112,6 +112,44 @@ def test_merge_lugs_different_view_directions_cancel_range_error():
     assert old_round_error - actual_error >= 0.1
 
 
+def test_merge_lugs_oblique_view_directions_cancel_range_error():
+    # 真値 (2,2)。2 つの距離方向はそれぞれ ±45°で、距離誤差 +0.2 m を含む。
+    root2 = math.sqrt(2.0)
+    observations = (
+        ((2.0 + 0.2 / root2, 2.0 + 0.2 / root2), (0.0, 0.0)),
+        ((2.0 - 0.2 / root2, 2.0 + 0.2 / root2), (4.0, 0.0)),
+    )
+    sigma_r = P.lug_sigma0_m + P.lug_sigma_k * 3.0 ** 2
+    sigma_b = P.lug_sigma_bearing0_m + P.lug_sigma_bearing_k * 3.0
+    radial_info, bearing_info = 1.0 / sigma_r ** 2, 1.0 / sigma_b ** 2
+    total_xx = total_xy = total_yy = rhs_x = rhs_y = 0.0
+    for (x, y), (ox, oy) in observations:
+        dx, dy = x - ox, y - oy
+        distance = math.hypot(dx, dy)
+        ux, uy = dx / distance, dy / distance
+        # I = radial_info * u*u^T + bearing_info * v*v^T, v=(-uy, ux).
+        obs_xx = radial_info * ux ** 2 + bearing_info * uy ** 2
+        obs_xy = (radial_info - bearing_info) * ux * uy
+        obs_yy = radial_info * uy ** 2 + bearing_info * ux ** 2
+        total_xx += obs_xx
+        total_xy += obs_xy
+        total_yy += obs_yy
+        rhs_x += obs_xx * x + obs_xy * y
+        rhs_y += obs_xy * x + obs_yy * y
+    determinant = total_xx * total_yy - total_xy ** 2
+    expected_x = (total_yy * rhs_x - total_xy * rhs_y) / determinant
+    expected_y = (total_xx * rhs_y - total_xy * rhs_x) / determinant
+
+    ledger = merge_lugs([], [MapLug(*observations[0][0], distance_m=3.0)], P,
+                        first_pose=Pose(0.0, 0.0, 0.0))
+    ledger = merge_lugs(ledger, [MapLug(*observations[1][0], distance_m=3.0)], P,
+                        first_pose=Pose(4.0, 0.0, 0.0))
+    assert len(ledger) == 1 and ledger[0].count == 2
+    assert abs(ledger[0].x - expected_x) < 1e-9
+    assert abs(ledger[0].y - expected_y) < 1e-9
+    assert math.dist((ledger[0].x, ledger[0].y), (2.0, 2.0)) < 0.03
+
+
 def test_merge_lugs_same_range_direction_keeps_range_error():
     first = Pose(0.0, 0.0, 0.0)
     ledger = merge_lugs([], [MapLug(3.2, 0.0, distance_m=3.0)], P, first_pose=first)
@@ -149,6 +187,22 @@ def test_merge_lugs_anisotropic_match_range_but_not_bearing():
     assert qb[2] * 0.15 ** 2 > P.lug_merge_chi2
 
 
+def test_merge_lugs_oblique_45_degree_association_uses_radial_and_bearing_axes():
+    root2 = math.sqrt(2.0)
+    seed_xy = (3.0 / root2, 3.0 / root2)
+    pose = Pose(0.0, 0.0, 0.0)
+    seed = merge_lugs([], [MapLug(*seed_xy, distance_m=3.0)], P, first_pose=pose)
+
+    radial_xy = (seed_xy[0] + 0.25 / root2, seed_xy[1] + 0.25 / root2)
+    radial = merge_lugs(seed, [MapLug(*radial_xy, distance_m=3.25)], P, first_pose=pose)
+    bearing_xy = (seed_xy[0] - 0.15 / root2, seed_xy[1] + 0.15 / root2)
+    bearing = merge_lugs(seed, [MapLug(*bearing_xy, distance_m=math.hypot(*bearing_xy))],
+                         P, first_pose=pose)
+
+    assert len(radial) == 1 and radial[0].count == 2
+    assert len(bearing) == 2
+
+
 def test_merge_lugs_covariance_floor_prevents_overconfident_split():
     repeated = [MapLug(1.0, 0.0, distance_m=1.0) for _ in range(20)]
     ledger = merge_lugs([], repeated, P, first_pose=Pose(0, 0, 0))
@@ -168,12 +222,35 @@ def test_merge_lugs_covariance_floor_prevents_overconfident_split():
 
 
 def test_merge_lugs_legacy_isotropic_ledger_is_upgraded():
-    legacy = LedgerLug(1.0, 0.0, None, 100.0, 1, Pose(0, 0, 0))
-    merged = merge_lugs([legacy], [MapLug(1.02, 0.0, distance_m=1.0)], P, Pose(0, 0, 0))
+    old_weight = 100.0
+    old_x, old_y = 1.0, 0.0
+    observation = (1.02, 0.0)
+    distance = math.hypot(*observation)
+    sigma_r = P.lug_sigma0_m + P.lug_sigma_k * distance ** 2
+    sigma_b = P.lug_sigma_bearing0_m + P.lug_sigma_bearing_k * distance
+    radial_info, bearing_info = 1.0 / sigma_r ** 2, 1.0 / sigma_b ** 2
+    ux, uy = observation[0] / distance, observation[1] / distance
+    obs_xx = radial_info * ux ** 2 + bearing_info * uy ** 2
+    obs_xy = (radial_info - bearing_info) * ux * uy
+    obs_yy = radial_info * uy ** 2 + bearing_info * ux ** 2
+
+    # 旧台帳は I=diag(W/2,W/2)、b=I*p として観測の I・b を加える。
+    old_diag = old_weight / 2.0
+    total_xx, total_xy, total_yy = old_diag + obs_xx, obs_xy, old_diag + obs_yy
+    rhs_x = old_diag * old_x + obs_xx * observation[0] + obs_xy * observation[1]
+    rhs_y = old_diag * old_y + obs_xy * observation[0] + obs_yy * observation[1]
+    determinant = total_xx * total_yy - total_xy ** 2
+    expected_x = (total_yy * rhs_x - total_xy * rhs_y) / determinant
+    expected_y = (total_xx * rhs_y - total_xy * rhs_x) / determinant
+    expected_trace = total_xx + total_yy
+
+    legacy = LedgerLug(old_x, old_y, None, old_weight, 1, Pose(0, 0, 0))
+    merged = merge_lugs([legacy], [MapLug(*observation, distance_m=distance)], P, Pose(0, 0, 0))
     assert len(merged) == 1
-    assert 1.0 < merged[0].x < 1.02
-    assert merged[0].weight_sum > legacy.weight_sum
-    assert merged[0].info_xx is not None and merged[0].info_yy is not None
+    assert abs(merged[0].x - expected_x) < 1e-6
+    assert abs(merged[0].y - expected_y) < 1e-6
+    assert abs(merged[0].info_xx + merged[0].info_yy - expected_trace) < 1e-6
+    assert abs(merged[0].weight_sum - expected_trace) < 1e-6
 
 
 def test_merge_lugs_seam_yaw_filter_precedes_mahalanobis_match():
