@@ -87,7 +87,8 @@ def test_three_kinds_are_written():
     assert est[0]["ledger"] and est[0]["panels"]
     assert {"x", "y", "front_yaw", "front_length_m", "front_half_m", "depth_measured",
             "panel_id"} <= set(est[0]["panels"][0])
-    assert {"x", "y", "count", "weight_sum", "ring_yaw_rad", "ring_yaw_std_deg"} <= set(est[0]["ledger"][0])
+    assert {"x", "y", "count", "weight_sum", "ring_yaw_rad", "ring_yaw_std_deg",
+            "info_xx", "info_xy", "info_yy", "info_bx", "info_by"} <= set(est[0]["ledger"][0])
     # 作り直し（RECHECK）の台帳は SURVEY より見えた回数が増えるか金具が増える
     assert len(est[-1]["ledger"]) >= len(est[0]["ledger"])
 
@@ -201,12 +202,14 @@ def test_detail_back_depth_not_measured():
 
 # --- 台帳の往復と ss_result の向き（WP-AUTO-39） ---
 
-def test_ledger_record_roundtrip_keeps_ring_yaw():
+def test_ledger_record_roundtrip_keeps_ring_yaw_and_information():
     ledger = [core.LedgerLug(1.0, 2.0, 2.39, 3.0, 2, core.Pose(0.0, 0.0, 0.5),
-                             ring_yaw_rad=0.7, ring_yaw_std_deg=2.5),
+                             ring_yaw_rad=0.7, ring_yaw_std_deg=2.5,
+                             info_xx=4.0, info_xy=0.5, info_yy=5.0, info_bx=6.0, info_by=7.0),
               core.LedgerLug(3.0, 4.0, None, 1.0, 1, None)]
     rows = diag.ledger_to_record(ledger)
     assert rows[0]["ring_yaw_rad"] == 0.7 and rows[0]["ring_yaw_std_deg"] == 2.5
+    assert [rows[0][key] for key in ("info_xx", "info_xy", "info_yy", "info_bx", "info_by")] == [4.0, 0.5, 5.0, 6.0, 7.0]
     assert rows[1]["ring_yaw_rad"] is None and rows[1]["ring_yaw_std_deg"] is None
     assert diag.ledger_from_record(rows) == ledger
 
@@ -215,10 +218,11 @@ def test_ledger_from_record_old_form_without_ring_yaw():
     rows = diag.ledger_to_record([core.LedgerLug(1.0, 2.0, 2.39, 3.0, 2, None,
                                                  ring_yaw_rad=0.7, ring_yaw_std_deg=2.5)])
     for r in rows:
-        del r["ring_yaw_rad"]
-        del r["ring_yaw_std_deg"]
+        for key in ("ring_yaw_rad", "ring_yaw_std_deg", "info_xx", "info_xy", "info_yy", "info_bx", "info_by"):
+            del r[key]
     back = diag.ledger_from_record(rows)
     assert back[0].ring_yaw_rad is None and back[0].ring_yaw_std_deg is None
+    assert (back[0].info_xx, back[0].info_xy, back[0].info_yy, back[0].info_bx, back[0].info_by) == (None,) * 5
     assert (back[0].x, back[0].y, back[0].count) == (1.0, 2.0, 2)
 
 

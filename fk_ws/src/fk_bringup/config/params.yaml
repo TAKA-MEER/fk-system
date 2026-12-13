@@ -54,11 +54,15 @@ auto_runner:
     footprint_half_m: 0.275
     map_occupied_min: 1
     lug_conf_min: 0.5
-    lug_merge_m: 0.08
+    lug_merge_m: 0.5
     lug_merge_yaw_k: 2.0
     lug_merge_always_m: 0.02
+    lug_merge_chi2: 9.0
+    lug_cov_floor_m: 0.015
     lug_sigma0_m: 0.01
-    lug_sigma_k: 0.001
+    lug_sigma_k: 0.012
+    lug_sigma_bearing0_m: 0.005
+    lug_sigma_bearing_k: 0.006
     lug_line_tol_m: 0.05
     lug_line_gap_max_m: 2.0
     lug_face_support_min: 0.6
