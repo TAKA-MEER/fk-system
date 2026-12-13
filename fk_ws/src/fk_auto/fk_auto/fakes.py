@@ -1262,13 +1262,15 @@ def facing_ss_rect(world_x: float, world_y: float, front_yaw: float, width_m: fl
 
 def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=None,
                         bias_k=0.0, bias_dir=(1.0, 0.0), false_lugs=(), with_height=True,
-                        conf=0.9, inset_m=0.1, height_m=2.39, pos_std_m=0.02,
+                        conf=0.9, front_inset_m=0.135, side_inset_m=0.025, height_m=2.39, pos_std_m=0.02,
                         yaw_std_deg=1.0, reason="completed"):
     """場面の盤の四隅の金具から、依頼した時点の機体から見えるものを機体基準で返す responder。
 
     pose_provider は依頼のたびに呼ばれる、依頼した時点の機体の位置（core.Pose）。
     panels は (cx, cy, front_yaw, width_m, depth_m) の一覧。金具は各盤の天面の四隅から
-    inset_m 内側（対の間隔 = width_m - 2 * inset_m）。盤の矩形も facing_ss_rect で返す。
+    横は side_inset_m・奥行き方向は front_inset_m 内側
+    （対の間隔 = width_m - 2 * side_inset_m、線の距離 = depth_m - 2 * front_inset_m）。
+    盤の矩形も facing_ss_rect で返す。
     - hide_back: 機体から見て盤の中心より向こう側の金具（奥の 2 個）を返さない。
     - max_distance_m: この距離より遠い金具を返さない（None なら依頼の max_distance_m）。
     - bias_k/bias_dir: 金具の位置を、決まった向きに bias_k × d² だけずらす（d は機体の
@@ -1276,8 +1278,6 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
     - false_lugs: (x, y) の一覧。盤でない物の上の偽の金具（高さなし）。
     - with_height: 高さの欄を返さない場面は False（None で返す）。
     """
-    inset = inset_m
-
     def _to_body(pose, wx, wy):
         dx, dy = wx - pose.x, wy - pose.y
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
@@ -1290,8 +1290,8 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
         for (cx, cy, fyaw, w, d) in panels:
             fx, fy = math.cos(fyaw), math.sin(fyaw)
             rx, ry = -fy, fx
-            half_along = max(0.0, w / 2.0 - inset)
-            half_depth = max(0.0, d / 2.0 - inset)
+            half_along = max(0.0, w / 2.0 - side_inset_m)
+            half_depth = max(0.0, d / 2.0 - front_inset_m)
             corners = []
             for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
                 corners.append((cx + sa * half_along * rx - sd * half_depth * fx,

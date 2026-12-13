@@ -187,7 +187,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_between_max_m` | m | 0.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。隣の盤の金具との隙間の上限） |
 | `lug_match_along_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具を同じ盤とみなす、列に沿った位置の差） |
 | `lug_match_width_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の対の間隔の差） |
-| `lug_front_inset_m` | m | 0.135 | 2026-12-13 ユーザー（金具の座の中心は盤の前面〈背面〉から 135 mm。[-auto.md](DetailedDesign-auto.md) §2.9 段 4・段 5。それまでは前と横を 1 つの `lug_edge_inset_m` 0.1 で兼ねていた） |
+| `lug_front_inset_m` | m | 0.135 | 2026-12-13 ユーザー（金具の座の中心は盤の前面〈背面〉から 135 mm。[-auto.md](DetailedDesign-auto.md) §2.9 段 4・段 5。それまでは前と横を 1 つの値 0.1 で兼ねていた） |
 | `lug_side_inset_m` | m | 0.025 | 2026-12-13 ユーザー（金具の座の中心は隣の盤〈盤の横の縁〉から 25 mm。§2.9 段 4 の幅） |
 | `lug_inside_check_m` | m | 0.2 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。盤でない物を除くとき、対の内側の地図を見る距離） |
 | `lug_ring_above_top_m` | m | 0.04 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。リングの中心の天面からの高さ） |
