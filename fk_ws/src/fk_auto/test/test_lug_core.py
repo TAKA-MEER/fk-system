@@ -921,6 +921,24 @@ def test_merge_same_lug_yaw_diff_10_merges():
     assert ledger[0].count == 2
 
 
+def test_merge_close_lug_ignores_yaw_diff():
+    # 同じ金具を 2 か所から見たもの（位置の差 8 mm・向きの差 30°・両方のばらつき 3°）は
+    # 近いので向きを見ずに 1 個にまとめる（WP-AUTO-40）
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 30, std_deg=3.0)], P, first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.008, 0.0, 60, std_deg=3.0)], P)
+    assert len(ledger) == 1
+    assert ledger[0].count == 2
+
+
+def test_merge_always_boundary():
+    # lug_merge_always_m（0.02 m）以内なら向きの差 40° でもまとまり、超えると分かれる
+    for dist, expected in ((0.019, 1), (0.021, 2)):
+        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, std_deg=3.0)], P,
+                            first_pose=Pose(-1, 0, 0))
+        ledger = merge_lugs(ledger, [_map_lug(dist, 0.0, 60, std_deg=3.0)], P)
+        assert len(ledger) == expected, dist
+
+
 def test_merge_large_std_yaw_not_compared():
     # ばらつきが 10° を超える向きは比べない。向きが 40° 違っても距離だけでまとまる
     for ledger_std, new_std in ((20.0, 1.0), (1.0, 20.0), (20.0, 20.0)):
@@ -951,12 +969,14 @@ def test_merge_yaw_mean_weighted_period():
 def test_merge_yaw_params_defaults_and_yaml():
     assert Params().lug_merge_yaw_deg == 15.0
     assert Params().lug_merge_yaw_std_max_deg == 10.0
+    assert Params().lug_merge_always_m == 0.02
     import os
     here = os.path.dirname(__file__)
     yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
     text = open(yml, encoding="utf-8").read()
     assert "    lug_merge_yaw_deg: 15.0\n" in text
     assert "    lug_merge_yaw_std_max_deg: 10.0\n" in text
+    assert "    lug_merge_always_m: 0.02\n" in text
 
 
 def _scene38_ledger(ring_yaw):
