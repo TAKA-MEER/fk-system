@@ -179,6 +179,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_merge_yaw_deg` | 度 | 15 | 2026-12-13（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-38`。継ぎ目の 2 個の向きの差〈幅 600 mm で約 35°〉の半分より小さく、ss の試作の向きの誤差〈中央値 2.7°、浅く見下ろすと 7.6°〉より大きい値） |
 | `lug_merge_yaw_std_max_deg` | 度 | 10 | 2026-12-13（同上。ss の `ring_yaw_std_deg` がこれより大きい向きは、まとめる判定に使わない） |
 | `lug_merge_always_m` | m | 0.02 | 2026-12-13（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-40`。sim で同じ金具の位置の差は 12 mm 以内、継ぎ目の 2 個は 35 mm 以上だった） |
+| `lug_merge_yaw_k` | — | 2.0 | 2026-12-13 ユーザー決定（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-41`。向きの差をこの倍数 × hypot(2 つのばらつき) と比べる。`lug_merge_yaw_deg`・`lug_merge_yaw_std_max_deg` はこれで使わなくなる） |
 | `lug_sigma0_m` | m | 0.01 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。金具の位置の重みの σ の距離によらない分。sim で近くの誤差が約 1 cm） |
 | `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
