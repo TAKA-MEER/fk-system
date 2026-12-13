@@ -52,6 +52,7 @@ def make_diag(directory: str) -> Optional[DiagWriter]:
 def ledger_to_record(ledger) -> List[Dict]:
     return [{"x": l.x, "y": l.y, "height_m": l.height_m, "weight_sum": l.weight_sum,
              "count": l.count,
+             "ring_yaw_rad": l.ring_yaw_rad, "ring_yaw_std_deg": l.ring_yaw_std_deg,
              "first_pose": None if l.first_pose is None else
              {"x": l.first_pose.x, "y": l.first_pose.y, "yaw": l.first_pose.yaw}}
             for l in ledger]
@@ -63,7 +64,8 @@ def ledger_from_record(rows) -> List[core.LedgerLug]:
         fp = r.get("first_pose")
         out.append(core.LedgerLug(
             r["x"], r["y"], r["height_m"], r["weight_sum"], r["count"],
-            None if fp is None else core.Pose(fp["x"], fp["y"], fp["yaw"])))
+            None if fp is None else core.Pose(fp["x"], fp["y"], fp["yaw"]),
+            ring_yaw_rad=r.get("ring_yaw_rad"), ring_yaw_std_deg=r.get("ring_yaw_std_deg")))
     return out
 
 
