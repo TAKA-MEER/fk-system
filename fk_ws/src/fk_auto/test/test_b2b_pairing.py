@@ -102,13 +102,45 @@ def test_ambiguous_end_panel_stays_unknown():
     front_y = [y for y in ROW_Y if y != -0.25]
     lugs = (_row_lugs([0.8], front_y, 0) + _row_lugs([2.8], ROW_Y, 3)
             + [lug(2.8, -0.91, 3)])
-    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    grid = make_grid(occupied=[(0.7, -1.1, 2.9, 4.0)])
     panels = estimate_panels(lugs, grid, [], P)
     # 端の盤（y=0.0）は出さない（決まらない分け方を 1 つ選んで出すと取り違える）
     assert all(abs(pn.y - 0.0) > 0.1 for pn in panels), panels
     # ほかの盤は出て奥行きが測れる
     measured = sorted(round(pn.y, 6) for pn in panels if pn.depth_measured)
     assert measured == [0.7, 1.4, 2.1, 2.8, 3.5]
+
+
+def test_empty_map_beyond_row_end_does_not_poison_pairing_count():
+    # WP-AUTO-42: 端の外の地図が空きなので、-0.91 を含む対は分け方を数える前に外す。
+    # 手前の線の端の金具は欠けているため、奥行きは測れないが奥の線の 1 面は出る。
+    front_y = [y for y in ROW_Y if y != -0.25]
+    lugs = (_row_lugs([0.8], front_y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + [lug(2.8, -0.91, 3)])
+    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    end = [pn for pn in panels if math.cos(pn.front_yaw) > 0.9 and abs(pn.y) < 0.1]
+    assert len(end) == 1, panels
+    assert not end[0].depth_measured
+    assert end[0].lugs == 2
+    assert all(abs(pn.y + 0.58) > 0.1 for pn in panels), panels
+
+
+def test_no_counterpart_pairing_excludes_inside_free_adjacent_pairs():
+    # WP-AUTO-42: 背中合わせの線が無いときも、内側が空きの隣接対は分け方から外す。
+    ys = [-1.4, -0.75, 0.675, 0.725, 1.375, 2.625, 3.175, 3.925]
+    lugs = _row_lugs([0.8], ys, 0)
+    occupied = [(0.7, -1.5, 2.9, 1.4), (0.7, 2.6, 2.9, 4.6)]
+
+    def centers(grid):
+        return sorted(round(pn.y, 2) for pn in estimate_panels(lugs, grid, [], P))
+
+    open_corridor = make_grid(occupied=occupied)
+    assert centers(open_corridor) == [-1.08, 1.05]
+    unknown_corridor = make_grid(occupied=occupied, background=-1)
+    assert centers(unknown_corridor) == [-1.08]
+    blocked_corridor = make_grid(occupied=occupied + [(0.7, 1.4, 2.9, 2.6)])
+    assert centers(blocked_corridor) == [-1.08]
 
 
 def test_tie_in_match_count_picks_nearest_line():
