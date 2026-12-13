@@ -65,7 +65,7 @@ def test_measured_panel_kept_when_next_panel_recheck_unbinds_back_pair():
         # B の盤前（3 回目）は奥の線の中点の金具を足して A の奥の対を結べなくする。
         resp = (all_lugs if recheck[0] == 2 else front)(rec)
         if recheck[0] == 3:
-            resp = _with_extra_lug(resp, w, (3.4, 0.0))
+            resp = _with_extra_lug(resp, w, (3.365, 0.0))
         return resp
 
     w.ss.responder = responder
@@ -106,7 +106,7 @@ def test_back_cur_judged_by_kept_measured_panel():
             return all_lugs(rec)      # SURVEY は全部見える -> 測れる
         # 盤前の作り直しは手前の金具だけ（奥の線の中点の金具も足して奥の対を
         # 結べなくする。台帳に入った中点が残るので推定は測れていないになる）
-        return _with_extra_lug(front(rec), w, (3.9, 0.0))
+        return _with_extra_lug(front(rec), w, (3.865, 0.0))
 
     w.ss.responder = responder
     w.to_select()

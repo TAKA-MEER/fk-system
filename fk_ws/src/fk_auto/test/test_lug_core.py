@@ -76,7 +76,7 @@ def test_estimate_single_panel_depth_measured():
     assert pn.lugs == 4
     assert abs(pn.x - 1.0) < 0.05 and abs(pn.y - 0.0) < 0.05
     assert abs(pn.front_yaw - math.pi) < 1e-6 or abs(abs(pn.front_yaw) - math.pi) < 1e-6
-    assert abs(2 * pn.front_half_m - 1.0) < 0.05   # 線の距離 0.8 + 2 × inset 0.1
+    assert abs(2 * pn.front_half_m - 1.07) < 0.05   # 線の距離 0.8 + 2 × lug_front_inset_m 0.135
 
 
 def test_estimate_front_only_depth_unknown():
@@ -84,7 +84,7 @@ def test_estimate_front_only_depth_unknown():
     assert len(panels) == 1
     assert not panels[0].depth_measured
     assert panels[0].lugs == 2
-    assert abs(panels[0].front_length_m - 1.0) < 0.05   # 対の間隔 0.8 + 2 × 0.1
+    assert abs(panels[0].front_length_m - 0.85) < 0.05   # 対の間隔 0.8 + 2 × lug_side_inset_m 0.025
 
 
 def test_estimate_adjacent_panels_not_mixed_up():
@@ -98,7 +98,7 @@ def test_estimate_adjacent_panels_not_mixed_up():
     centers = sorted(p.y for p in panels)
     assert abs(centers[0] - 0.0) < 0.05 and abs(centers[1] - 1.0) < 0.05
     for pn in panels:
-        assert abs(pn.front_length_m - 1.0) < 0.05
+        assert abs(pn.front_length_m - 0.85) < 0.05
 
 
 def _pairs_at(*xs):
@@ -168,14 +168,14 @@ def test_estimate_l_shape_three_lugs_bound():
     pn = panels[0]
     assert pn.depth_measured
     assert pn.lugs == 3
-    assert abs(2 * pn.front_half_m - (0.8 + 0.2)) < 0.05   # 線の距離 0.8 + 2 × 0.1
+    assert abs(2 * pn.front_half_m - (0.8 + 0.27)) < 0.05   # 線の距離 0.8 + 2 × lug_front_inset_m 0.135
 
 
 def test_estimate_l_shape_center_is_front_pair_mid():
-    # WP-AUTO-21。手前の対の間隔 0.56 m（幅 0.56 + 2 × 0.1 = 0.76 m）。奥の線の金具が
+    # WP-AUTO-21。手前の対の間隔 0.56 m（幅 0.56 + 2 × lug_side_inset_m 0.025 = 0.61 m）。奥の線の金具が
     # 1 個だけ手前の対の片方とそろう場面で、中心の列に沿った位置（ここでは y）は
     # 手前の対の中点（y=0）のままにする。奥の 1 個から中心を取ると y が ±0.14 ずれる。
-    # 奥行きは線の距離 0.8 + 2 × 0.1 = 1.0 m。左右どちらの 1 個でも同じ。
+    # 奥行きは線の距離 0.8 + 2 × lug_front_inset_m 0.135 = 1.07 m。左右どちらの 1 個でも同じ。
     for single_y in (-0.28, 0.28):
         lugs = [lug(0.6, -0.28, Pose(0, 0, 0)), lug(0.6, 0.28, Pose(0, 0, 0)),
                 lug(1.4, single_y, Pose(3, single_y, math.pi))]
@@ -185,9 +185,9 @@ def test_estimate_l_shape_center_is_front_pair_mid():
         assert pn.depth_measured
         assert pn.lugs == 3
         assert abs(pn.y - 0.0) < 0.01, pn          # 列に沿った中心 = 手前の対の中点
-        assert abs(pn.x - 1.0) < 0.01, pn          # 0.6 + 0.1 + 1.0 / 2
-        assert abs(2 * pn.front_half_m - 1.0) < 0.01, pn
-        assert abs(pn.front_length_m - 0.76) < 0.01, pn
+        assert abs(pn.x - 1.0) < 0.01, pn          # 0.6 - 0.135 + 1.07 / 2
+        assert abs(2 * pn.front_half_m - 1.07) < 0.01, pn
+        assert abs(pn.front_length_m - 0.61) < 0.01, pn
 
 
 def test_estimate_outward_faces_seen_side():
@@ -243,8 +243,8 @@ def test_estimate_flip_inherits_id_and_front_yaw():
     assert pn.panel_id == "P007"
     assert abs(pn.x - 1.0) < 0.01 and abs(pn.y - 0.0) < 0.01
     assert abs(pn.front_yaw - math.pi) < 1e-6     # π 回して前の正面の向きで出す
-    assert abs(2 * pn.front_half_m - 1.0) < 0.01
-    assert abs(pn.front_length_m - 1.0) < 0.01
+    assert abs(2 * pn.front_half_m - 1.07) < 0.01
+    assert abs(pn.front_length_m - 0.85) < 0.01
     assert pn.depth_measured and pn.lugs == 4
 
 
@@ -339,7 +339,7 @@ def test_scene_a_false_lug_does_not_steal_row_lug():
     assert len(panels) == 4
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert math.cos(pn.front_yaw) < -0.9
 
 
@@ -350,7 +350,7 @@ def test_scene_b_mixed_pair_not_made():
     lugs = _row_lugs([0.8], front_y, 0) + _row_lugs([1.6], ROW_Y, 3)
     # 奥の線の先（x>1.6）も塞がっている地図（背中合わせの列の奥）
     panels = estimate_panels(lugs, make_grid([(0.7, -0.4, 2.0, 2.5)]), [], P)
-    # 混ぜた対 (0.45, 1.65) の幅 1.4 m ほど・中心 y=1.05 の盤は無い
+    # 混ぜた対 (0.45, 1.65) の幅 1.25 m ほど・中心 y=1.05 の盤は無い
     assert all(pn.front_length_m < 0.9 for pn in panels)
     assert all(abs(pn.y - 1.05) > 0.05 or pn.front_length_m < 0.9 for pn in panels)
     bound = [pn for pn in panels if pn.depth_measured]
@@ -358,7 +358,7 @@ def test_scene_b_mixed_pair_not_made():
     for pn in bound:
         assert pn.depth_measured
         assert pn.lugs == 4
-        assert abs(2 * pn.front_half_m - 1.0) < 0.05   # 線の距離 0.8 + 2 × inset 0.1
+        assert abs(2 * pn.front_half_m - 1.07) < 0.05   # 線の距離 0.8 + 2 × lug_front_inset_m 0.135
 
 
 def test_scene_c_back_line_outward_opposite_robot():
@@ -372,7 +372,7 @@ def test_scene_c_back_line_outward_opposite_robot():
     assert pn.depth_measured
     assert pn.lugs == 4
     assert math.cos(pn.front_yaw) < -0.9
-    assert abs(2 * pn.front_half_m - 1.0) < 0.05
+    assert abs(2 * pn.front_half_m - 1.07) < 0.05
 
 
 def test_scene_d_single_line_outward_is_seen_side():
@@ -421,7 +421,7 @@ def test_scene_e_corridor_false_line_not_back_to_back():
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1]
     for pn in panels:
         assert math.cos(pn.front_yaw) < -0.9
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert not pn.depth_measured
         assert pn.lugs == 2
 
@@ -438,7 +438,7 @@ def test_scene_f_corridor_single_not_l_shape():
     assert not pn.depth_measured
     assert pn.lugs == 2
     assert abs(pn.y - 0.0) < 0.05
-    assert abs(pn.front_length_m - 1.0) < 0.05
+    assert abs(pn.front_length_m - 0.85) < 0.05
     assert math.cos(pn.front_yaw) < -0.9
 
 
@@ -455,7 +455,7 @@ def test_scene_g_true_back_to_back_still_bound():
     assert pn.depth_measured
     assert pn.lugs == 4
     assert math.cos(pn.front_yaw) < -0.9
-    assert abs(2 * pn.front_half_m - 1.0) < 0.05
+    assert abs(2 * pn.front_half_m - 1.07) < 0.05
 
 
 def test_scene_h_far_pair_across_free_not_bound():
@@ -480,7 +480,7 @@ def test_between_free_ignores_unknown_and_inset():
     # _between_free は分からないマスを空きにせず、両端の inset の中は見ない。
     # 線分 (0.8,0)-(0.2,0): 全部分からない地図では空き無し。
     assert not core._between_free(make_grid_custom(background=-1), 0.8, 0.0, 0.2, 0.0, P)
-    # 空きが inset の内側だけ（x=0.85 のマス。線分は x=0.7 までしか見ない）なら空き無し。
+    # 空きが端の inset の内側だけ（x=0.85 のマス。端から 0.135 m は見ない）なら空き無し。
     grid = make_grid_custom(background=-1, free=[(0.82, -0.06, 0.88, 0.06)])
     assert not core._between_free(grid, 0.8, 0.0, 0.2, 0.0, P)
     # 空きが区間の真ん中にあるなら空き有り。
@@ -489,13 +489,13 @@ def test_between_free_ignores_unknown_and_inset():
 
 
 def test_overlap_adjacent_panels_all_kept():
-    # 隣り合う盤が「重なる」とみなされて落ちないこと。幅は対の間隔＋2×inset。
-    # 対 (3.55,4.21)・(4.36,4.91)・(5.06,5.61) → 幅 0.86・0.75・0.75、中心 3.88・4.635・5.335
+    # 隣り合う盤が「重なる」とみなされて落ちないこと。幅は対の間隔＋2×lug_side_inset_m。
+    # 対 (3.55,4.21)・(4.36,4.91)・(5.06,5.61) → 幅 0.71・0.60・0.60、中心 3.88・4.635・5.335
     ys = (3.55, 4.21, 4.36, 4.91, 5.06, 5.61)
     panels = estimate_panels(_row_lugs([0.8], ys, 0), make_grid([(0.7, 3.4, 1.3, 5.8)]), [], P)
     assert len(panels) == 3
     assert sorted(round(pn.y, 6) for pn in panels) == [3.88, 4.635, 5.335]
-    assert sorted(round(pn.front_length_m, 6) for pn in panels) == [0.75, 0.75, 0.86]
+    assert sorted(round(pn.front_length_m, 6) for pn in panels) == [0.6, 0.6, 0.71]
 
 
 def test_overlap_six_panels_front_and_back_lines_all_kept():
@@ -508,7 +508,7 @@ def test_overlap_six_panels_front_and_back_lines_all_kept():
     assert len(panels) == 6
     assert sorted(round(pn.y, 6) for pn in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.74) < 0.05
+        assert abs(pn.front_length_m - 0.59) < 0.05
         assert not pn.depth_measured
 
 
@@ -534,7 +534,7 @@ def test_line_cut_by_gap_keeps_six_panels():
     assert len(panels) == 6
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert math.cos(pn.front_yaw) < -0.9
         assert not pn.depth_measured
 
@@ -558,7 +558,7 @@ def test_face_supported_line_keeps_six_panels_against_diagonal_false_line():
     assert len(panels) == 6
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert math.cos(pn.front_yaw) < -0.9
         assert not pn.depth_measured
 
@@ -604,7 +604,7 @@ def test_face_unknown_only_line_keeps_six_panels():
     assert len(panels) == 6
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert math.cos(pn.front_yaw) > 0.9    # 見た側（東）が外向き
         assert not pn.depth_measured
 
@@ -619,7 +619,7 @@ def test_face_two_supported_rest_unknown_keeps_six_panels():
     assert len(panels) == 6
     assert sorted(round(p.y, 6) for p in panels) == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
     for pn in panels:
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.front_length_m - 0.55) < 0.05
         assert math.cos(pn.front_yaw) > 0.9    # 見た側（東）が外向き
         assert not pn.depth_measured
 
@@ -732,13 +732,13 @@ def _wp32_lugs(spur_x, spur_count, count=10):
 def test_single_guess_does_not_block_pair_binding():
     # (a) 2 つの線の間（手前の線から 1.2 m・奥の線まで 0.6 m）に count=1 の金具 1 個。
     # 奥の対と結ばれて 1 面で depth_measured が真になる（直す前は偽になる）。
-    # 奥行きは線の距離 1.8 + 2 × inset 0.1 = 2.0 m。
+    # 奥行きは線の距離 1.8 + 2 × lug_front_inset_m 0.135 = 2.07 m。
     panels = estimate_panels(_wp32_lugs(1.8, 1), make_grid(WP32_OCC), [], P)
     assert len(panels) == 1
     pn = panels[0]
     assert pn.depth_measured
     assert pn.lugs == 4
-    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(2 * pn.front_half_m - 2.07) < 0.01
 
 
 def test_single_guess_same_count_still_blocks():
@@ -771,7 +771,7 @@ def test_single_guess_outside_gap_still_blocks():
     pn = panels[0]
     assert pn.depth_measured
     assert pn.lugs == 4
-    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(2 * pn.front_half_m - 2.07) < 0.01
     assert abs(pn.front_yaw) < 0.1
 
 
@@ -785,7 +785,7 @@ def test_single_guess_back_side_binds_when_front_single_remains():
     pn = panels[0]
     assert pn.depth_measured
     assert pn.lugs == 4
-    assert abs(2 * pn.front_half_m - 2.0) < 0.01
+    assert abs(2 * pn.front_half_m - 2.07) < 0.01
     assert abs(pn.front_yaw) < 0.1
 
 
@@ -797,3 +797,79 @@ def test_single_guess_back_view_is_one_panel():
     assert panels[0].lugs == 4
     assert abs(panels[0].x - 1.5) < 0.05
     assert abs(panels[0].y - 0.0) < 0.05
+
+
+# WP-AUTO-37 の場面（金具は前面から 0.135 m・横の縁から 0.025 m。期待値は手で書く）
+def _ledger(x, y, count, first):
+    return LedgerLug(x, y, None, 1.0, count, first)
+
+
+def test_insets_front_and_side_separately():
+    # 幅 1.0 m・奥行き 1.2 m の盤が 2 面、隙間なく並ぶ（中心 y=0 と 1.0）。正面は西（-x）。
+    # 手前の金具: 正面の辺 x=0.5 から 0.135 m 内側の x=0.635、横の縁から 0.025 m 内側で
+    # 中心 ±0.475。隣り合う盤の金具どうしの間隔は 0.05 m（y=0.475 と 0.525）。
+    # 奥の金具: 背面の辺 x=1.7 から 0.135 m 内側の x=1.565、同じ y。
+    lugs = []
+    for cy in (0.0, 1.0):
+        for dy in (-0.475, 0.475):
+            lugs.append(_ledger(0.635, cy + dy, 5, Pose(0, cy + dy, 0)))
+            lugs.append(_ledger(1.565, cy + dy, 1, Pose(3, cy + dy, math.pi)))
+    panels = estimate_panels(lugs, make_grid([(0.5, -0.5, 1.7, 1.5)]), [], P)
+    assert len(panels) == 2
+    by_y = sorted(panels, key=lambda pn: pn.y)
+    for pn, cy in zip(by_y, (0.0, 1.0)):
+        assert abs(pn.y - cy) < 0.01, pn            # 隣の盤の金具と取り違えない
+        assert abs(pn.x - 1.1) < 0.01, pn
+        assert abs(pn.front_length_m - 1.0) < 0.01, pn   # 間隔 0.95 + 2 × 0.025
+        assert abs(2 * pn.front_half_m - 1.2) < 0.01, pn  # 線の距離 0.93 + 2 × 0.135
+        front_x = pn.x + math.cos(pn.front_yaw) * pn.front_half_m
+        assert abs(front_x - 0.5) < 0.01, pn         # 正面の辺は線から外向き 0.135
+        assert pn.depth_measured and pn.lugs == 4
+
+
+def test_inset_back_to_back_depth():
+    # 背中合わせの盤: 幅 0.8 m・奥行き 1.6 m・中心 (2,0)・正面は東（+x）。
+    # 手前の金具は正面の辺 x=2.8 から 0.135 m 内側の x=2.665、横の縁から 0.025 m 内側で
+    # y=±0.375。奥の金具は背面の辺 x=1.2 から 0.135 m 内側の x=1.335、同じ y。
+    lugs = []
+    for dy in (-0.375, 0.375):
+        lugs.append(_ledger(2.665, dy, 5, Pose(5, dy, math.pi)))
+        lugs.append(_ledger(1.335, dy, 1, Pose(0, dy, 0)))
+    panels = estimate_panels(lugs, make_grid([(1.2, -0.4, 2.8, 0.4)]), [], P)
+    assert len(panels) == 1, panels
+    pn = panels[0]
+    assert pn.depth_measured and pn.lugs == 4
+    assert abs(2 * pn.front_half_m - 1.6) < 0.01, pn   # 線の距離 1.33 + 2 × 0.135
+    assert abs(pn.x - 2.0) < 0.01 and abs(pn.y - 0.0) < 0.01, pn
+    assert abs(pn.front_length_m - 0.8) < 0.01, pn     # 間隔 0.75 + 2 × 0.025
+
+
+def test_between_free_excludes_front_inset_not_side():
+    # 両端から除くのは奥行き方向の lug_front_inset_m（0.135）。細かい地図（res 0.01）で、
+    # 手前の端から 0.07〜0.09 m の所だけが空きなら見ない（横の 0.025 なら見えてしまう）。
+    w = h = 200
+    res, ox, oy = 0.01, -1.0, -1.0
+    def grid_with(free):
+        data = [-1] * (w * h)
+        for row in range(h):
+            for col in range(w):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                if free[0] <= cx <= free[1] and free[2] <= cy <= free[3]:
+                    data[row * w + col] = 0
+        return Grid(res, ox, oy, w, h, data)
+    near_end = grid_with((0.71, 0.73, -0.006, 0.006))
+    assert not core._between_free(near_end, 0.8, 0.0, 0.0, 0.0, P)
+    middle = grid_with((0.39, 0.41, -0.006, 0.006))
+    assert core._between_free(middle, 0.8, 0.0, 0.0, 0.0, P)
+
+
+def test_inset_defaults_and_params_yaml():
+    # WP-AUTO-37: 既定値と params.yaml が同じ手の数（前 0.135・横 0.025）であること。
+    assert Params().lug_front_inset_m == 0.135
+    assert Params().lug_side_inset_m == 0.025
+    import os
+    here = os.path.dirname(__file__)
+    yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
+    text = open(yml, encoding="utf-8").read()
+    assert "    lug_front_inset_m: 0.135\n" in text
+    assert "    lug_side_inset_m: 0.025\n" in text
