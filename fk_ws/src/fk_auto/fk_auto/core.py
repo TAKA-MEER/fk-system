@@ -84,11 +84,15 @@ class Params:
     # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9。
     # 既定で金具の道のみ。自律測定は ss の矩形を使わない）
     lug_conf_min: float = 0.5
-    lug_merge_m: float = 0.08
+    lug_merge_m: float = 0.5
     lug_merge_yaw_k: float = 2.0
     lug_merge_always_m: float = 0.02
+    lug_merge_chi2: float = 9.0
+    lug_cov_floor_m: float = 0.015
     lug_sigma0_m: float = 0.01
-    lug_sigma_k: float = 0.001
+    lug_sigma_k: float = 0.012
+    lug_sigma_bearing0_m: float = 0.005
+    lug_sigma_bearing_k: float = 0.006
     lug_line_tol_m: float = 0.05
     lug_line_gap_max_m: float = 2.0
     lug_face_support_min: float = 0.6
@@ -243,6 +247,11 @@ class LedgerLug:
     first_pose: Optional[Pose] = None
     ring_yaw_rad: Optional[float] = None       # リング面の向き（地図の座標・[0, π)）
     ring_yaw_std_deg: Optional[float] = None   # まとめた向きのばらつきの見積もり（度）
+    info_xx: Optional[float] = None
+    info_xy: Optional[float] = None
+    info_yy: Optional[float] = None
+    info_bx: Optional[float] = None
+    info_by: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -692,37 +701,71 @@ def lug_to_map(lug: SsLug, request_pose: Pose) -> MapLug:
                   ring_yaw_rad=yaw, ring_yaw_std_deg=lug.ring_yaw_std_deg)
 
 
-def _lug_weight(distance_m: float, p: Params) -> float:
-    sigma = p.lug_sigma0_m + p.lug_sigma_k * distance_m * distance_m
-    return 1.0 / (sigma * sigma)
+def _lug_information(distance_m: float, x: float, y: float,
+                     first_pose: Optional[Pose], p: Params) -> Tuple[float, float, float]:
+    """1 回の見え方の対称情報行列 (xx, xy, yy)。"""
+    sigma_r = p.lug_sigma0_m + p.lug_sigma_k * distance_m * distance_m
+    radial_info = 1.0 / (sigma_r * sigma_r)
+    if first_pose is None:
+        return radial_info, 0.0, radial_info
+    dx, dy = x - first_pose.x, y - first_pose.y
+    origin_distance = math.hypot(dx, dy)
+    if origin_distance <= 0.001:
+        return radial_info, 0.0, radial_info
+    ux, uy = dx / origin_distance, dy / origin_distance
+    sigma_b = p.lug_sigma_bearing0_m + p.lug_sigma_bearing_k * distance_m
+    bearing_info = 1.0 / (sigma_b * sigma_b)
+    return (radial_info * ux * ux + bearing_info * uy * uy,
+            (radial_info - bearing_info) * ux * uy,
+            radial_info * uy * uy + bearing_info * ux * ux)
+
+
+def _inverse_sym2(xx: float, xy: float, yy: float) -> Tuple[float, float, float]:
+    det = xx * yy - xy * xy
+    return yy / det, -xy / det, xx / det
+
+
+def _ledger_information(lug: LedgerLug) -> Tuple[float, float, float, float, float]:
+    """現行の情報行列、または旧台帳の等方近似と情報ベクトルを返す。"""
+    if (lug.info_xx is not None and lug.info_xy is not None and lug.info_yy is not None
+            and lug.info_bx is not None and lug.info_by is not None):
+        return lug.info_xx, lug.info_xy, lug.info_yy, lug.info_bx, lug.info_by
+    diag = lug.weight_sum / 2.0
+    return diag, 0.0, diag, diag * lug.x, diag * lug.y
 
 
 def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: Params,
                first_pose: Optional[Pose] = None) -> List[LedgerLug]:
-    """新しい金具を台帳にまとめる（§2.9 の「金具の台帳」）。
+    """見え方を異方性情報行列で台帳へまとめ、位置と同じ金具かを推定する（§2.9）。
 
-    新しい金具から lug_merge_m 以内（そのときの台帳の位置で見る）に台帳の金具があれば同じ金具とし、
-    位置を遠くから見たものほど軽くした加重平均に直す（重み = 1/σ²、σ = lug_sigma0_m +
-    lug_sigma_k × d²）。無ければ足す。金具ごとに重みの合計・見えた回数・最初に見えたときの
-    機体の位置を持つ。高さは重み付き平均（無い見え方が混ざるときは None のまま残す）。
+    距離方向の σr = lug_sigma0_m + lug_sigma_k × d²、方位方向の σb =
+    lug_sigma_bearing0_m + lug_sigma_bearing_k × d とする。距離方向は依頼時の
+    first_pose から金具へ向かう方向で、first_pose が無い・金具まで 1 mm 以内なら両方向とも σr。
+    見え方の情報を台帳の情報行列・情報ベクトルへ加え、位置は逆行列と情報ベクトルの積で求める。
+    古い台帳の情報行列が無い場合は diag(weight_sum/2, weight_sum/2) として扱う。
+    weight_sum は情報行列の trace。高さ・リング向き・ばらつきの平均には見え方の trace を重みに使う。
 
-    リング面の向きも見る（WP-AUTO-41。DetailedDesign-auto.md §2.9 の「まとめ方」）:
-    新しい金具と台帳の金具の両方に向きとばらつきがあるとき、向きの差（180° 周期で最小の差）が
-    lug_merge_yaw_k × hypot(2 つのばらつき) を超えたら同じ金具にしない。ばらつきは度なので、
-    向きの差も度に変換して比べる。それ以外は距離だけで見る。
-    ただし距離が lug_merge_always_m 以内なら向きの条件を見ずに同じ金具とする（WP-AUTO-40）。
-    条件を満たす候補が複数あるときは、距離が最も近いものを選ぶ（台帳の順には寄らない）。
-    まとめた向きは位置と同じ重みで 180° 周期の平均にする。台帳のばらつきは、
-    分散を重みつき平均した値の平方根（無い側があるときは有る側の値をそのまま使う）。
+    同じ金具の候補は lug_merge_m 以内に限る。lug_merge_always_m 以内はリング向きを
+    見ずに同じとし、それ以外は既存のリング向き条件を適用してから、台帳と観測の共分散
+    （台帳各軸には lug_cov_floor_m² を加算）の合計によるマハラノビス距離の 2 乗が lug_merge_chi2
+    以下なら同じとする。always 候補があればユークリッド距離最小、それ以外は d² 最小を選ぶ。
+    向きの差は 180° 周期、ばらつきは度単位で比較する。高さとリング面の向きの扱いは従来どおり。
     """
     out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose,
-                     l.ring_yaw_rad, l.ring_yaw_std_deg) for l in ledger]
+                     l.ring_yaw_rad, l.ring_yaw_std_deg,
+                     l.info_xx, l.info_xy, l.info_yy, l.info_bx, l.info_by) for l in ledger]
     for nl in new_lugs:
-        w = _lug_weight(nl.distance_m, params)
+        ixx, ixy, iyy = _lug_information(nl.distance_m, nl.x, nl.y, first_pose, params)
+        obs_w = ixx + iyy
+        obs_bx, obs_by = ixx * nl.x + ixy * nl.y, ixy * nl.x + iyy * nl.y
+        obs_cxx, obs_cxy, obs_cyy = _inverse_sym2(ixx, ixy, iyy)
         hit = None
-        hit_dist_m = math.inf
+        hit_chi2 = math.inf
+        always_hit = None
+        always_dist_m = math.inf
         for l in out:
-            dist_m = math.hypot(l.x - nl.x, l.y - nl.y)
+            dx, dy = l.x - nl.x, l.y - nl.y
+            dist_m = math.hypot(dx, dy)
             if dist_m > params.lug_merge_m:
                 continue
             if (dist_m > params.lug_merge_always_m
@@ -731,32 +774,48 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
                     and math.degrees(_yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad))
                     > params.lug_merge_yaw_k * math.hypot(l.ring_yaw_std_deg, nl.ring_yaw_std_deg)):
                 continue    # 近いが向きが違う金具（継ぎ目をはさむ隣の金具）とはまとめない
-            if dist_m < hit_dist_m:
-                hit = l
-                hit_dist_m = dist_m
+            if dist_m <= params.lug_merge_always_m:
+                if dist_m < always_dist_m:
+                    always_hit, always_dist_m = l, dist_m
+                continue
+            lixx, lixy, liyy, _, _ = _ledger_information(l)
+            lcxx, lcxy, lcyy = _inverse_sym2(lixx, lixy, liyy)
+            sxx = lcxx + params.lug_cov_floor_m ** 2 + obs_cxx
+            sxy = lcxy + obs_cxy
+            syy = lcyy + params.lug_cov_floor_m ** 2 + obs_cyy
+            qxx, qxy, qyy = _inverse_sym2(sxx, sxy, syy)
+            chi2 = qxx * dx * dx + 2.0 * qxy * dx * dy + qyy * dy * dy
+            if chi2 <= params.lug_merge_chi2 and chi2 < hit_chi2:
+                hit, hit_chi2 = l, chi2
+        if always_hit is not None:
+            hit = always_hit
         if hit is None:
-            out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose,
-                                 nl.ring_yaw_rad, nl.ring_yaw_std_deg))
+            out.append(LedgerLug(nl.x, nl.y, nl.height_m, obs_w, 1, first_pose,
+                                 nl.ring_yaw_rad, nl.ring_yaw_std_deg,
+                                 ixx, ixy, iyy, obs_bx, obs_by))
         else:
-            total = hit.weight_sum + w
+            lixx, lixy, liyy, libx, liby = _ledger_information(hit)
+            old_w = lixx + liyy
+            total = old_w + obs_w
             if hit.ring_yaw_rad is not None and nl.ring_yaw_rad is not None:
-                hit.ring_yaw_rad = _yaw_mean_pi(hit.ring_yaw_rad, hit.weight_sum,
-                                                nl.ring_yaw_rad, w)
+                hit.ring_yaw_rad = _yaw_mean_pi(hit.ring_yaw_rad, old_w, nl.ring_yaw_rad, obs_w)
             elif hit.ring_yaw_rad is None:
                 hit.ring_yaw_rad = nl.ring_yaw_rad
             if hit.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None:
                 hit.ring_yaw_std_deg = math.sqrt(
-                    (hit.weight_sum * hit.ring_yaw_std_deg ** 2
-                     + w * nl.ring_yaw_std_deg ** 2) / total)
+                    (old_w * hit.ring_yaw_std_deg ** 2 + obs_w * nl.ring_yaw_std_deg ** 2) / total)
             elif hit.ring_yaw_std_deg is None:
                 hit.ring_yaw_std_deg = nl.ring_yaw_std_deg
-            hit.x = (hit.x * hit.weight_sum + nl.x * w) / total
-            hit.y = (hit.y * hit.weight_sum + nl.y * w) / total
             if hit.height_m is not None and nl.height_m is not None:
-                hit.height_m = (hit.height_m * hit.weight_sum + nl.height_m * w) / total
+                hit.height_m = (hit.height_m * old_w + nl.height_m * obs_w) / total
             elif hit.height_m is None:
                 hit.height_m = nl.height_m
-            hit.weight_sum = total
+            hit.info_xx, hit.info_xy, hit.info_yy = lixx + ixx, lixy + ixy, liyy + iyy
+            hit.info_bx, hit.info_by = libx + obs_bx, liby + obs_by
+            cov_xx, cov_xy, cov_yy = _inverse_sym2(hit.info_xx, hit.info_xy, hit.info_yy)
+            hit.x = cov_xx * hit.info_bx + cov_xy * hit.info_by
+            hit.y = cov_xy * hit.info_bx + cov_yy * hit.info_by
+            hit.weight_sum = hit.info_xx + hit.info_yy
             hit.count += 1
     return out
 
