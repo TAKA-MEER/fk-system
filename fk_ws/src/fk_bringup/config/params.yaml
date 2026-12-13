@@ -57,6 +57,7 @@ auto_runner:
     lug_merge_m: 0.08
     lug_merge_yaw_deg: 15.0
     lug_merge_yaw_std_max_deg: 10.0
+    lug_merge_always_m: 0.02
     lug_sigma0_m: 0.01
     lug_sigma_k: 0.001
     lug_line_tol_m: 0.05

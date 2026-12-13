@@ -87,6 +87,7 @@ class Params:
     lug_merge_m: float = 0.08
     lug_merge_yaw_deg: float = 15.0
     lug_merge_yaw_std_max_deg: float = 10.0
+    lug_merge_always_m: float = 0.02
     lug_sigma0_m: float = 0.01
     lug_sigma_k: float = 0.001
     lug_line_tol_m: float = 0.05
@@ -710,6 +711,7 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
     新しい金具と台帳の金具の両方に向きがあり、両方のばらつきが
     lug_merge_yaw_std_max_deg 以下のときだけ、向きの差（180° 周期で最小の差）が
     lug_merge_yaw_deg を超えたら同じ金具にしない。それ以外は距離だけで見る。
+    ただし距離が lug_merge_always_m 以内なら向きの条件を見ずに同じ金具とする（WP-AUTO-40）。
     まとめた向きは位置と同じ重みで 180° 周期の平均にする。台帳のばらつきは、
     分散を重みつき平均した値の平方根（無い側があるときは有る側の値をそのまま使う）。
     """
@@ -721,9 +723,11 @@ def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: 
         w = _lug_weight(nl.distance_m, params)
         hit = None
         for l in out:
-            if math.hypot(l.x - nl.x, l.y - nl.y) > params.lug_merge_m:
+            dist_m = math.hypot(l.x - nl.x, l.y - nl.y)
+            if dist_m > params.lug_merge_m:
                 continue
-            if (l.ring_yaw_rad is not None and nl.ring_yaw_rad is not None
+            if (dist_m > params.lug_merge_always_m
+                    and l.ring_yaw_rad is not None and nl.ring_yaw_rad is not None
                     and l.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None
                     and l.ring_yaw_std_deg <= std_max_deg and nl.ring_yaw_std_deg <= std_max_deg
                     and _yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad) > yaw_max_rad):
