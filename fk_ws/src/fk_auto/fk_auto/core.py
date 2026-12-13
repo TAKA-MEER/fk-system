@@ -136,7 +136,7 @@ class Params:
     witness_arm_move_timeout_ms: float = 30000.0
     witness_measure_timeout_ms: float = 120000.0
     # 自律測定の盤前の作業（DetailedDesign-panel.md §5。WP-PANEL-01 で足した）
-    panel_raise_margin_mm: float = 200.0
+    panel_raise_margin_mm: float = 40.0
     panel_cover_height_mm: float = 150.0
     arm_bottom_at_lift_bottom_mm: float = 1700.0
     panel_align_tol_m: float = 0.03
