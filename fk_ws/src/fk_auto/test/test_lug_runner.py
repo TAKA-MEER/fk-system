@@ -278,15 +278,15 @@ def test_map_generation_change_drops_ledger():
     assert len(w.runner.get_layout().panels) == 1
     # 地図の世代が変わる（th が新しい地図を作り直す）
     w.th.model.map_instance_id = "map-new"
-    w.ss.responder = scene_lug_responder(w.pose, [(3.0, 3.0, math.pi, 1.2, 1.0)], hide_back=True)
-    w.th.model.grid = make_grid(((2.5, 2.4, 3.5, 3.6),))
+    w.ss.responder = scene_lug_responder(w.pose, [(3.0, 0.0, math.pi, 1.2, 1.0)], hide_back=True)
+    w.th.model.grid = make_grid(((2.5, -0.6, 3.5, 0.6),))
     w.cmd("auto.rescan")
     w.until_phase("SELECT")
     layout = w.runner.get_layout()
     assert layout.map_instance_id == "map-new"
     assert len(layout.panels) == 1
-    assert abs(layout.panels[0].y - 3.0) < 0.1   # 新しい世代の盤だけ
-    assert all(abs(l.y - 3.0) < 1.5 for l in w.runner._lug_ledger)
+    assert abs(layout.panels[0].y - 0.0) < 0.1   # 新しい世代の盤だけ
+    assert all(abs(l.x - 2.635) < 0.1 for l in w.runner._lug_ledger)
 
 
 def test_reentry_drops_ledger():
@@ -304,13 +304,13 @@ def test_reentry_drops_ledger():
     assert w.th.model.human_enter_auto()
     w.tick(2)
     assert w.cmd("auto.begin").accepted
-    w.ss.responder = scene_lug_responder(w.pose, [(3.0, 3.0, math.pi, 1.2, 1.0)], hide_back=True)
-    w.th.model.grid = make_grid(((2.5, 2.4, 3.5, 3.6),))
+    w.ss.responder = scene_lug_responder(w.pose, [(3.0, 0.0, math.pi, 1.2, 1.0)], hide_back=True)
+    w.th.model.grid = make_grid(((2.5, -0.6, 3.5, 0.6),))
     w.until_phase("SELECT")
     layout = w.runner.get_layout()
     assert len(layout.panels) == 1
-    assert abs(layout.panels[0].y - 3.0) < 0.1
-    assert all(abs(l.y - 3.0) < 1.5 for l in w.runner._lug_ledger)
+    assert abs(layout.panels[0].y - 0.0) < 0.1
+    assert all(abs(l.x - 2.635) < 0.1 for l in w.runner._lug_ledger)
 
 
 def test_survey_without_height_still_builds_layout():

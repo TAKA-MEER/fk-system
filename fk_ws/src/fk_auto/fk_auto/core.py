@@ -96,7 +96,8 @@ class Params:
     lug_between_max_m: float = 0.4
     lug_match_along_m: float = 0.1
     lug_match_width_m: float = 0.1
-    lug_edge_inset_m: float = 0.1
+    lug_front_inset_m: float = 0.135
+    lug_side_inset_m: float = 0.025
     lug_inside_check_m: float = 0.2
     lug_ring_above_top_m: float = 0.04
     panel_depth_min_m: float = 0.5
@@ -725,7 +726,7 @@ def _between_free(grid: Grid, ax: float, ay: float, bx: float, by: float, p: Par
     """2 つの線（または対と 1 個の金具）の間に空きのマスがあるか（§2.9 の段 5 の先頭の文）。
 
     点 (ax, ay) から (bx, by) への線分を地図の解像度ほどの刻みでたどり、両端から
-    lug_edge_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
+    lug_front_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
     1 つでもあれば真。盤の中は塞がっているか分からない。通路は空き。
     _cache が渡されたら、端点の組（順序はどちらでも同じ）で結果を覚える（WP-AUTO-25）。
     """
@@ -744,7 +745,7 @@ def _between_free_uncached(grid: Grid, ax: float, ay: float, bx: float, by: floa
                            p: Params) -> bool:
     dx, dy = bx - ax, by - ay
     length = math.hypot(dx, dy)
-    inset = p.lug_edge_inset_m
+    inset = p.lug_front_inset_m
     if length <= 2.0 * inset:
         return False
     step = grid.resolution if grid.resolution > 0 else 0.05
@@ -1504,7 +1505,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             ox, oy = math.cos(line.outward_rad), math.sin(line.outward_rad)
             cands.append(dict(line=line, pair=pair, mid=(mx, my),
                               spacing=_pair_spacing(pair),
-                              front=(mx + p.lug_edge_inset_m * ox, my + p.lug_edge_inset_m * oy),
+                              front=(mx + p.lug_front_inset_m * ox, my + p.lug_front_inset_m * oy),
                               outward=line.outward_rad, single=None))
     for line in one_lines:
         # 1 個だけの線は、そのままでは盤にしない（段 5 の L 字の奥の 1 個としてだけ使う）
@@ -1605,14 +1606,14 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         if lug_ids & used_lugs:
             continue    # 別の盤の奥の対として使われた対は、別に盤にしない
         line = cand["line"]
-        width = cand["spacing"] + 2.0 * p.lug_edge_inset_m
+        width = cand["spacing"] + 2.0 * p.lug_side_inset_m
         heights = [l.height_m for l in cand["pair"] if l.height_m is not None]
         if ci in bound:
             b = bound[ci]
             used_lugs |= lug_ids
             if b["back_pair"] is not None:
                 used_lugs |= {id(b["back_pair"][0]), id(b["back_pair"][1])}
-            depth = b["dist"] + 2.0 * p.lug_edge_inset_m
+            depth = b["dist"] + 2.0 * p.lug_front_inset_m
             if b["back_pair"] is not None:
                 heights += [l.height_m for l in b["back_pair"] if l.height_m is not None]
                 nlugs = 4

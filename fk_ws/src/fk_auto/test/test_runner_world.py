@@ -157,11 +157,11 @@ class World:
                           (req.azimuth_from_rad,), (req.azimuth_span_rad,), lugs=tuple(lugs))
 
     def _lugs_of(self, wp: WPanel, pose, req):
-        """盤の四隅の金具（inset 0.1 m 内側）から、依頼の範囲・距離に入るものを機体基準で返す。"""
+        """盤の四隅の金具（横 0.025 m・奥行き方向 0.135 m 内側）から、依頼の範囲・距離に入るものを機体基準で返す。"""
         fx, fy = math.cos(wp.yaw), math.sin(wp.yaw)
         rx, ry = -fy, fx
-        half_along = max(0.0, wp.w / 2.0 - 0.1)
-        half_depth = max(0.0, wp.d / 2.0 - 0.1)
+        half_along = max(0.0, wp.w / 2.0 - 0.025)
+        half_depth = max(0.0, wp.d / 2.0 - 0.135)
         out = []
         for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
             wx = wp.x + sa * half_along * rx - sd * half_depth * fx

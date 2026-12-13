@@ -69,9 +69,9 @@ def test_false_row_of_close_lugs_does_not_steal_back_line():
         pn = by_y[y]
         assert pn.depth_measured, pn
         assert pn.lugs == 4
-        assert abs(pn.x - 1.8) < 0.05           # 0.8 + inset 0.1 + (2.0 + 2*0.1) / 2
-        assert abs(2 * pn.front_half_m - 2.2) < 0.05   # 線の距離 2.0 + 2 × inset 0.1
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.x - 1.8) < 0.05           # 0.8 - 0.135 + (2.0 + 2*0.135) / 2
+        assert abs(2 * pn.front_half_m - 2.27) < 0.05   # 線の距離 2.0 + 2 × lug_front_inset_m 0.135
+        assert abs(pn.front_length_m - 0.55) < 0.05   # 間隔 0.5 + 2 × lug_side_inset_m 0.025
 
 
 def test_extra_lug_beyond_row_end_resolves_end_panel():
@@ -90,8 +90,8 @@ def test_extra_lug_beyond_row_end_resolves_end_panel():
     end = all_by_y[0.0]
     assert end.depth_measured
     assert end.lugs == 4
-    assert abs(2 * end.front_half_m - 2.2) < 0.05
-    assert abs(end.front_length_m - 0.7) < 0.05
+    assert abs(2 * end.front_half_m - 2.27) < 0.05
+    assert abs(end.front_length_m - 0.55) < 0.05
 
 
 def test_ambiguous_end_panel_stays_unknown():
