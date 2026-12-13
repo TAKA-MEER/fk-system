@@ -873,3 +873,123 @@ def test_inset_defaults_and_params_yaml():
     text = open(yml, encoding="utf-8").read()
     assert "    lug_front_inset_m: 0.135\n" in text
     assert "    lug_side_inset_m: 0.025\n" in text
+
+
+# WP-AUTO-38: リング面の向きもまとめる条件に使う（ss の口の版 5）
+# 角度は度で考えて rad に直す。金具の向きは 180° 周期で [0, π)。
+def _deg(d):
+    return math.radians(d)
+
+
+def _map_lug(x, y, yaw_deg=None, std_deg=1.0, distance_m=1.0):
+    return MapLug(x, y, None, 0.9, distance_m,
+                  None if yaw_deg is None else _deg(yaw_deg),
+                  None if yaw_deg is None else std_deg)
+
+
+def test_lug_to_map_adds_pose_yaw_and_folds_pi():
+    # 機体の向き 100° で機体基準 120° → 地図 220° → π で畳んで 40°
+    m = lug_to_map(SsLug(1.0, 0.0, None, 0.9, _deg(120), 2.0), Pose(0.0, 0.0, _deg(100)))
+    assert abs(m.ring_yaw_rad - _deg(40)) < 1e-9
+    assert m.ring_yaw_std_deg == 2.0
+    # 向きが無い金具は None のまま
+    m2 = lug_to_map(SsLug(1.0, 0.0), Pose(0.0, 0.0, _deg(100)))
+    assert m2.ring_yaw_rad is None and m2.ring_yaw_std_deg is None
+
+
+def test_merge_seam_pair_not_merged_when_yaw_differs():
+    # 継ぎ目をはさむ 2 個（50 mm 離れ・向きが 40° 違う）を 2 か所から見た結果として
+    # 台帳に入れると 2 個のまま（同じ金具の見え方はまとまるが、継ぎ目の 2 個は 1 個にしない）
+    first = [_map_lug(0.0, 0.325, 40), _map_lug(0.0, 0.375, 80)]
+    second = [_map_lug(0.0, 0.325, 40), _map_lug(0.0, 0.375, 80)]
+    ledger = merge_lugs([], first, P, first_pose=Pose(-1, 0.35, 0))
+    assert len(ledger) == 2            # 同じ見え方の中でも向きで分けている
+    ledger = merge_lugs(ledger, second, P)
+    assert len(ledger) == 2            # 2 か所から見ても 2 個のまま（4 個に増えない）
+    assert all(l.count == 2 for l in ledger)
+    # 向きが無いときは今までどおり距離（0.08 m 以内）だけで 1 個にまとまる
+    ledger = merge_lugs([], [_map_lug(0.0, 0.325), _map_lug(0.0, 0.375)], P,
+                        first_pose=Pose(-1, 0.35, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.0, 0.325), _map_lug(0.0, 0.375)], P)
+    assert len(ledger) == 1
+
+
+def test_merge_same_lug_yaw_diff_10_merges():
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 30)], P, first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.01, 0.0, 40)], P)
+    assert len(ledger) == 1
+    assert ledger[0].count == 2
+
+
+def test_merge_large_std_yaw_not_compared():
+    # ばらつきが 10° を超える向きは比べない。向きが 40° 違っても距離だけでまとまる
+    for ledger_std, new_std in ((20.0, 1.0), (1.0, 20.0), (20.0, 20.0)):
+        ledger = merge_lugs([], [_map_lug(0.0, 0.0, 20, ledger_std)], P,
+                            first_pose=Pose(-1, 0, 0))
+        ledger = merge_lugs(ledger, [_map_lug(0.0, 0.0, 60, new_std)], P)
+        assert len(ledger) == 1, (ledger_std, new_std)
+
+
+def test_merge_yaw_period_180():
+    # 向き 2° と 178° は差 4° として扱う（まとまる）
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 2)], P, first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.0, 0.0, 178)], P)
+    assert len(ledger) == 1
+    # 平均も周期を畳んで 0° 付近（90° にならない）。重みが同じ距離なら 0°
+    yaw = ledger[0].ring_yaw_rad
+    assert min(yaw, math.pi - yaw) < _deg(1)
+
+
+def test_merge_yaw_mean_weighted_period():
+    # 2° と 178° の平均は 0° 付近。2°（近い）と 80°（遠い）なら近いの重みが勝って 2° 寄り
+    ledger = merge_lugs([], [_map_lug(0.0, 0.0, 2, distance_m=1.0)], P,
+                        first_pose=Pose(-1, 0, 0))
+    ledger = merge_lugs(ledger, [_map_lug(0.0, 0.0, 178, distance_m=1.0)], P)
+    assert min(ledger[0].ring_yaw_rad, math.pi - ledger[0].ring_yaw_rad) < _deg(1)
+
+
+def test_merge_yaw_params_defaults_and_yaml():
+    assert Params().lug_merge_yaw_deg == 15.0
+    assert Params().lug_merge_yaw_std_max_deg == 10.0
+    import os
+    here = os.path.dirname(__file__)
+    yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
+    text = open(yml, encoding="utf-8").read()
+    assert "    lug_merge_yaw_deg: 15.0\n" in text
+    assert "    lug_merge_yaw_std_max_deg: 10.0\n" in text
+
+
+def _scene38_ledger(ring_yaw):
+    # 幅 0.7 m・奥行き 1.0 m の盤が 3 面（中心 (1.1, 0/0.7/1.4)・正面は西 -x）。
+    # 金具は前面から 0.135 m・横の縁から 0.025 m（手前 x=0.735・奥 x=1.465、
+    # y は中心 ±0.325）。偽の ss で 2 か所（西側の 2 点）から見る。
+    from fk_auto.fakes import SsRequestRecord, scene_lug_responder
+    panels = [(1.1, cy, math.pi, 0.7, 1.0) for cy in (0.0, 0.7, 1.4)]
+    holder = {}
+    responder = scene_lug_responder(lambda: holder["pose"], panels,
+                                    ring_yaw=ring_yaw)
+    ledger = []
+    for pose in (Pose(0.0, 0.7, 0.0), Pose(0.0, 0.2, 0.0)):
+        holder["pose"] = pose
+        resp = responder(SsRequestRecord("x", -math.pi, 2 * math.pi, 5.0, 10, 0))
+        new = [lug_to_map(l, pose) for l in reversed(resp.lugs)]
+        ledger = merge_lugs(ledger, new, P, first_pose=pose)
+    return ledger
+
+
+def test_scene38_fake_ss_ring_yaw_assembles_all_panels():
+    grid = make_grid([(0.6, -0.35, 1.6, 1.75)])
+    ledger = _scene38_ledger(True)
+    assert len(ledger) == 12
+    panels = estimate_panels(ledger, grid, [], P)
+    assert len(panels) == 3, panels
+    for pn, cy in zip(sorted(panels, key=lambda p: p.y), (0.0, 0.7, 1.4)):
+        assert abs(pn.x - 1.1) < 0.01, pn
+        assert abs(pn.y - cy) < 0.01, pn
+        assert abs(pn.front_length_m - 0.7) < 0.01, pn
+        assert abs(2 * pn.front_half_m - 1.0) < 0.01, pn
+        assert pn.depth_measured and pn.lugs == 4
+    # 向きを返さない偽の ss では継ぎ目の金具がまとまり、組めない盤が出る（今の不具合）
+    ledger_no_yaw = _scene38_ledger(False)
+    panels_no = estimate_panels(ledger_no_yaw, grid, [], P)
+    assert len(panels_no) < 3, panels_no
