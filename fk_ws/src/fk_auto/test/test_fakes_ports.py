@@ -48,6 +48,46 @@ def test_fakeLift_human_operating_does_not_move_but_records():
     assert lift.status().operator_is_human
 
 
+def test_fakeLift_goto_same_destination_preserves_result_until_new():
+    # 昇降機の口の goto の決まり（DetailedDesign-panel.md §2.2）: 結果のあとの同じ行き先は保つ。
+    lift = FakeLift(height_mm=0.0)
+    lift.goto_step_mm = 1000.0   # 1 回の advance で着く
+    lift.advance(100.0)
+    lift.goto(1000.0)
+    assert lift.goto_status() is None and len(lift.gotos) == 1
+    lift.advance(200.0)
+    assert lift.goto_status() == "ARRIVED" and lift.height_mm == 1000.0
+    # 高さが下がっても（測定で下がった）同じ行き先は結果を保ち、新しい指示にしない
+    lift.height_mm = 900.0
+    lift.goto(1000.0)
+    assert lift.goto_status() == "ARRIVED" and len(lift.gotos) == 1
+    # new=True なら新しい指示
+    lift.goto(1000.0, new=True)
+    assert lift.goto_status() is None and len(lift.gotos) == 2
+    lift.advance(300.0)
+    assert lift.goto_status() == "ARRIVED" and lift.height_mm == 1000.0
+    # 行き先が変われば新しい指示
+    lift.goto(800.0)
+    assert lift.goto_status() is None and len(lift.gotos) == 3
+    lift.advance(400.0)
+    assert lift.goto_status() == "ARRIVED"
+    # stop() のあとの同じ行き先は新しい指示
+    lift.stop()
+    lift.goto(800.0)
+    assert lift.goto_status() is None and len(lift.gotos) == 4
+
+
+def test_fakeLift_goto_preserves_not_arrived_until_new():
+    lift = FakeLift(height_mm=0.0)
+    lift.goto_refuse = True
+    lift.goto(1000.0)
+    assert lift.goto_status() == "NOT_ARRIVED" and len(lift.gotos) == 1
+    lift.goto(1000.0)
+    assert lift.goto_status() == "NOT_ARRIVED" and len(lift.gotos) == 1
+    lift.goto(1000.0, new=True)
+    assert lift.goto_status() == "NOT_ARRIVED" and len(lift.gotos) == 2
+
+
 def test_fakeLift_unreadable_and_disconnected():
     lift = FakeLift()
     lift.advance(100)

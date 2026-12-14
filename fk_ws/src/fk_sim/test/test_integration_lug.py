@@ -31,6 +31,12 @@ def make_grid():
 
 @pytest.fixture
 def harness(ros_context):
+    try:
+        from conftest import HAVE_ROS
+    except ImportError:
+        HAVE_ROS = False
+    if not HAVE_ROS:
+        pytest.skip("ROS 2 が無い環境（コンテナで回す）")
     def pose():
         m = h.fake.model
         return core.Pose(m.x, m.y, m.yaw)

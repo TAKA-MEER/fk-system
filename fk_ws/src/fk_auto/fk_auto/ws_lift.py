@@ -315,18 +315,30 @@ class WsLiftPort(LiftPort):
             self._goto_target = None
             self._goto_press = None
 
-    def goto(self, target_mm: float) -> None:
+    def goto(self, target_mm: float, new: bool = False) -> None:
         """昇降機を目標の高さへ動かす指示を出す（WP-WIT-02）。
 
-        同じ目標で呼ばれ続けている間は同じ press で送り続ける。目標が変わったら新しい press で出す。
+        昇降機の口の ``goto`` の決まり（DetailedDesign-panel.md §2.2 の「昇降機の口の
+        ``goto`` の決まり」）: 同じ行き先なら、結果（``ARRIVED`` など）が出たあとも
+        新しい指示にしない（結果をそのまま返し、送らない。呼び続けてよい）。
+        行き先が変わったとき・``stop()`` のあと・明示的に ``new=True`` のときだけ、
+        新しい ``press`` で出す。
         """
         with self._lock:
-            if not self._goto_active or self._goto_target != float(target_mm):
+            target = float(target_mm)
+            if new or self._goto_target != target:
                 self._press += 1
                 self._goto_press = self._press
-                self._goto_target = float(target_mm)
+                self._goto_target = target
                 self._goto_active = True
                 self._goto_result = None
+            elif self._goto_result is not None:
+                # 結果が出たあとの同じ行き先: 結果を保ち、送らない（新しい指示にしない）
+                pass
+            elif not self._goto_active:
+                # 結果はまだ無いのに送っていない（接続の作り直し等）: 送りを再開する。
+                # 新しい press は作らない（press は同じまま）。
+                self._goto_active = True
 
     def goto_status(self):
         with self._lock:

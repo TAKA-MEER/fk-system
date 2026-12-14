@@ -1380,7 +1380,12 @@ class Runner:
             self._arm_results.remove(r)
             if r.result == "DONE":
                 self._maybe_queue_back()       # 正面側の AT_PANEL が終わった
-                self._record(self._cur, "DONE", "", self._cur_side or "front")
+                # 点ごとの結果を短く書く（DetailedDesign-panel.md §2.4。ArmResult.points）
+                reason = " ".join(f"{n}={v}" for n, v in r.points) if r.points else ""
+                self._record(self._cur, "DONE", reason, self._cur_side or "front")
+                if self._diag_fn is not None:
+                    self._diag("panel_points", panel_id=self._cur,
+                               side=self._cur_side or "front", points=list(r.points))
                 self._next_panel()
             elif r.result == "SKIPPED":
                 self._maybe_queue_back()

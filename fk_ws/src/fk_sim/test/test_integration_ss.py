@@ -10,7 +10,11 @@ import time
 import uuid
 
 import pytest
-import rclpy
+
+try:
+    import rclpy
+except ModuleNotFoundError:
+    pytest.skip("ROS 2 (rclpy) が無い環境", allow_module_level=True)
 from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter

@@ -30,7 +30,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from fk_auto import core
 from fk_auto.diag import make_diag
-from fk_auto.ports import NoMechanism, ThPort, ThReply, ThResult
+from fk_auto.panel_work import PanelWorker, make_arm_port
+from fk_auto.ports import ThPort, ThReply, ThResult
 from fk_auto.ros_ss import RosSsPort
 from fk_auto.runner import Runner, _startup_prefix
 from fk_auto.witness import WitnessRunner
@@ -142,11 +143,12 @@ class RosThPort(ThPort):
         return self._grid
 
     def send(self, command_id, command, map_instance_id='', x=0.0, y=0.0, yaw=0.0,
-             angle_rad=0.0) -> None:
+             angle_rad=0.0, side='', distance_m=0.0) -> None:
         req = MeasureCommand.Request()
         req.command_id, req.command, req.map_instance_id = command_id, command, map_instance_id
         req.x, req.y, req.yaw = float(x), float(y), float(yaw)
         req.angle_rad = float(angle_rad)
+        req.side, req.distance_m = side, float(distance_m)
         # サービスが見えなければ溜めて後で送らず、その場で拒否（th_unreachable）の返事にする
         # （関門を通した時点から様子が変わっているかもしれないため）
         if not self._cli.service_is_ready():
@@ -280,7 +282,23 @@ class AutoRunner(Node):
         self._diag = make_diag(self._cp.diag_dir)
         if self._diag is not None:
             self.get_logger().info(f"diag: {self._diag.path}")
-        self.runner = Runner(self._th, lift, ss, arm if arm is not None else NoMechanism(self._cp),
+        # 自律測定の盤前の作業（DetailedDesign-panel.md §2）。mechanism_bypass が false のとき
+        # NoMechanism の代わりに PanelWorker を作る。th の口は PanelWorker 専用にもう 1 本
+        # 持つ（WitnessRunner と同じ理由。返事・結果を取る口は使い分けが必要）。盤の引き方は
+        # Runner の今の盤の表を読む。
+        self._panel_worker = None
+        self._panel_halt_seq = 0
+        arm_impl = arm
+        if arm_impl is None:
+            arm_impl = make_arm_port(
+                self._cp,
+                lambda: RosThPort(self, subscribe_map=False),
+                lift, arm_ctl, self._panel_lookup,
+                command_id_prefix=_startup_prefix())
+            if isinstance(arm_impl, PanelWorker):
+                self._panel_worker = arm_impl
+                self._th_panel = arm_impl._th
+        self.runner = Runner(self._th, lift, ss, arm_impl,
                              self._cp, command_id_prefix=_startup_prefix(),
                              estimate_proxy=self._estimate_proxy, diag=self._diag)
         # WAIVER(demo): W-2 ss が無い間のお立会試験の仮の流れ。同じノードで WitnessRunner を回す。
@@ -303,6 +321,13 @@ class AutoRunner(Node):
         self._runner_timer = self.create_timer(self._ms('runner_period_ms'), self._run_state_machine)
         self._hb_timer = self.create_timer(self._ms('heartbeat_period_ms'), self._on_heartbeat_timer)
         self._state_timer = self.create_timer(self._ms('state_period_ms'), self._publish_state)
+
+    def _panel_lookup(self, panel_id):
+        """Runner の今の盤の表から盤を引く（PanelWorker の盤の引き方）。"""
+        runner = getattr(self, "runner", None)
+        if runner is None:
+            return None
+        return runner._core_panels.get(panel_id)
 
     def _start_witness_web(self):
         """仮の画面の HTTP を立てる（§4）。HTTP のスレッドは受け箱に積むだけ。"""
@@ -383,6 +408,13 @@ class AutoRunner(Node):
             fn(t)
         self._drain_inbox()
         self.runner.step(t)             # 例外は握りつぶさない
+        if self._panel_worker is not None:
+            self._panel_worker.step(t)
+            seq = getattr(self._panel_worker, "halt_seq", 0)
+            if seq != self._panel_halt_seq:
+                self.get_logger().warn(
+                    f"PanelWorker stopped: {self._panel_worker.last_halt_reason}")
+                self._panel_halt_seq = seq
         self.witness.step(t)
         self._last_run = time.monotonic()   # step を呼び終えてから記録する
         self._publish_if_changed()

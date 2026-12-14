@@ -215,8 +215,9 @@ def test_departure_check_rejects_start_from_pause_when_close():
 
 def test_unsupported_and_ui_commands_rejected():
     t = entered()
-    cid = t.send("meas.translate")                  # ADJUST が無い簡略化
-    assert t.reply(cid).reject_reason == "state_not_accepting"
+    cid = t.send("meas.translate", side="FORWARD", distance_m=0.1)  # AUTO/WAIT でも受ける（th §3.1）
+    assert t.reply(cid).accepted
+    assert [r.result for r in t.res(cid)] == ["DONE"]
     for cmd in ("ui.start", "meas.bogus"):          # meas. 以外・未知の meas.* は bad_argument
         cid = t.send(cmd)
         assert t.reply(cid).reject_reason == "bad_argument"
