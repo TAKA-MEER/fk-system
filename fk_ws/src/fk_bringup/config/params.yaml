@@ -39,6 +39,8 @@ auto_runner:
     ss_max_distance_m: 0.0
     recheck_span_rad: 3.1416
     recheck_match_max_m: 0.3
+    skip_retry_moved_m: 0.1
+    skip_retry_yaw_deg: 10.0
     estimate_timeout_s: 10.0
     diag_dir: ""
     diag_map: false

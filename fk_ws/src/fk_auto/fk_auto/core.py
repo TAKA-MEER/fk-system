@@ -71,6 +71,8 @@ class Params:
     recheck_span_rad: float = 3.1416
     ss_retry_max: int = 2
     recheck_match_max_m: float = 0.3
+    skip_retry_moved_m: float = 0.1
+    skip_retry_yaw_deg: float = 10.0
     # 盤前の作り直しの計算を待つ上限（names.md §5。WP-AUTO-28）。過ぎたらその訪問を top_not_found
     estimate_timeout_s: float = 10.0
     # 調べ物の記録（names.md §5。WP-AUTO-29。sim の調べ物用。空なら書かない）
