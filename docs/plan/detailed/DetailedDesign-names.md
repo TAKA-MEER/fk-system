@@ -155,6 +155,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `corner_inset_m` | m | 0.10 | 先方（[Spec.md](../spec/Spec.md) §1.3。四隅は天面の隅から内側 100 mm を狙う）。`needs_back`。2026-11-23 |
 | `panel_depth_max_m` | m | 2.04 | 先方（[Spec-auto.md](../spec/Spec-auto.md) §3。背中合わせの盤の奥行きは 1400〜2040 mm になりうる）。奥行きが分からない盤の背面側の立ち位置・`match_back`・`merge_back`。2026-11-23 |
 | `reroute_max` | 回 | 3 | 暫定（仕様は「何回か」） |
+| `skip_retry_moved_m` | m | 0.1 | 暫定（2026-12-14。[-auto.md](DetailedDesign-auto.md) §2.11。`top_not_found` で飛ばした盤は、中心がこれだけ動いていれば試し直す。`WP-AUTO-45`） |
+| `skip_retry_yaw_deg` | 度 | 10 | 暫定（2026-12-14。同上。正面の向きがこれだけ変わっていれば試し直す） |
 | `blocked_wait_s` | s | 5 | 暫定（`BLOCKED` がこれだけ続いたら経路の再計算を出す） |
 | `progress_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10「止まっては進む」。`BLOCKED` の間にこれだけ進んでいれば経路の再計算の回数を 0 に戻す） |
 | `look_wait_s` | s | 8 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.10「見回し」。`path_unknown` がこれだけ続き進んでいなければ見回す） |
@@ -175,9 +177,15 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `row_yaw_tol_rad` | rad | 0.17 | 暫定（約 10°。同じ列とみなす正面の向きの差） |
 | `lug_layout` | — | `false` | 2026-12-02（[-auto.md](DetailedDesign-auto.md) §2.9。`true` で ss の金具から盤を推定する。ss が金具を返す版が入ったら既定を `true` にし、この設定ごと消す） |
 | `lug_conf_min` | — | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた） |
-| `lug_merge_m` | m | 0.08 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。別の場所から見た同じ金具の差は 5 cm 以内だった） |
+| `lug_merge_m` | m | 0.5 | 2026-12-14 改める（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9。同じ金具の候補にする丸い範囲。以前は 0.08 で同じ金具かどうかを決めていたが、決めるのは `lug_merge_chi2` に移した。距離の方向の誤差は 2 倍の誤差で 30 cm 近くになるため広げた） |
+| `lug_merge_always_m` | m | 0.02 | 2026-12-13（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-40`。sim で同じ金具の位置の差は 12 mm 以内、継ぎ目の 2 個は 35 mm 以上だった） |
+| `lug_merge_yaw_k` | — | 2.0 | 2026-12-13 ユーザー決定（[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。`WP-AUTO-41`。向きの差をこの倍数 × hypot(2 つのばらつき) と比べる。`lug_merge_yaw_deg`・`lug_merge_yaw_std_max_deg` はこれで使わなくなる） |
+| `lug_merge_chi2` | — | 9.0 | 2026-12-14（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9 の「まとめ方」。マハラノビス距離の 2 乗の上限〈3σ〉） |
+| `lug_cov_floor_m` | m | 0.015 | 2026-12-14（`WP-AUTO-44`。同。比べるときに台帳の共分散の各軸に足す σ。無いと誤差なしの sim で同じ金具が 17 組に分かれた） |
 | `lug_sigma0_m` | m | 0.01 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。金具の位置の重みの σ の距離によらない分。sim で近くの誤差が約 1 cm） |
-| `lug_sigma_k` | 1/m | 0.001 | 暫定（2026-12-02。同。σ の距離の 2 乗に比例する分。4 m で σ 約 2.6 cm・5 m で約 3.5 cm。実機で決め直す） |
+| `lug_sigma_k` | 1/m | 0.012 | 2026-12-14 改める（`WP-AUTO-44`。[-auto.md](DetailedDesign-auto.md) §2.9 の「重み」。距離の方向の σ の d² の係数。sim に見下ろしの角 0.5°・昇降機 20 mm の誤差を入れたとき、距離の方向の誤差は 3 m で中央値 6 cm・4 m で 12 cm だった。以前は向きを分けない σ で 0.001） |
+| `lug_sigma_bearing0_m` | m | 0.005 | 2026-12-14（`WP-AUTO-44`。同。方位の方向の σ の距離によらない分） |
+| `lug_sigma_bearing_k` | — | 0.006 | 2026-12-14（`WP-AUTO-44`。同。方位の方向の σ の d の係数。同じ誤差で方位の方向の誤差は 1〜4 m で中央値 1〜2 cm だった） |
 | `lug_line_tol_m` | m | 0.05 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の線からの外れ） |
 | `lug_line_gap_max_m` | m | 2.0 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線に沿って隣り合う金具の間がこれを超えたら線を切る。列の金具の間は 1.5 m ほどまで） |
 | `lug_face_support_min` | 割合 | 0.6 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.9 段 1。線の金具のうち、外向きに `lug_face_max_m` 以内に塞がったマスがあるものの割合の下限） |
@@ -187,7 +195,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_between_max_m` | m | 0.4 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。隣の盤の金具との隙間の上限） |
 | `lug_match_along_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具を同じ盤とみなす、列に沿った位置の差） |
 | `lug_match_width_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の対の間隔の差） |
-| `lug_edge_inset_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。金具の座の中心から天面の縁まで） |
+| `lug_front_inset_m` | m | 0.135 | 2026-12-13 ユーザー（金具の座の中心は盤の前面〈背面〉から 135 mm。[-auto.md](DetailedDesign-auto.md) §2.9 段 4・段 5。それまでは前と横を 1 つの値 0.1 で兼ねていた） |
+| `lug_side_inset_m` | m | 0.025 | 2026-12-13 ユーザー（金具の座の中心は隣の盤〈盤の横の縁〉から 25 mm。§2.9 段 4 の幅） |
 | `lug_inside_check_m` | m | 0.2 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。盤でない物を除くとき、対の内側の地図を見る距離） |
 | `lug_ring_above_top_m` | m | 0.04 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。リングの中心の天面からの高さ） |
 | `panel_depth_min_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具の線の距離の下限） |
@@ -203,7 +212,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `explore_row_end_m` | m | 0.6 | 暫定（2026-12-09。同。列の端から最初の点までの、列に沿った距離） |
 | `explore_row_step_m` | m | 0.5 | 暫定（2026-12-09。同。列の端の先に並べる点の間隔） |
 | `explore_row_range_m` | m | 3.0 | 暫定（2026-12-09。同。列の端から最も遠い点までの、列に沿った距離の上限） |
-| `panel_raise_margin_mm` | mm | 200.0 | spec（仮）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。「十分に上げる」の余裕） |
+| `panel_raise_margin_mm` | mm | 40.0 | spec（仮）（2026-12-13 に 200 から。昇降機の上端 845 mm に収める。2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。「十分に上げる」の余裕） |
 | `panel_cover_height_mm` | mm | 150.0 | spec（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。排気口のカバーの高さ） |
 | `arm_bottom_at_lift_bottom_mm` | mm | 1700.0 | 暫定（腕の取り付けが未定。実機で決める）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §3。昇降機が下端にあるときの、起こした腕の下端の床からの高さ） |
 | `panel_align_tol_m` | m | 0.03 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。中心線からのずれをこれ以下なら直さない） |
@@ -211,6 +220,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `panel_move_retry_max` | 回 | 2 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.2。並進の残りを出し直す回数） |
 | `panel_cover_step_m` | m | 0.05 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。排気口のカバーで一度に下げる量） |
 | `panel_cover_back_max_m` | m | 0.30 | 暫定（`FK-V6`）（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.1。1 点で下げてよい合計） |
+| `panel_reaim_max` | 回 | 3 | 暫定（2026-12-09。[-panel.md](DetailedDesign-panel.md) §2.3 の `AIM`。1 点で向き直しの段へ戻ってよい回数） |
 | `explore_min_move_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。今の位置からこれより近い候補は使わない） |
 | `explore_tried_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10。試した候補からこの距離以内の候補は外す） |
 | `explore_max_goals` | 回 | 12 | 暫定（2026-12-02 に 8。**2026-12-09 に 12**: 列の端の見通しの点〈最大 6 個〉と裏側の点が加わり、8 では境の候補まで届かなかった。[-auto.md](DetailedDesign-auto.md) §2.10。訪問ごとに出す中継の目的地の上限） |

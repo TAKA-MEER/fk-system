@@ -80,21 +80,27 @@ class PanelWorker(ArmPort):
         self._act_cancelled = False
         self._act_rejected = ""
         self._turn_retries = 0
+        self._settle_since: Optional[float] = None   # 旋回の済みのあと向きが許容差の内に入った時刻
         self._tr_sends = 0
         self._tr_retries = 0
         self._align_iters = 0
+        self._align_backward = False   # ALIGN で後ろの目標へ後ろ向きに進むか（WP-PANEL-16）
+        self._align_target_yaw: Optional[float] = None  # 旋回を出す前に一度だけ決めた向き
         # 範囲の問い合わせ
         self._clear_id = ""
         self._clear_sent_ms = 0.0
         self._clear_results: Dict[str, str] = {}
         self._clear_asked = False
+        self._clear_sides: Tuple[str, ...] = ()   # 今の問い合わせで聞いた側（出し直しの「揃った」判定用）
         # 昇降機・腕・測定
         self._lift_sent = False
+        self._lift_stale_retries = 0   # 今の盤で CEILING_STALE のあと LIFT_UP を出し直した回数
         self._arm_sent = False
         self._measure_sent = False
         self._meas_id_seq = 0
         self._current_meas_id: Optional[int] = None
         self._cover_total = 0.0
+        self._reaims = 0   # 今の点で向き直しへ戻った回数（panel_reaim_max まで）
         self._results: List[ArmResult] = []
         # 一時停止・中止（§2.3）
         self._paused = False
@@ -173,6 +179,8 @@ class PanelWorker(ArmPort):
         self._stow_side_yaw = None
         self._stow_retried = False
         self._cover_total = 0.0
+        self._reaims = 0
+        self._lift_stale_retries = 0
         self._cancel_pending = False
         self._paused = False
         self._paused_emitted = False
@@ -262,6 +270,7 @@ class PanelWorker(ArmPort):
     def _next_point(self) -> bool:
         self._idx += 1
         self._cover_total = 0.0
+        self._reaims = 0
         self._point_raise_pending = False
         self._point_raise_done = False   # 次の点の TURN_FRONT では上げ直しを 1 回してよい
         self._skip_unreachable()
@@ -318,6 +327,19 @@ class PanelWorker(ArmPort):
                              clearance_result=clear_result, clearance_age_ms=age,
                              lift_moving=snap_moving or own_moving)
 
+    def _th_adjust_lag(self) -> bool:
+        """関門が通らなかった理由が、th の結果と状態の配信のずれ（WP-PANEL-04）か。
+
+        th は旋回・並進の DONE を返したあと、状態の配信が ADJUST から WAIT
+        （WORKING）へ変わるまで少し遅れる。そのあいだは関門が th_not_at_panel で
+        通らない。止まらずに待つ（出さずに次の周期でもう一度。段の締め切りは効く）。
+        PAUSE・ESTOP・IDLE などそれ以外の理由では止まる。判定は関門の理由キーと
+        th の state で行い、関門の通す条件自体は変えない。
+        """
+        th = self._snap.th
+        return (self._gate_reason == "th_not_at_panel"
+                and th is not None and th.state == "ADJUST")
+
     def _emit(self, command: str, **kw) -> bool:
         g = core.gate(command, self._snap, self.p, self._make_ctx())
         if not g.allowed:
@@ -333,6 +355,8 @@ class PanelWorker(ArmPort):
             self._act_kind, self._act_id, self._act_done, self._act_cancelled, self._act_rejected = \
                 "turn", cid, False, False, ""
             self._th.send(cid, "meas.turn", "", 0.0, 0.0, 0.0, kw["angle_rad"])
+            if self._phase == "ALIGN":
+                self._phase_since = self._now   # ALIGN の締め切りは動きごとに数え直す（WP-PANEL-16）
             return True
         if command == core.CMD_PANEL_TRANSLATE:
             if self._th is None:
@@ -344,6 +368,8 @@ class PanelWorker(ArmPort):
                 "translate", cid, False, False, ""
             self._th.send(cid, "meas.translate", "", 0.0, 0.0, 0.0, 0.0, kw["side"],
                           kw["distance_m"])
+            if self._phase == "ALIGN":
+                self._phase_since = self._now   # ALIGN の締め切りは動きごとに数え直す（WP-PANEL-16）
             return True
         if command in (core.CMD_PANEL_LIFT_UP, core.CMD_PANEL_LIFT_RESUME):
             if self._lift is None:
@@ -395,21 +421,25 @@ class PanelWorker(ArmPort):
             self._act_kind, self._act_id, self._act_done, self._act_cancelled, self._act_rejected = \
                 None, None, False, False, ""
             self._turn_retries = 0
+            self._settle_since = None
             self._tr_sends = 0
             self._tr_retries = 0
             self._align_iters = 0
+            self._align_backward = False
+            self._align_target_yaw = None
         self._lift_sent = False
         self._arm_sent = False
         if phase in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
             self._clear_asked = False
             self._clear_results = {}
+            self._clear_sides = ()
         if phase != "MEASURE":
             self._measure_sent = False
         if phase == "MEASURE":
             self._current_meas_id = None
 
-    def _queue_result(self, result: str, reason: str = "") -> None:
-        self._results.append(ArmResult(self._panel_id, result, reason, self._points_now()))
+    def _queue_result(self, result: str, reason: str = "", detail: str = "") -> None:
+        self._results.append(ArmResult(self._panel_id, result, reason, self._points_now(), detail))
         self._phase = "IDLE"
         self._panel, self._panel_id = None, ""
         self._points, self._points_out = [], []
@@ -421,8 +451,8 @@ class PanelWorker(ArmPort):
         self._point_raise_pending = False
         self._point_raise_done = False
 
-    def _finish(self, result: str, reason: str = "") -> None:
-        self._queue_result(result, reason)
+    def _finish(self, result: str, reason: str = "", detail: str = "") -> None:
+        self._queue_result(result, reason, detail)
 
     def _halt(self, reason: str) -> None:
         if self._phase == "IDLE":
@@ -450,11 +480,24 @@ class PanelWorker(ArmPort):
         return None
 
     def _ask_clearance(self, sides: Sequence[str]) -> None:
-        if self._clear_asked:
+        # th の状態の配信が ADJUST のあいだは出さない（WP-PANEL-12。DetailedDesign-panel.md §2.2）。
+        # th は ADJUST の間の問い合わせを state_not_accepting で断るので、出さずに次の周期でもう一度
+        # （段の締め切りは step の先頭で効く）。
+        th = self._snap.th
+        if th is not None and th.state == "ADJUST":
             return
+        if self._clear_asked:
+            if all(s in self._clear_results for s in self._clear_sides):
+                return
+            if self._now - self._clear_sent_ms < self.p.panel_clear_retry_ms:
+                return
+            # 答えが揃わなかったので新しい id で出し直す。前の答え（部分的に届いたもの含む）は捨てる
+            # （_drain は今の id の答えだけを見るので、古い id の遅れた答えは使われない）。
+            self._clear_results = {}
         self._cmd_seq += 1
         self._clear_id = f"{self._cmd_prefix}-clr{self._cmd_seq}"
         self._clear_sent_ms = self._now
+        self._clear_sides = tuple(sides)
         self._clear_asked = True
         if self._th is not None:
             self._th.check_clearance(self._clear_id, tuple(sides), self.p.witness_arm_region)
@@ -469,6 +512,8 @@ class PanelWorker(ArmPort):
             if abs(angle) <= tol:
                 return "done"
             if not self._emit(core.CMD_PANEL_TURN, angle_rad=angle):
+                if self._th_adjust_lag():
+                    return "wait"   # th の状態の配信がまだ ADJUST（WP-PANEL-04）
                 return "halt:" + (self._gate_reason or "gate")
             return "wait"
         if self._act_rejected:
@@ -479,11 +524,19 @@ class PanelWorker(ArmPort):
             return "wait"
         residual = core.angle_diff(target, s.th.yaw)
         if abs(residual) > tol:
-            if self._turn_retries < self.p.witness_turn_retry_max:
+            self._settle_since = None
+            if self._turn_retries < self.p.panel_turn_retry_max:
                 self._turn_retries += 1
                 self._act_kind = None
                 return "wait"
             return "halt:turn_not_aligned"
+        # 済みのあと、向きが許容差の内に panel_turn_settle_ms 続くまで待つ（WP-PANEL-09）
+        if self.p.panel_turn_settle_ms > 0:
+            if self._settle_since is None:
+                self._settle_since = self._now
+            if self._now - self._settle_since < self.p.panel_turn_settle_ms:
+                return "wait"
+        self._settle_since = None
         self._act_kind = None
         self._turn_retries = 0
         return "done"
@@ -496,10 +549,13 @@ class PanelWorker(ArmPort):
             if self._tr_sends > 0 and self._tr_retries >= self.p.panel_move_retry_max:
                 self._tr_sends = 0
                 return "halt:move_not_aligned"
+            if not self._emit(core.CMD_PANEL_TRANSLATE, side=side, distance_m=dist):
+                if self._th_adjust_lag():
+                    return "wait"   # th の状態の配信がまだ ADJUST（WP-PANEL-04）
+                return "halt:" + (self._gate_reason or "gate")
+            # 出し直しの数は並進を実際に出せたときだけ増やす（WP-PANEL-08）
             if self._tr_sends > 0:
                 self._tr_retries += 1
-            if not self._emit(core.CMD_PANEL_TRANSLATE, side=side, distance_m=dist):
-                return "halt:" + (self._gate_reason or "gate")
             self._tr_sends += 1
             return "wait"
         if self._act_rejected:
@@ -578,16 +634,24 @@ class PanelWorker(ArmPort):
                 self._halt("align_not_done")
                 return
             tx, ty = self._point_xy(pt.s_r, 0.0)
-            target_yaw = math.atan2(ty - s.th.y, tx - s.th.x)
-            st = self._turn_logic(s, target_yaw)
+            if self._act_kind is None:
+                # 向きと進む向きは旋回を出す前に一度だけ決める（WP-PANEL-16）。
+                # 目標が後ろ側なら反対向きへ回って後ろへ進み、旋回を 90° 以内にする。
+                raw_yaw = math.atan2(ty - s.th.y, tx - s.th.x)
+                self._align_backward = abs(core.angle_diff(raw_yaw, s.th.yaw)) > math.pi / 2.0
+                self._align_target_yaw = (core.wrap_angle(raw_yaw + math.pi)
+                                          if self._align_backward else raw_yaw)
+            st = self._turn_logic(s, self._align_target_yaw)
             if st == "done":
                 dist = math.hypot(tx - s.th.x, ty - s.th.y)
-                st2 = self._translate_logic(s, "FORWARD", dist)
+                side = "BACKWARD" if self._align_backward else "FORWARD"
+                st2 = self._translate_logic(s, side, dist)
                 if st2 == "done":
                     self._align_iters += 1
                 elif st2.startswith("halt:"):
                     if self._act_rejected:
-                        self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
+                        self._finish("SKIPPED", "arm_space_blocked",
+                                   detail=f"align_translate={self._act_rejected}")
                         return
                     self._halt(st2.split(":", 1)[1])
                     return
@@ -607,12 +671,24 @@ class PanelWorker(ArmPort):
             if st.startswith("halt:"):
                 r = st.split(":", 1)[1]
                 if self._act_rejected:
-                    self._finish("SKIPPED", "arm_space_blocked")   # ALIGN の並進の拒否だけ SKIPPED
+                    self._finish("SKIPPED", "arm_space_blocked",
+                               detail=f"align_translate={self._act_rejected}")
                     return
                 self._halt(r)
             elif st == "done" and abs(self._st()[0] - pt.s_r) <= tol_s:
                 self._enter("CLEAR_SIDE")
             return
+        # 位置が許容差の内でも、向きが −n から許容差を越えてずれていれば向き直す
+        # （DetailedDesign-panel.md §2.1。th は着いた向きを細かく揃えず、sim で 26° ずれた。
+        # CLEAR_SIDE の問い合わせは今の向きから ±90° 回した範囲で、ずれたまま問うと
+        # 盤の面にかかって両側 BLOCKED になる）。
+        if abs(core.angle_diff(s.th.yaw, self._facing)) > self.p.witness_turn_tol_rad:
+            st = self._turn_logic(s, self._facing)
+            if st.startswith("halt:"):
+                self._halt(st.split(":", 1)[1])
+                return
+            if st != "done":
+                return
         self._enter("CLEAR_SIDE")
 
     def _do_clear_side(self, s):
@@ -628,7 +704,9 @@ class PanelWorker(ArmPort):
         elif right == "CLEAR":
             self._side = "RIGHT"
         else:
-            self._finish("SKIPPED", "arm_space_blocked")
+            yaw_err = core.angle_diff(s.th.yaw, self._facing)
+            self._finish("SKIPPED", "arm_space_blocked",
+                         detail=f"LEFT={left} RIGHT={right} yaw_err={yaw_err:.3f}")
             return
         self._side_yaw = self._side_yaw_for(self._side)
         self._stow_side_yaw = self._side_yaw
@@ -639,15 +717,44 @@ class PanelWorker(ArmPort):
 
     def _do_lift_up(self, s):
         if not self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
-            self._halt(self._gate_reason or "gate")
-            return
+            if self._th_adjust_lag():
+                return
+            # 向きの確かめは最初の goto を出すときだけ。出し直し（同じ目標）が向きの推定の
+            # 流れで通らないときは止めず・出さずに待つ（CHECK_DEPLOY が向きを取り直す。
+            # DetailedDesign-panel.md §2.3）。ほかの理由は今のとおり止まる。
+            if not (self._lift_sent and self._gate_reason == "yaw_mismatch"):
+                self._halt(self._gate_reason or "gate")
+                return
         st = self._lift.goto_status() if self._lift is not None else None
         if st == "ARRIVED":
             self._lift_sent = False
             self._enter("CHECK_DEPLOY")
+        elif st == "NOT_ARRIVED" and self._lift_stale_wait():
+            return
         elif st in ("NOT_ARRIVED", "PREEMPTED"):
             self._lift_sent = False
             self._halt("lift_not_arrived" if st == "NOT_ARRIVED" else "lift_preempted")
+
+    def _lift_stale_wait(self) -> bool:
+        """LIFT_UP の goto が CEILING_STALE（天井の距離計の値が無い・古い）で終えたとき、
+        止めずに待って出し直す（WP-PANEL-10。DetailedDesign-panel.md §2.3）。
+
+        True なら待つ（または出し直した）ので止めない。理由が違う・出し直しが
+        panel_lift_stale_retry_max 回に達した・天井の状態が読めないときは False（今のとおり止まる）。
+        天井が ok に戻ったら、同じ目標を新しい指示（new=True）で出し直す。
+        """
+        if self._lift is None or self._lift.goto_reason() != "CEILING_STALE":
+            return False
+        if self._lift_stale_retries >= self.p.panel_lift_stale_retry_max:
+            return False
+        if self._lift.ceiling_ok() is not True:
+            return self._lift.ceiling_ok() is False
+        self._lift_sent = False   # 次の goto は新しい指示（new=True）
+        if self._emit(core.CMD_PANEL_LIFT_UP, target_mm=self._raise_mm):
+            self._lift_stale_retries += 1
+        else:
+            self._lift_sent = True   # 関門が通らなかった: 出さず・数えず、次の周期で見直す
+        return True
 
     def _do_check(self, s, nxt: str) -> None:
         self._ask_clearance(("CURRENT",))
@@ -657,7 +764,34 @@ class PanelWorker(ArmPort):
         if v == "CLEAR":
             self._enter(nxt)
 
+    def _realign_before_check(self, s) -> bool:
+        """問い合わせの前に、向きが横向きから許容差を越えてずれていれば向き直す（WP-PANEL-06）。
+
+        True なら向き直しの最中（または止まった）で、呼ぶ側は問い合わせずに返る。
+        昇降機を上げる間などに自己位置の向きが止まったまま流れ、そのまま DEPLOY・STOW に
+        入ると向きの確かめで止まるため（DetailedDesign-panel.md §2.3）。向き直す前に出した・
+        受けた問い合わせの結果は捨て、向きが揃ってから問い直す。
+        """
+        sy = self._make_ctx().side_yaw
+        if sy is None:
+            return False
+        if (self._act_kind != "turn"
+                and abs(core.angle_diff(s.th.yaw, sy)) <= self.p.witness_turn_tol_rad):
+            return False
+        self._clear_asked = False
+        self._clear_results = {}
+        self._clear_sides = ()
+        st = self._turn_logic(s, sy)
+        if st.startswith("halt:"):
+            self._halt(st.split(":", 1)[1])
+            return True
+        if st == "done":
+            return False
+        return True
+
     def _do_check_deploy(self, s):
+        if self._realign_before_check(s):
+            return
         self._ask_clearance(("CURRENT",))
         v = self._clear_results.get("CURRENT")
         if v is None:
@@ -668,6 +802,8 @@ class PanelWorker(ArmPort):
             self._halt("clearance_not_clear")
 
     def _do_check_stow(self, s):
+        if self._realign_before_check(s):
+            return
         self._ask_clearance(("CURRENT",))
         v = self._clear_results.get("CURRENT")
         if v is None:
@@ -688,6 +824,8 @@ class PanelWorker(ArmPort):
         if not self._arm_sent:
             cmd = core.CMD_PANEL_DEPLOY if pos == "deploy" else core.CMD_PANEL_STOW
             if not self._emit(cmd, pos=pos):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
         arm = s.arm
@@ -710,6 +848,8 @@ class PanelWorker(ArmPort):
             return
         if not self._arm_sent:
             if not self._emit(core.CMD_PANEL_STOW, pos="stow"):
+                if self._th_adjust_lag():
+                    return
                 self._halt(self._gate_reason or "gate")
 
     def _point_raise(self, s) -> bool:
@@ -717,7 +857,8 @@ class PanelWorker(ArmPort):
 
         1 点を測り終えて次の点へ向く前（TURN_FRONT の頭）に、昇降機の高さが
         ``raise_mm - witness_height_tol_mm / 2`` より下なら ``raise_mm`` へ上げ直す
-        （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。
+        （関門は CMD_PANEL_LIFT_RESUME）。高さが読めなければ止まる。最後の点のあと
+        格納へ向く前（TURN_STOW の頭）も同じ（WP-PANEL-14）。
         """
         if self._point_raise_done:
             # 今の点の上げ直しは 1 回だけ（ARRIVED が来たら高さを再び見ない）。
@@ -735,6 +876,8 @@ class PanelWorker(ArmPort):
             self._point_raise_pending = True
         # 上げ直しを出し続けて ARRIVED を待つ（最初の 1 回は _emit が new=True を出す）
         if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+            if self._th_adjust_lag():
+                return True
             self._halt(self._gate_reason or "gate")
             return True
         st = self._lift.goto_status() if self._lift is not None else None
@@ -757,6 +900,17 @@ class PanelWorker(ArmPort):
             return
         self._advance_turn(s, self._facing, "MOVE")
 
+    def _reaim(self, phase: str) -> bool:
+        """measure・並進を出す前の関門が向きのずれ（yaw_mismatch）だけで通らなかったとき、
+        止めずに向き直しの段へ戻る（点ごとに panel_reaim_max 回まで）。戻ったら True。"""
+        if self._gate_reason != "yaw_mismatch":
+            return False
+        if self._reaims >= self.p.panel_reaim_max:
+            return False
+        self._reaims += 1
+        self._enter(phase)
+        return True
+
     def _do_move(self, s):
         pt = self._cur_point()
         if pt is None:
@@ -769,7 +923,10 @@ class PanelWorker(ArmPort):
             return
         side = "FORWARD" if diff > 0.0 else "BACKWARD"
         # WAIVER(demo): W-5 腕を起こしたまま前に進むとき、腕の先が何にも当たらないかは確かめない
+        sending = self._act_kind != "translate"
         st = self._translate_logic(s, side, abs(diff))
+        if st == "halt:yaw_mismatch" and sending and self._reaim("TURN_FRONT"):
+            return
         if st.startswith("halt:"):
             self._halt(st.split(":", 1)[1])
 
@@ -800,6 +957,10 @@ class PanelWorker(ArmPort):
                     self._enter("TURN_STOW")
                 return
             if not self._emit(core.CMD_PANEL_MEASURE):
+                if self._th_adjust_lag():
+                    return
+                if self._reaim("AIM"):
+                    return
                 self._halt(self._gate_reason or "gate")
                 return
             return
@@ -835,6 +996,13 @@ class PanelWorker(ArmPort):
                 self._enter("TURN_STOW")
 
     def _do_turn_stow(self, s):
+        # 格納へ向く前（最後の点のあと）も点ごとの上げ直しを 1 回だけ入れる（§3、WP-PANEL-14）。
+        # 最後の点の終わりでは _next_point が _point_raise_done を消しているので、
+        # ここで新しい点の上げ直しとして 1 回出せる。ARRIVED のあとは印が立って
+        # 再び出さない（幅の端で止まっても繰り返さない）。背面側へ回り直す
+        # （_stow_side_yaw のとき）も同じ段の頭なのでそのまま効く。
+        if self._point_raise(s):
+            return
         tgt = self._stow_side_yaw if self._stow_side_yaw is not None else self._side_yaw
         self._advance_turn(s, tgt, "CHECK_STOW")
 
@@ -851,6 +1019,8 @@ class PanelWorker(ArmPort):
             self._resume_lift_pending = False
             return True
         if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+            if self._th_adjust_lag():
+                return True
             self._halt(self._gate_reason or "gate")
             return True
         st = self._lift.goto_status() if self._lift is not None else None
@@ -932,6 +1102,8 @@ class PanelWorker(ArmPort):
             cur = s.lift.height_mm if s.lift is not None else None
             if cur is None or cur < self._raise_mm - self.p.witness_height_tol_mm:
                 if not self._emit(core.CMD_PANEL_LIFT_RESUME, target_mm=self._raise_mm):
+                    if self._th_adjust_lag():
+                        return
                     self._halt(self._gate_reason or "gate")
                     return
                 st = self._lift.goto_status() if self._lift is not None else None

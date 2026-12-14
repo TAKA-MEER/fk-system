@@ -21,7 +21,7 @@ from fk_auto.ports import (ArmCtlPort, ArmPort, ArmResult, ClearanceResult, Lift
 # 正: th Spec-modes.md SM-3.1.2-120〜-142・th DetailedDesign-measure.md §3.1〜§3.3。
 #
 # 簡略化（段階 A。モデルが持たないもの）:
-# - 状態は WAIT・NAV・ALIGN・BLOCKED・PAUSE だけ。ADJUST（旋回・並進）・AT_PANEL は無い。
+# - 状態は WAIT・NAV・ALIGN・BLOCKED・PAUSE が基本。ADJUST は turn_time_ms・status_lag_ms を付けたときだけ出る。AT_PANEL はある。
 #   meas.translate・set_limits・done は state_not_accepting で拒否する。meas.turn は
 #   AUTO_MEASURE/WAIT で受けて向きを変え DONE を返す（WP-AUTO-20 の見回し用）。
 # - 非常停止・手押し（th §6・Spec-modes §6）は、モードごと ESTOP・CARRY（状態 NONE）で表す。
@@ -49,10 +49,45 @@ class ThModel:
                  stop_and_go_count: int = 0,
                  yaw_blocked_yaw: Optional[float] = None,
                  yaw_blocked_tol_rad: float = 0.1,
-                 turn_time_ms: float = 0):
+                 turn_time_ms: float = 0,
+                 status_lag_ms: float = 0,
+                 arrive_yaw_err_rad: float = 0,
+                 idle_yaw_drift_rad_per_s: float = 0.0,
+                 turn_done_jolt_rad: float = 0.0,
+                 turn_done_jolt_count: int = 1,
+                 turn_done_jolt_delay_ms: float = 100.0,
+                 grid_after_turn: Optional[core.Grid] = None):
+        # 旋回のあと地図を広げる選び（WP-AUTO-35）。meas.turn が DONE で終わったら、
+        # 与えた「広がったあとの地図」に差し替える。既定 None は差し替えない（今のまま）。
+        # 試験が途中で書き換えてよい（いつ広げるかを場面ごとに選ぶ）。
+        self.grid_after_turn = grid_after_turn
+        # 旋回の DONE のあとの向きの揺れ（WP-PANEL-07）。既定 0 は揺れない。
+        # 旋回の DONE を返した時点で turn_done_jolt_rad が 0 でなければ、その
+        # turn_done_jolt_delay_ms 後に向きがこの量（rad）だけずれる。本物の th は旋回の
+        # 「済み」を返した 0.1 秒後に 0.024 rad 動いた（sim。止まりぎわの揺れ・自己位置の跳び）。
+        # 揺れる回数は turn_done_jolt_count（0 は毎回）。rad は試験が途中で書き換えてよい。
+        self.turn_done_jolt_rad = turn_done_jolt_rad
+        self.turn_done_jolt_count = turn_done_jolt_count
+        self.turn_done_jolt_delay_ms = turn_done_jolt_delay_ms
+        self._jolts_armed = 0
+        self._jolt_due: Optional[Tuple[float, float]] = None   # (時刻, 量)
+        # 止まっている間の向きの推定の流れ（WP-PANEL-06）。既定 0 は今までどおり流れない。
+        # 盤前（AT_PANEL の WORKING・AUTO_MEASURE の WAIT）で止まっているあいだだけ、
+        # 自己位置の向きがこの速さ（rad/s）で流れる。旋回・並進の最中（ADJUST）は流さない。
+        # 本物の th は昇降機を上げる約 24 秒の間に 0.025 rad 流れた（sim）。
+        self.idle_yaw_drift_rad_per_s = idle_yaw_drift_rad_per_s
         # 旋回の所要時間（WP-WIT-01）。既定 0 は今までどおり次にすぐ終わる。
         # AT_PANEL の ADJUST を見える場面ではこれを長くする。
         self.turn_time_ms = turn_time_ms
+        # meas.goal で着いたときの向きのずれ（WP-PANEL-05）。既定 0 は今までどおり
+        # 目的地の向きにぴったり着く。本物の th は着いた向きを細かく揃えず、sim で
+        # 26°（約 0.46 rad）ずれて着いた。その場面を作る選び。
+        self.arrive_yaw_err_rad = arrive_yaw_err_rad
+        # 状態の配信の遅れ（WP-PANEL-04）。旋回・並進の DONE を返したあと、state が
+        # ADJUST のまま残る時間。既定 0 は今までどおり結果と状態が同時に変わる。
+        # 本物の th は結果を先に返し、状態（/measure/status）は少し遅れて変わる。
+        self.status_lag_ms = status_lag_ms
+        self._adjust_until: Optional[float] = None   # ADJUST のまま残る期限（status_lag）
         self._pending_turn = None   # (due_ms, command_id, command, angle_rad)
         self.interface_version = interface_version
         self.measure_link_timeout_ms = measure_link_timeout_ms
@@ -136,10 +171,23 @@ class ThModel:
         return (self._last_valid_hb_ms is not None
                 and self._now - self._last_valid_hb_ms <= self.measure_link_timeout_ms)
 
+    def _arm_jolt(self, now_ms: float) -> None:
+        """旋回の DONE を返したとき、向きの揺れを仕込む（WP-PANEL-07）。"""
+        if self.turn_done_jolt_rad != 0.0 and (
+                self.turn_done_jolt_count == 0
+                or self._jolts_armed < self.turn_done_jolt_count):
+            self._jolts_armed += 1
+            self._jolt_due = (now_ms + self.turn_done_jolt_delay_ms, self.turn_done_jolt_rad)
+
     def _yaw_blocked(self) -> bool:
         if self.yaw_blocked_yaw is None:
             return False
         return abs(core.angle_diff(self.yaw, self.yaw_blocked_yaw)) <= self.yaw_blocked_tol_rad + 1e-9
+
+    def _apply_grid_after_turn(self) -> None:
+        """旋回が DONE で終わったあと、広がったあとの地図があれば差し替える（WP-AUTO-35）。"""
+        if self.grid_after_turn is not None:
+            self.grid = self.grid_after_turn
 
     # --- 指示 ---
     def submit(self, command_id: str, command: str, now_ms: float, **args) -> None:
@@ -150,8 +198,15 @@ class ThModel:
         dt = 0.0 if self._last_adv is None else max(0.0, now_ms - self._last_adv)
         self._last_adv = now_ms
         self._now = now_ms
+        if (self.idle_yaw_drift_rad_per_s != 0.0 and dt > 0.0 and self._pending_turn is None
+                and ((self.mode == "AT_PANEL" and self.state == "WORKING")
+                     or (self.mode == "AUTO_MEASURE" and self.state == "WAIT"))):
+            self.yaw = core.wrap_angle(self.yaw + self.idle_yaw_drift_rad_per_s * dt / 1000.0)
         if self.expand_fn is not None:
             self.expand_fn(self)               # 機体がある所まで来たら地図が広がる（試験用）
+        if self._jolt_due is not None and now_ms >= self._jolt_due[0]:
+            self.yaw = core.wrap_angle(self.yaw + self._jolt_due[1])
+            self._jolt_due = None
         while self._queue and self._queue[0][0] <= now_ms:
             _, cid, cmd, args = self._queue.popleft()
             self._handle(cid, cmd, args)
@@ -162,9 +217,24 @@ class ThModel:
             _, cid, cmd, angle = pt
             self.yaw = core.wrap_angle(self.yaw + float(angle))
             self._goal_unplannable = False
-            if self.mode == "AT_PANEL":
-                self.state = "WORKING"
+            if self.mode == "AT_PANEL" or self.mode == "AUTO_MEASURE":
+                if self.status_lag_ms > 0:
+                    # 結果は先に返し、状態は ADJUST のまま遅れて配信する（WP-PANEL-04）
+                    self.state = "ADJUST"
+                    self._adjust_until = now_ms + self.status_lag_ms
+                elif self.mode == "AT_PANEL":
+                    self.state = "WORKING"
             self.out_results.append(ThResult(cid, cmd, "DONE", ""))
+            self._apply_grid_after_turn()
+            self._arm_jolt(now_ms)
+        # 状態の配信の遅れが尽きたら、ADJUST から座っている状態へ戻す（WP-PANEL-04）
+        if self._adjust_until is not None and now_ms >= self._adjust_until:
+            self._adjust_until = None
+            if self.state == "ADJUST":
+                if self.mode == "AT_PANEL":
+                    self.state = "WORKING"
+                elif self.mode == "AUTO_MEASURE":
+                    self.state = "WAIT"
         # 通信途絶: 走っている間は PAUSE（-133）。目的地は持ったまま。結果は出さない
         if self.mode == "AUTO_MEASURE" and self.state in RUNNING_STATES and not self.link_ok():
             self._pause()
@@ -205,7 +275,8 @@ class ThModel:
                     self.yaw = core.wrap_angle(
                         syaw + core.angle_diff(gyaw, syaw) * fwd)
                 if self._remaining_ms <= 0.0:
-                    self.x, self.y, self.yaw = self._goal
+                    self.x, self.y, gyaw = self._goal
+                    self.yaw = core.wrap_angle(gyaw + self.arrive_yaw_err_rad)
                     self.state = "WAIT"
                     self._finish_pending("ARRIVED")
                 elif self._remaining_ms <= 0.2 * self.nav_time_ms:
@@ -348,6 +419,11 @@ class ThModel:
 
     def _reply(self, cid: str, accepted: bool, reason: str = "") -> None:
         self.out_replies.append(ThReply(cid, accepted, reason, self.mode, self.state))
+
+    def _enter_adjust_lag(self) -> None:
+        """DONE を出したあと状態の配信だけ ADJUST のまま残す（WP-PANEL-04）。"""
+        self.state = "ADJUST"
+        self._adjust_until = self._now + self.status_lag_ms
 
     _KNOWN_COMMANDS = ("meas.goal", "meas.reroute", "meas.start", "meas.stop", "meas.abort",
                        "meas.finish", "meas.turn", "meas.translate", "meas.set_limits",
@@ -537,7 +613,11 @@ class ThModel:
                     self.state = "ADJUST"
                 return      # 終わりの結果は advance で出す
             self.yaw = core.wrap_angle(self.yaw + angle)
+            self._apply_grid_after_turn()
+            self._arm_jolt(self._now)
             self._goal_unplannable = False
+            if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
+                self._enter_adjust_lag()
         elif cmd == "meas.translate":
             # 並進（前後）。向きを変えずにまっすぐ進む（FakeTh.SentCommand で確かめる）。
             dist = float(args.get("distance_m", 0.0))
@@ -545,6 +625,8 @@ class ThModel:
             self.x += sign * math.cos(self.yaw) * dist
             self.y += sign * math.sin(self.yaw) * dist
             self._goal_unplannable = False
+            if self.status_lag_ms > 0 and self.mode in ("AT_PANEL", "AUTO_MEASURE"):
+                self._enter_adjust_lag()
         elif cmd == "meas.stop":
             if self.mode == "AT_PANEL" and self.state == "ADJUST":
                 # 旋回を打ち切って WORKING へ戻す（進行中の旋回は CANCELLED）。
@@ -602,8 +684,27 @@ class FakeTh(ThPort):
         # 腕が振れる範囲の問い合わせ（WP-WIT-01）。試験が側ごとの答えを置く。
         self.clearance = {"LEFT": "CLEAR", "RIGHT": "CLEAR", "CURRENT": "CLEAR"}
         self.clearance_reject = False      # True なら結果が来ない（拒否の想定）
+        # 向きのずれで盤の面にかかる場面（WP-PANEL-05）。clearance_facing_yaw を置くと、
+        # LEFT / RIGHT の問い合わせは今の向きが「-n の向き」から
+        # clearance_facing_tol_rad を越えてずれていれば BLOCKED になる
+        # （本物の th は今の向きから ±90° 回した範囲を確かめ、ずれたまま問うと
+        # 盤の面で塞がれる。CURRENT の問い合わせには効かない）。既定 None は今までどおり。
+        self.clearance_facing_yaw: Optional[float] = None
+        self.clearance_facing_tol_rad = 0.035
         self.clearance_queries = []        # (request_id, sides, region, at_ms)
+        self.clearance_query_states = []   # 問い合わせを受けたときの th の (mode, state)（WP-PANEL-12 の試験用）
         self._clearances: List[ClearanceResult] = []
+        # WP-PANEL-12: 本物の th のように ADJUST の間の問い合わせを断る選び（既定は今のまま即答）
+        self.clearance_reject_adjust = False
+        # 答えを落とす選び（既定 0 は落とさない）。正のあいだ、問い合わせ 1 回分の答えを出さない
+        self.clearance_drop_count = 0
+        # 答えを遅らせる選び（既定 0 は即答）。指定の ms のあとに届く
+        self.clearance_delay_ms = 0.0
+        # 問い合わせごとの台本（WP-PANEL-12）。並びの n 番目が n 回目の問い合わせへの答えで、
+        # 辞書なら "results"（側ごとの答え）・"drop"（True なら落とす）・"delay_ms" を選べる。
+        # 台本が無い回は上の既定の選びで答える。
+        self.clearance_script: List[Optional[dict]] = []
+        self._pending_clearances: List[Tuple[float, ClearanceResult]] = []   # (届く時刻, 答え)
 
     def advance(self, now_ms: float) -> None:
         self._now = now_ms
@@ -639,14 +740,45 @@ class FakeTh(ThPort):
         return out
 
     def check_clearance(self, request_id: str, sides, region) -> None:
+        ordinal = len(self.clearance_queries)
         self.clearance_queries.append((request_id, tuple(sides), tuple(region), self._now))
+        self.clearance_query_states.append((self.model.mode, self.model.state))
         if self.clearance_reject:
             return
+        # 本物の th と同じ: ADJUST の間の問い合わせは state_not_accepting で断り、答えを出さない
+        if self.clearance_reject_adjust and self.model.state == "ADJUST":
+            return
+        entry = self.clearance_script[ordinal] if ordinal < len(self.clearance_script) else None
+        if entry is not None and entry.get("drop"):
+            return
+        if entry is None and self.clearance_drop_count > 0:
+            self.clearance_drop_count -= 1
+            return
+        delay_ms = float(entry.get("delay_ms", self.clearance_delay_ms)) if entry is not None \
+            else self.clearance_delay_ms
+        override = entry.get("results") if entry is not None else None
         for side in sides:
-            self._clearances.append(ClearanceResult(request_id, side,
-                                                    self.clearance.get(side, "CLEAR")))
+            result = self.clearance.get(side, "CLEAR")
+            if (side in ("LEFT", "RIGHT") and self.clearance_facing_yaw is not None
+                    and abs(core.angle_diff(self.model.yaw, self.clearance_facing_yaw))
+                    > self.clearance_facing_tol_rad):
+                result = "BLOCKED"   # ずれた向きのまま問うと、範囲が盤の面にかかる
+            if override is not None and side in override:
+                result = override[side]
+            answer = ClearanceResult(request_id, side, result)
+            if delay_ms > 0:
+                self._pending_clearances.append((self._now + delay_ms, answer))
+            else:
+                self._clearances.append(answer)
+
+    def _release_clearances(self) -> None:
+        due = [c for c in self._pending_clearances if c[0] <= self._now]
+        if due:
+            self._pending_clearances = [c for c in self._pending_clearances if c[0] > self._now]
+            self._clearances.extend(a for _, a in due)
 
     def poll_clearances(self) -> List[ClearanceResult]:
+        self._release_clearances()
         out, self._clearances = self._clearances, []
         return out
 
@@ -684,7 +816,12 @@ class FakeLift(LiftPort):
         self.gotos: List[Tuple[float, float]] = []    # (target_mm, at_ms)
         self.goto_refuse = False            # True なら goto を NOT_ARRIVED で拒む
         self.goto_never_arrives = False     # True なら goto が着かない
-        self.goto_reason = ""               # NOT_ARRIVED の理由
+        self.goto_refuse_reason = ""        # goto_refuse のときの NOT_ARRIVED の理由
+        # 天井の距離計の一時の読み失敗（WP-PANEL-10）。次の goto のうち stale_goto_count 回は
+        # NOT_ARRIVED / CEILING_STALE で終え、その後 ceiling_recover_ms のあいだ天井は ok でない。
+        self.stale_goto_count = 0
+        self.ceiling_recover_ms = 300.0
+        self._ceiling_ok_at = 0.0
         self._goto_target: Optional[float] = None
         self._goto_status: Optional[str] = None
         self._goto_reason = ""
@@ -747,18 +884,21 @@ class FakeLift(LiftPort):
         self._goto_reason = ""
         if self.goto_refuse:
             self._goto_status = "NOT_ARRIVED"
-            self._goto_reason = self.goto_reason or "refused"
+            self._goto_reason = self.goto_refuse_reason or "refused"
+        elif self.stale_goto_count > 0:
+            self.stale_goto_count -= 1
+            self._goto_status = "NOT_ARRIVED"
+            self._goto_reason = "CEILING_STALE"
+            self._ceiling_ok_at = self._now + self.ceiling_recover_ms
 
     def goto_status(self) -> Optional[str]:
         return self._goto_status
 
-    @property
-    def goto_reason(self) -> str:
-        return self._goto_reason
+    def goto_reason(self) -> Optional[str]:
+        return self._goto_reason if self._goto_status == "NOT_ARRIVED" else None
 
-    @goto_reason.setter
-    def goto_reason(self, v: str) -> None:
-        self._goto_reason = v
+    def ceiling_ok(self) -> Optional[bool]:
+        return self._now >= self._ceiling_ok_at
 
     def lowers(self) -> int:
         return sum(1 for c, _ in self.commands if c == "lower")
@@ -1122,22 +1262,25 @@ def facing_ss_rect(world_x: float, world_y: float, front_yaw: float, width_m: fl
 
 def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=None,
                         bias_k=0.0, bias_dir=(1.0, 0.0), false_lugs=(), with_height=True,
-                        conf=0.9, inset_m=0.1, height_m=2.39, pos_std_m=0.02,
-                        yaw_std_deg=1.0, reason="completed"):
+                        conf=0.9, front_inset_m=0.135, side_inset_m=0.025, height_m=2.39, pos_std_m=0.02,
+                        yaw_std_deg=1.0, reason="completed", ring_yaw=True, ring_yaw_std_deg=1.0):
     """場面の盤の四隅の金具から、依頼した時点の機体から見えるものを機体基準で返す responder。
 
     pose_provider は依頼のたびに呼ばれる、依頼した時点の機体の位置（core.Pose）。
     panels は (cx, cy, front_yaw, width_m, depth_m) の一覧。金具は各盤の天面の四隅から
-    inset_m 内側（対の間隔 = width_m - 2 * inset_m）。盤の矩形も facing_ss_rect で返す。
+    横は side_inset_m・奥行き方向は front_inset_m 内側
+    （対の間隔 = width_m - 2 * side_inset_m、線の距離 = depth_m - 2 * front_inset_m）。
+    盤の矩形も facing_ss_rect で返す。
     - hide_back: 機体から見て盤の中心より向こう側の金具（奥の 2 個）を返さない。
     - max_distance_m: この距離より遠い金具を返さない（None なら依頼の max_distance_m）。
     - bias_k/bias_dir: 金具の位置を、決まった向きに bias_k × d² だけずらす（d は機体の
       中心からの水平の距離。距離に比例して大きくなるずれ。重みの試験に使う）。
     - false_lugs: (x, y) の一覧。盤でない物の上の偽の金具（高さなし）。
     - with_height: 高さの欄を返さない場面は False（None で返す）。
+    - ring_yaw: リング面の向きを返すか。実物の取付規則でリング面は盤の中心を通るので、
+      金具から盤の中心への向きを [0, π) で返し、依頼した時点の機体の座標に直す。
+      返さない場面は False（None で返す）。ring_yaw_std_deg はそのばらつき（度）。
     """
-    inset = inset_m
-
     def _to_body(pose, wx, wy):
         dx, dy = wx - pose.x, wy - pose.y
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
@@ -1150,8 +1293,8 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
         for (cx, cy, fyaw, w, d) in panels:
             fx, fy = math.cos(fyaw), math.sin(fyaw)
             rx, ry = -fy, fx
-            half_along = max(0.0, w / 2.0 - inset)
-            half_depth = max(0.0, d / 2.0 - inset)
+            half_along = max(0.0, w / 2.0 - side_inset_m)
+            half_depth = max(0.0, d / 2.0 - front_inset_m)
             corners = []
             for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
                 corners.append((cx + sa * half_along * rx - sd * half_depth * fx,
@@ -1173,7 +1316,12 @@ def scene_lug_responder(pose_provider, panels, hide_back=False, max_distance_m=N
                 if bias_k:
                     bx += bias_dir[0] * bias_k * dist * dist
                     by += bias_dir[1] * bias_k * dist * dist
-                lugs.append(core.SsLug(bx, by, height_m if with_height else None, conf))
+                yaw = None
+                if ring_yaw:
+                    world_yaw = math.atan2(cy - wy, cx - wx)
+                    yaw = (world_yaw - pose.yaw) % math.pi
+                lugs.append(core.SsLug(bx, by, height_m if with_height else None, conf,
+                                       yaw, ring_yaw_std_deg if ring_yaw else None))
             # 矩形は今までどおり返す
             rect = facing_ss_rect(cx, cy, fyaw, w, d, pose, pos_std_m=pos_std_m,
                                   yaw_std_deg=yaw_std_deg)

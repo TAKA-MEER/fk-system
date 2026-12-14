@@ -17,9 +17,9 @@ from fk_auto.witness import WitnessRunner
 class Wit:
     """偽の口と WitnessRunner をまとめて時刻を進める。"""
 
-    def __init__(self, params=None, turn_time_ms=0, height=100.0):
+    def __init__(self, params=None, turn_time_ms=0, height=100.0, status_lag_ms=0):
         self.p = params or core.Params()
-        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms))
+        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms, status_lag_ms=status_lag_ms))
         self.lift = FakeLift(height_mm=height)
         self.arm = FakeArmCtl()
         self.auto = Runner(self.th, self.lift, None, None, self.p, command_id_prefix="t")
@@ -251,6 +251,29 @@ def test_run_left_clear():
     assert w.th.model.state == "IDLE_P"
 
 
+def test_run_with_status_lag():
+    # th が旋回の DONE を返したあと状態が ADJUST のまま 300 ms 残る偽の th で、
+    # お立会試験の一通りが通る（WP-PANEL-04。PanelWorker と同じ形）
+    w = Wit(turn_time_ms=100.0, status_lag_ms=300.0)
+    w.enter()
+    assert w.start().accepted
+    lag_ticks = 0
+    sent_during_lag = 0
+    for _ in range(800):
+        before = len(w.th.sent)
+        w._tick()
+        if w.wit.phase == "IDLE":
+            break
+        if w.wit._turn_done and w.th.model.state == "ADJUST":
+            lag_ticks += 1
+            sent_during_lag += len(w.th.sent) - before
+    assert w.wit.phase == "IDLE"
+    assert "meas.done" in w.th.commands()
+    assert w.wit.view().result == "done"
+    assert lag_ticks > 0         # 本当に遅れの窓を踏んだ（偽の th の遅れが効いている）
+    assert sent_during_lag == 0  # 遅れの間に旋回を出していない
+
+
 def test_run_left_blocked_right_clear():
     w = Wit()
     w.th.clearance["LEFT"] = "BLOCKED"
@@ -351,7 +374,8 @@ def test_turn_retry_then_done():
 
 
 def test_turn_retry_max_halt():
-    p = core.Params(witness_turn_retry_max=1)
+    # お立会試験は witness_turn_retry_max を使う（盤の panel_turn_retry_max は効かない。WP-PANEL-11）
+    p = core.Params(witness_turn_retry_max=1, panel_turn_retry_max=9)
     w = Wit(params=p, turn_time_ms=300)
     w.enter()
     assert w.start().accepted
@@ -1128,3 +1152,15 @@ def test_wit05_deploy_halt_wait_continue_via_check():
     assert w.wit.continue_().accepted
     assert w.wit.phase == "CHECK_DEPLOY"
     assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+
+
+def test_clearance_drop_reasked_with_new_id():
+    # WP-PANEL-12: お立会試験でも答えが無ければ panel_clear_retry_ms のあと新しい id で出し直す
+    w = Wit(params=core.Params(panel_clear_retry_ms=1000.0))
+    w.th.clearance_drop_count = 1
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all(max_ticks=2000)
+    lr = [q for q in w.th.clearance_queries if tuple(q[1]) == ("LEFT", "RIGHT")]
+    assert len(lr) == 2 and lr[0][0] != lr[1][0]
+    assert lr[1][3] - lr[0][3] >= 1000.0

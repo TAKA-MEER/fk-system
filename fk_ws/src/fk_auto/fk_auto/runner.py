@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 import time
@@ -25,6 +26,8 @@ from fk_auto import core
 from fk_auto import diag as _diagmod
 from fk_auto.core import HaltEvent, Pose, SkipEvent
 from fk_auto.ports import ArmPort, LiftPort, SsCleanup, SsPort, SsResult, ThPort, ThReply, ThResult
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 外へ見せるもの（段階 B でメッセージ AutoState・Layout・Panel・PanelResults にする。names.md §4.1）
@@ -191,7 +194,10 @@ class _Goal:
     row_back_sent: bool = False
     relay_kind: str = ""
     # 見回し（§2.10。WP-AUTO-20）。looks はこの目的地で使った回数。
+    # look_from は旋回の出どころ（"" は無し・"path_unknown" は経路の先が分からないとき・
+    # "no_candidate" は候補が無いとき・WP-AUTO-35）。旋回のあとの行き先を分ける。
     looks: int = 0
+    look_from: str = ""
     look_since: Optional[float] = None
     look_entry_pos: Optional[Tuple[float, float]] = None
     look_angle: float = 0.0
@@ -256,6 +262,11 @@ class Runner:
         self._survey_reason = ""                    # Layout.survey_reason
 
         self._results: List[PanelResultView] = []   # 測り終えた盤の結果。入り直しでも消さない
+        # 指定理由で飛ばした訪問の試し直し（DetailedDesign-auto.md §2.11）。
+        # 各項目は (panel_id, side, reason, 飛ばした時点の Panel 写し)。
+        # 人が選び直して「開始」したら一覧と印を消す（新しい回）。
+        self._retry_skipped: List[Tuple[str, str, str, Optional[core.Panel]]] = []
+        self._retry_retried: set = set()
         self._layout_map_id = ""
         self._layout_panels: List[PanelView] = []
         self._core_panels: Dict[str, core.Panel] = {}
@@ -366,6 +377,7 @@ class Runner:
         order = core.order_panels(ids, self._rows, list(self._core_panels.values()),
                                   (th.x, th.y))
         self._th_reject_reason = ""
+        self._retry_skipped, self._retry_retried = [], set()   # 選び直して開始: 印と写しを消す（§2.11）
         self._cur, self._queue = order[0], order[1:]
         self._cur_side = "front"          # 開始時は正面側の訪問だけを並べる（§2.6）
         self._queue_side = ["front"] * len(self._queue)
@@ -560,7 +572,13 @@ class Runner:
         elif purpose == "turn" and g.stage == "look_turn_wait" and g.turn_id == r.command_id:
             # 旋回が断られたら、同じ目的地を meas.goal で出し直す（見回しは使い切ったものとして数える）
             g.turn_id = None
-            g.stage = "send"
+            if g.look_from == "no_candidate":
+                # 候補が無いときの旋回を断られたら、その場で no_path（WP-AUTO-35）
+                g.look_from = ""
+                g.stage = "look_failed"
+            else:
+                g.look_from = ""
+                g.stage = "send"
             g.blocked_since, g.blocked_active = None, False
         elif purpose == "start":
             self._run_req = False             # PAUSED のまま（もう一度「走行」）
@@ -581,8 +599,15 @@ class Runner:
         elif purpose == "turn" and r.result in ("DONE", "CANCELLED") and g.turn_id == r.command_id \
                 and g.stage == "look_turn_wait":
             # 見回しの旋回が終わったら、同じ目的地を meas.goal で出し直す（§2.10）
+            no_candidate = g.look_from == "no_candidate"
             g.turn_id = None
-            g.stage = "send"
+            g.look_from = ""
+            if no_candidate and r.result == "CANCELLED":
+                g.stage = "look_failed"       # 候補が無いときの旋回が取り消されたら no_path
+            elif no_candidate:
+                g.stage = "explore_after_look"   # 地図を見直して候補を作り直す（出し直さない）
+            else:
+                g.stage = "send"
             g.blocked_since, g.blocked_active = None, False
             g.look_since, g.look_entry_pos = None, None
 
@@ -658,6 +683,7 @@ class Runner:
         self._run_req = False
         if self._goal is not None:      # 一時停止では見回しの数も捨てる（GOAL と同じ）
             self._goal.looks, self._goal.look_since = 0, None
+            self._goal.look_from = ""
             self._goal.look_entry_pos = None
 
     def _resume(self) -> None:
@@ -741,7 +767,9 @@ class Runner:
         self._diag("ss_result", job=job_kind, panel_id=self._cur, side=self._cur_side,
                    reason=res.reason,
                    req_pose={"x": req.x, "y": req.y, "yaw": req.yaw},
-                   lugs=[{"x_m": l.x_m, "y_m": l.y_m, "height_m": l.height_m, "conf": l.conf}
+                   lugs=[{"x_m": l.x_m, "y_m": l.y_m, "height_m": l.height_m, "conf": l.conf,
+                            "ring_yaw_rad": l.ring_yaw_rad,
+                            "ring_yaw_std_deg": l.ring_yaw_std_deg}
                          for l in res.lugs])
 
     def _diag_estimate(self, phase: str, ledger, prev, panels, grid, error: str = "") -> None:
@@ -767,6 +795,14 @@ class Runner:
                        event=event.name, reason=core.classify_skip(event), detail=detail,
                        error=error, near_panels=near)
         self._record(self._cur, "SKIPPED", core.classify_skip(event), self._cur_side or "front")
+        reason = core.classify_skip(event)
+        if reason in ("no_path", "stand_blocked", "top_not_found"):
+            # 対象理由で飛ばした訪問を、最初の理由・推定の写しとともに記録する（§2.11）。
+            key = (self._cur, self._cur_side or "front")
+            if key not in self._retry_retried and not any(
+                    (pid, side) == key for pid, side, _, _ in self._retry_skipped):
+                self._retry_skipped.append((key[0], key[1], reason,
+                                            self._core_panels.get(key[0])))
         self._next_panel()
 
     def _maybe_queue_back(self) -> None:
@@ -776,6 +812,9 @@ class Runner:
             return
         if self._cur in self._back_wait:
             return
+        if any(pid == self._cur and side == "back"
+               for pid, side in zip(self._queue, self._queue_side)):
+            return   # 背面側の試し直しとして待ちに既に入っている（§2.11）。二重に回さない
         panel = self._core_panels.get(self._cur)
         if panel is None:
             return
@@ -783,6 +822,13 @@ class Runner:
             panel, self.p.arm_reach_m, self.p.front_approach_min_m, self.p.corner_inset_m)
         if need:
             self._back_wait.append(self._cur)
+
+    def _retry_panel_changed(self, skipped: core.Panel, current: core.Panel) -> bool:
+        """top_not_found の飛ばし時と今の盤推定に、再訪するほどの差があるか（§2.11）。"""
+        moved = math.hypot(current.x - skipped.x, current.y - skipped.y) >= self.p.skip_retry_moved_m
+        yaw_changed = abs(core.angle_diff(current.front_yaw, skipped.front_yaw)) \
+            >= math.radians(self.p.skip_retry_yaw_deg)
+        return moved or yaw_changed or current.depth_measured != skipped.depth_measured
 
     def _next_panel(self) -> None:
         self._abort = None
@@ -805,6 +851,30 @@ class Runner:
                 self._queue_side = ["back"] * len(self._queue)
                 self._enter("LOWER")
                 return
+        # 指定理由で飛ばした訪問を、飛ばした順で必要なものだけ 1 回試し直す（§2.11）。
+        targets = []
+        for pid, side, reason, skipped_panel in self._retry_skipped:
+            key = (pid, side)
+            panel = self._core_panels.get(pid)
+            if key in self._retry_retried or panel is None:
+                continue
+            if reason == "top_not_found":
+                if skipped_panel is None or not self._retry_panel_changed(skipped_panel, panel):
+                    continue
+            targets.append((pid, side, reason))
+        if targets:
+            for pid, side, _ in targets:
+                self._retry_retried.add((pid, side))
+            names = ", ".join(f"{pid}/{side}({reason})" for pid, side, reason in targets)
+            logger.info("飛ばした盤を試し直す: %s", names)
+            self._diag("retry_skipped", targets=[{"panel_id": pid, "side": side,
+                                                  "reason": reason}
+                                                 for pid, side, reason in targets])
+            self._cur, self._cur_side = targets[0][:2]
+            self._queue = [pid for pid, _, _ in targets[1:]]
+            self._queue_side = [side for _, side, _ in targets[1:]]
+            self._enter("LOWER")
+            return
         self._cur, self._cur_side = "", ""
         self._queue_side = []
         self._enter("FINISH")
@@ -1070,6 +1140,15 @@ class Runner:
             # 境の候補を出し尽くしたら見通しの候補を試す（§2.10。同じ数え方で数える）
             cands = core.view_waypoints(grid, (th.x, th.y), g.stand_target, g.tried, self.p)
         if not cands:
+            # 候補が無いときの見回し（§2.10。WP-AUTO-35）: すぐ no_path にせず、見回しと同じ
+            # 回し方で回る（数は path_unknown の見回しと共有する）。使い切ったら no_path。
+            if g.looks < self.p.look_max:
+                g.looks += 1
+                deg = self.p.look_turn_deg if g.looks == 1 else -2.0 * self.p.look_turn_deg
+                g.look_angle = math.radians(deg)
+                g.look_from = "no_candidate"
+                g.stage = "look_turn"
+                return
             self._skip(SkipEvent.PATH_NOT_FOUND)    # 試せる候補が無い: 訪問を飛ばす（no_path）
             return
         g.stand, g.kind, g.stage = cands[0], "waypoint", "send"
@@ -1100,6 +1179,26 @@ class Runner:
                     self._explore_next(snap)
                 return
             self._enter("RECHECK")
+            return
+        if g.stage == "look_failed":
+            # 候補が無いときの見回しの旋回を th が断った・取り消した（WP-AUTO-35）
+            g.look_from = ""
+            self._skip(SkipEvent.PATH_NOT_FOUND)    # その場で no_path
+            return
+        if g.stage == "explore_after_look":
+            # 候補が無いときの見回しのあと（WP-AUTO-35）: 同じ目的地を出し直さず、地図を
+            # 見直して中継に入り直す（今の explore の段の入り口と同じ判定。立ち位置が
+            # 地図の中の空きになっていれば立ち位置を出す、まだなら候補を作り直す）。
+            grid = self._th.grid() if self._th else None
+            if grid is not None and g.stand_target is not None \
+                    and not self._needs_explore(grid, g.stand_target):
+                if core.stand_blocked(grid, g.stand_target, self.p.footprint_half_m,
+                                      self.p.map_occupied_min):
+                    self._skip(SkipEvent.STAND_AREA_OCCUPIED)    # 出さずに飛ばす
+                    return
+                g.stand, g.kind, g.stage = g.stand_target, "stand", "send"
+            else:
+                self._explore_next(snap)
             return
         if g.stage == "explore":
             self._explore_next(snap)
@@ -1188,6 +1287,7 @@ class Runner:
                 g.looks += 1
                 deg = self.p.look_turn_deg if g.looks == 1 else -2.0 * self.p.look_turn_deg
                 g.look_angle = math.radians(deg)
+                g.look_from = "path_unknown"
                 g.look_since, g.look_entry_pos = None, None
                 g.blocked_since = None
                 self._abort = _Abort("look")
@@ -1389,7 +1489,7 @@ class Runner:
                 self._next_panel()
             elif r.result == "SKIPPED":
                 self._maybe_queue_back()
-                self._skip(SkipEvent.ARM_SPACE_BLOCKED)
+                self._skip(SkipEvent.ARM_SPACE_BLOCKED, detail=getattr(r, "detail", ""))
             elif r.result == "HALT":
                 self._halt(core.classify_halt(HaltEvent.ARM_STUCK))
             return

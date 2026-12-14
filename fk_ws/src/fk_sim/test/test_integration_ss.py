@@ -42,7 +42,7 @@ def ids_of(h):
 class SsHarness:
     """auto_runner (ros_ss=True) と fake_th と fake_ss を別スレッドで回し、probe で見る。"""
 
-    def __init__(self, ss_version='4', survey_depth=0.6, recheck_depth=None,
+    def __init__(self, ss_version='5', survey_depth=0.6, recheck_depth=None,
                  recheck_measured=True, reject=False, result_delay_ms=200,
                  cleanup_delay_ms=200, fake_params=None, panels=None, runner_params=None):
         self.errors = []
@@ -213,9 +213,9 @@ def test_foreign_cleanup_done_does_not_finish_the_request(make_ss_harness):
     assert len(ids_of(h)) == 1
 
 
-@pytest.mark.parametrize('ver', ['2', '3'])
-def test_ss_version_not_4_does_not_send_the_request(make_ss_harness, ver):
-    """fake_ss の版が "4" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
+@pytest.mark.parametrize('ver', ['4', '3'])
+def test_ss_version_not_5_does_not_send_the_request(make_ss_harness, ver):
+    """fake_ss の版が "5" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
     h = make_ss_harness(ss_version=ver)
     h.enter_auto()
     begin(h)
@@ -339,7 +339,7 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     """受けてもらう前に cancel() し、そのあと受けてもらったら cancel_goal_async が呼ばれること。"""
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)     # 偽の future・handle で十分なのでノードを作らない
-    port._version, port._phase, port._status_ms = '4', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -352,7 +352,7 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     assert client.handle.cancelled, '受けてもらったときに取り消しが送られていない'
 
 
-# --- RosSsPort の金具の写し（版 4。LugPoint → SsLug） ---------------------------------
+# --- RosSsPort の金具の写し（版 5。LugPoint → SsLug） ---------------------------------
 
 class _FakeResultFuture(_FakeFuture):
     pass
@@ -371,7 +371,7 @@ class _FakeResultHandle(_FakeHandle):
 def _port_with_result(result):
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)
-    port._version, port._phase, port._status_ms = '4', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -411,13 +411,17 @@ def _lug_result(reason, lugs):
     return r
 
 
-def _lug(x, y, height=2.39, measured=False, conf=0.9):
+def _lug(x, y, height=2.39, measured=False, conf=0.9, ring_yaw_rad=0.0,
+         ring_yaw_known=False, ring_yaw_std_deg=0.0):
     from ss_msgs.msg import LugPoint
     m = LugPoint()
     m.x_m, m.y_m = x, y
     m.ring_height_m = height
     m.height_measured = measured
     m.confidence = conf
+    m.ring_yaw_rad = ring_yaw_rad
+    m.ring_yaw_known = ring_yaw_known
+    m.ring_yaw_std_deg = ring_yaw_std_deg
     return m
 
 
@@ -430,6 +434,22 @@ def test_ros_ss_port_maps_lug_point_to_ss_lug_height_only_when_measured():
     assert len(got) == 1 and got[0].request_id == rid
     assert [(l.x_m, l.y_m, l.height_m, l.conf) for l in got[0].lugs] == [
         (1.0, 0.5, None, 0.8), (2.0, 0.5, 2.50, 0.7)]
+
+
+def test_ros_ss_port_maps_ring_yaw_only_when_known():
+    """版 5: ring_yaw_known が真なら向きとばらつきを詰め、偽なら None（値が入っていても）。"""
+    from fk_auto.ros_ss import SS_INTERFACE_VERSION
+    assert SS_INTERFACE_VERSION == "5"
+    result = _lug_result('completed', [
+        _lug(1.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=True, ring_yaw_std_deg=3.0),
+        _lug(2.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=False, ring_yaw_std_deg=3.0)])
+    port, rid = _port_with_result(result)
+    got = port.poll_results()
+    assert len(got) == 1
+    assert got[0].lugs[0].ring_yaw_rad == 0.7
+    assert got[0].lugs[0].ring_yaw_std_deg == 3.0
+    assert got[0].lugs[1].ring_yaw_rad is None
+    assert got[0].lugs[1].ring_yaw_std_deg is None
 
 
 def test_ros_ss_port_maps_lugs_from_timed_out_result():

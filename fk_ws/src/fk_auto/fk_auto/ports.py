@@ -84,6 +84,7 @@ class ArmResult:
     result: str
     reason: str = ""
     points: Tuple[Tuple[str, str], ...] = ()
+    detail: str = ""   # 何で塞がったか（WP-PANEL-05。Runner の diag の skip の detail へ渡す）
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +156,16 @@ class LiftPort(ABC):
 
     def goto_status(self) -> Optional[str]:
         """goto の状態（ARRIVED / NOT_ARRIVED / PREEMPTED / None）。既定は None。"""
+        return None
+
+    def goto_reason(self) -> Optional[str]:
+        """自分の goto が NOT_ARRIVED で終わったときの昇降部の理由（CEILING_STALE など）。
+        終わっていない・読めないときは None。既定は None（今の振る舞いを変えない）。"""
+        return None
+
+    def ceiling_ok(self) -> Optional[bool]:
+        """昇降部の状態で天井の距離計の値が読めるか（``ceiling.ok``）。
+        読めない・分からないときは None。既定は None。"""
         return None
 
 

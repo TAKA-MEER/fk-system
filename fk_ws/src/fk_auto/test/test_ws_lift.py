@@ -753,11 +753,11 @@ def test_goto_arrives_and_status_is_recorded():
         threading.Thread(target=cam_loop, daemon=True).start()
         import json as _json
         def going_up():
-            # target は hve の偽物の上端（LIFT_TOP_MM=1145）以内でなければならない
-            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-24 で 1145 に定めた）
-            port.goto(1100.0)
+            # target は hve の偽物の上端（LIFT_TOP_MM=845）以内でなければならない
+            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-26 で 845 に定めた）
+            port.goto(840.0)
             st = port.status()
-            return st is not None and st.height_mm is not None and st.height_mm >= 1050.0
+            return st is not None and st.height_mm is not None and st.height_mm >= 800.0
         assert _wait_until(going_up, timeout_s=25), "goto で上がらない"
         assert _wait_until(lambda: port.goto_status() == "ARRIVED", timeout_s=5), \
             "ARRIVED が goto_status() に出ない"
@@ -767,3 +767,30 @@ def test_goto_arrives_and_status_is_recorded():
         if cam is not None:
             cam.close()
         srv.stop()
+
+
+def test_goto_reason_and_ceiling_ok_from_state():
+    """理由と ceiling.ok を取り出す。別人の goto の理由を自分のものと取り違えない（WP-PANEL-10）。"""
+    from fk_auto.ws_lift import ceiling_ok_from_state, goto_reason_from_state
+    def st(**g):
+        base = {"t": "state", "goto": {"by": "fk", "press": 3, "target_mm": 1000,
+                                        "status": "NOT_ARRIVED", "reason": "CEILING_STALE"},
+                "ceiling": {"used": True, "status": "READ_ERROR", "mm": None, "ok": False,
+                            "reason": "CEILING_STALE"}}
+        base["goto"].update(g)
+        return base
+    assert goto_reason_from_state(st(), 3, 1000.0) == "CEILING_STALE"
+    assert goto_reason_from_state(st(reason="MAX_RUN"), 3, 1000.0) == "MAX_RUN"
+    assert goto_reason_from_state(st(by="fk-arm"), 3, 1000.0) is None
+    assert goto_reason_from_state(st(press=9), 3, 1000.0) is None
+    assert goto_reason_from_state(st(target_mm=800), 3, 1000.0) is None
+    assert goto_reason_from_state(st(status="MOVING"), 3, 1000.0) is None
+    assert goto_reason_from_state(st(status="ARRIVED"), 3, 1000.0) is None
+    assert goto_reason_from_state(None, 3, 1000.0) is None
+    assert ceiling_ok_from_state(st()) is False
+    s2 = st()
+    s2["ceiling"]["ok"] = True
+    assert ceiling_ok_from_state(s2) is True
+    assert ceiling_ok_from_state({"t": "state"}) is None
+    assert ceiling_ok_from_state({"ceiling": {"ok": "yes"}}) is None
+    assert ceiling_ok_from_state(None) is None

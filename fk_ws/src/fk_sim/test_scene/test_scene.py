@@ -614,6 +614,33 @@ def test_robot_radius_larger_than_clear_distance_wins():
     assert robot["pose"][:2] != [3.5, 5.0], robot["pose"]
 
 
+def test_covers_read_per_panel_and_default_empty():
+    # covers ありの盤はそのまま読み、無い盤は空の一覧（従来の記述はそのまま読める）。
+    raw = base_scene()
+    raw["panels"][0]["covers"] = [
+        {"x": 4.1, "y": 5.2, "yaw": 0.7, "w": 0.3, "d": 0.2, "top": 2.5}]
+    scene_data = model.validate_scene(raw)
+    p1, p2 = scene_data["panels"]
+    assert p1["covers"] == [{"x": 4.1, "y": 5.2, "yaw": 0.7, "w": 0.3, "d": 0.2, "top": 2.5}]
+    assert p2["covers"] == []
+    # scene.json（正解）にも盤ごとに載る（sim_fk の偽物が読む形）。
+    answer = build_answer(scene_data)
+    assert answer["panels"][0]["covers"][0]["w"] == 0.3
+    assert answer["panels"][1]["covers"] == []
+    assert model.all_covers(scene_data)[0]["panel_id"] == "P001"
+
+
+def test_covers_bad_values_are_scene_error():
+    # 数でない値・負の大きさは SceneError。
+    for bad in ({"x": "1", "y": 5.2, "yaw": 0.0, "w": 0.3, "d": 0.2, "top": 2.5},
+                {"x": 4.1, "y": 5.2, "yaw": 0.0, "w": -0.3, "d": 0.2, "top": 2.5},
+                {"x": 4.1, "y": 5.2, "yaw": 0.0, "w": 0.3, "d": -0.2, "top": 2.5}):
+        raw = base_scene()
+        raw["panels"][0]["covers"] = [bad]
+        with pytest.raises(model.SceneError):
+            model.validate_scene(raw)
+
+
 def test_given_pose_unchanged_via_resolve(tmp_path):
     # 記述に robot があるときは今までどおり（置き場を変えない）。
     ss_repo, nav2 = fake_configs(tmp_path)

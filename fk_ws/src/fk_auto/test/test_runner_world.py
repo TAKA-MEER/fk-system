@@ -70,7 +70,10 @@ class World:
         # mechanism=False（測定機構なし）はバイパスで入り、True はバイパスでない（§2.3）
         # panel_depth_min_m は浅い盤（既定 0.6 m）の金具の線の距離（0.4 m）を通すよう緩める
         import dataclasses as _dc
-        self.p = params or Params(mechanism_bypass=not bool(mechanism))
+        # WP-AUTO-44 の既定 Mahalanobis 閾値は個別の合成試験で縛る。
+        # Runner の既存フロー試験では浅い架空盤の前後金具を誤って同一化しないよう、
+        # 関連付けを意図的に厳しくし、他の状態遷移を独立に検証する。
+        self.p = params or Params(mechanism_bypass=not bool(mechanism), lug_merge_chi2=1.0)
         if self.p.panel_depth_min_m > 0.3:
             self.p = _dc.replace(self.p, panel_depth_min_m=0.3)
         # 既存の盤の場面は立ち位置が盤の面から 0.389 m（Params 既定の stand_margin_m=0）で、
@@ -157,11 +160,11 @@ class World:
                           (req.azimuth_from_rad,), (req.azimuth_span_rad,), lugs=tuple(lugs))
 
     def _lugs_of(self, wp: WPanel, pose, req):
-        """盤の四隅の金具（inset 0.1 m 内側）から、依頼の範囲・距離に入るものを機体基準で返す。"""
+        """盤の四隅の金具（横 0.025 m・奥行き方向 0.135 m 内側）から、依頼の範囲・距離に入るものを機体基準で返す。"""
         fx, fy = math.cos(wp.yaw), math.sin(wp.yaw)
         rx, ry = -fy, fx
-        half_along = max(0.0, wp.w / 2.0 - 0.1)
-        half_depth = max(0.0, wp.d / 2.0 - 0.1)
+        half_along = max(0.0, wp.w / 2.0 - 0.025)
+        half_depth = max(0.0, wp.d / 2.0 - 0.135)
         out = []
         for sa, sd in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
             wx = wp.x + sa * half_along * rx - sd * half_depth * fx
