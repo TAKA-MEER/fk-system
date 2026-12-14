@@ -155,6 +155,8 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `corner_inset_m` | m | 0.10 | 先方（[Spec.md](../spec/Spec.md) §1.3。四隅は天面の隅から内側 100 mm を狙う）。`needs_back`。2026-11-23 |
 | `panel_depth_max_m` | m | 2.04 | 先方（[Spec-auto.md](../spec/Spec-auto.md) §3。背中合わせの盤の奥行きは 1400〜2040 mm になりうる）。奥行きが分からない盤の背面側の立ち位置・`match_back`・`merge_back`。2026-11-23 |
 | `reroute_max` | 回 | 3 | 暫定（仕様は「何回か」） |
+| `skip_retry_moved_m` | m | 0.1 | 暫定（2026-12-14。[-auto.md](DetailedDesign-auto.md) §2.11。`top_not_found` で飛ばした盤は、中心がこれだけ動いていれば試し直す。`WP-AUTO-45`） |
+| `skip_retry_yaw_deg` | 度 | 10 | 暫定（2026-12-14。同上。正面の向きがこれだけ変わっていれば試し直す） |
 | `blocked_wait_s` | s | 5 | 暫定（`BLOCKED` がこれだけ続いたら経路の再計算を出す） |
 | `progress_min_m` | m | 0.3 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.10「止まっては進む」。`BLOCKED` の間にこれだけ進んでいれば経路の再計算の回数を 0 に戻す） |
 | `look_wait_s` | s | 8 | 暫定（2026-12-03。[-auto.md](DetailedDesign-auto.md) §2.10「見回し」。`path_unknown` がこれだけ続き進んでいなければ見回す） |
