@@ -262,11 +262,11 @@ class Runner:
         self._survey_reason = ""                    # Layout.survey_reason
 
         self._results: List[PanelResultView] = []   # 測り終えた盤の結果。入り直しでも消さない
-        # 経路が見つからずに飛ばした訪問の試し直し（WP-AUTO-36。DetailedDesign-auto.md §2.11）。
-        # _no_path_skipped は飛ばした順の訪問一覧、_no_path_retried は試し直し済みの印。
-        # 人が選び直して「開始」したら印も一覧も消す（新しい回）。
-        self._no_path_skipped: List[Tuple[str, str]] = []
-        self._no_path_retried: set = set()
+        # 指定理由で飛ばした訪問の試し直し（DetailedDesign-auto.md §2.11）。
+        # 各項目は (panel_id, side, reason, 飛ばした時点の Panel 写し)。
+        # 人が選び直して「開始」したら一覧と印を消す（新しい回）。
+        self._retry_skipped: List[Tuple[str, str, str, Optional[core.Panel]]] = []
+        self._retry_retried: set = set()
         self._layout_map_id = ""
         self._layout_panels: List[PanelView] = []
         self._core_panels: Dict[str, core.Panel] = {}
@@ -377,7 +377,7 @@ class Runner:
         order = core.order_panels(ids, self._rows, list(self._core_panels.values()),
                                   (th.x, th.y))
         self._th_reject_reason = ""
-        self._no_path_skipped, self._no_path_retried = [], set()   # 選び直して開始: 試し直しの印を消す（§2.11）
+        self._retry_skipped, self._retry_retried = [], set()   # 選び直して開始: 印と写しを消す（§2.11）
         self._cur, self._queue = order[0], order[1:]
         self._cur_side = "front"          # 開始時は正面側の訪問だけを並べる（§2.6）
         self._queue_side = ["front"] * len(self._queue)
@@ -795,11 +795,14 @@ class Runner:
                        event=event.name, reason=core.classify_skip(event), detail=detail,
                        error=error, near_panels=near)
         self._record(self._cur, "SKIPPED", core.classify_skip(event), self._cur_side or "front")
-        if event == SkipEvent.PATH_NOT_FOUND:
-            # 経路が見つからずに飛ばした訪問として覚える（§2.11）。試し直し済みは二度目に数えない
+        reason = core.classify_skip(event)
+        if reason in ("no_path", "stand_blocked", "top_not_found"):
+            # 対象理由で飛ばした訪問を、最初の理由・推定の写しとともに記録する（§2.11）。
             key = (self._cur, self._cur_side or "front")
-            if key not in self._no_path_skipped and key not in self._no_path_retried:
-                self._no_path_skipped.append(key)
+            if key not in self._retry_retried and not any(
+                    (pid, side) == key for pid, side, _, _ in self._retry_skipped):
+                self._retry_skipped.append((key[0], key[1], reason,
+                                            self._core_panels.get(key[0])))
         self._next_panel()
 
     def _maybe_queue_back(self) -> None:
@@ -819,6 +822,13 @@ class Runner:
             panel, self.p.arm_reach_m, self.p.front_approach_min_m, self.p.corner_inset_m)
         if need:
             self._back_wait.append(self._cur)
+
+    def _retry_panel_changed(self, skipped: core.Panel, current: core.Panel) -> bool:
+        """top_not_found の飛ばし時と今の盤推定に、再訪するほどの差があるか（§2.11）。"""
+        moved = math.hypot(current.x - skipped.x, current.y - skipped.y) >= self.p.skip_retry_moved_m
+        yaw_changed = abs(core.angle_diff(current.front_yaw, skipped.front_yaw)) \
+            >= math.radians(self.p.skip_retry_yaw_deg)
+        return moved or yaw_changed or current.depth_measured != skipped.depth_measured
 
     def _next_panel(self) -> None:
         self._abort = None
@@ -841,21 +851,28 @@ class Runner:
                 self._queue_side = ["back"] * len(self._queue)
                 self._enter("LOWER")
                 return
-        # 経路が見つからずに飛ばした訪問の試し直し（§2.11。WP-AUTO-36）: まだ試し直していない
-        # 対象があれば、飛ばした順に待ちへ戻して LOWER から続ける（訪問ごとに 1 回だけ）。
-        # 結果は _record が同じ盤と側で置き換えるので、二重に残らない。
-        targets = [(pid, side) for pid, side in self._no_path_skipped
-                   if (pid, side) not in self._no_path_retried and pid in self._core_panels]
+        # 指定理由で飛ばした訪問を、飛ばした順で必要なものだけ 1 回試し直す（§2.11）。
+        targets = []
+        for pid, side, reason, skipped_panel in self._retry_skipped:
+            key = (pid, side)
+            panel = self._core_panels.get(pid)
+            if key in self._retry_retried or panel is None:
+                continue
+            if reason == "top_not_found":
+                if skipped_panel is None or not self._retry_panel_changed(skipped_panel, panel):
+                    continue
+            targets.append((pid, side, reason))
         if targets:
-            for key in targets:
-                self._no_path_retried.add(key)
-            names = ", ".join(f"{pid}/{side}" for pid, side in targets)
-            logger.info("no_path の盤を試し直す: %s", names)
-            self._diag("retry_no_path", targets=[{"panel_id": pid, "side": side}
-                                                 for pid, side in targets])
-            self._cur, self._cur_side = targets[0]
-            self._queue = [pid for pid, _ in targets[1:]]
-            self._queue_side = [side for _, side in targets[1:]]
+            for pid, side, _ in targets:
+                self._retry_retried.add((pid, side))
+            names = ", ".join(f"{pid}/{side}({reason})" for pid, side, reason in targets)
+            logger.info("飛ばした盤を試し直す: %s", names)
+            self._diag("retry_skipped", targets=[{"panel_id": pid, "side": side,
+                                                  "reason": reason}
+                                                 for pid, side, reason in targets])
+            self._cur, self._cur_side = targets[0][:2]
+            self._queue = [pid for pid, _, _ in targets[1:]]
+            self._queue_side = [side for _, side, _ in targets[1:]]
             self._enter("LOWER")
             return
         self._cur, self._cur_side = "", ""
