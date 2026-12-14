@@ -477,6 +477,176 @@ def test_align_skips_small_offset():
     assert w.translates() == []
 
 
+class DelayedTranslateTh(FakeTh):
+    """meas.translate の完了を遅らせる（WP-PANEL-16 の締め切りの試験用）。
+
+    完了時に factor 倍だけ進めて DONE を返す。完了までの時間は delay_ms。
+    """
+
+    def __init__(self, model=None, delay_ms=20000.0, factor=1.0):
+        super().__init__(model)
+        self._delay_ms = delay_ms
+        self._factor = factor
+        self._pending_tr = []
+
+    def send(self, command_id, command, map_instance_id="", x=0.0, y=0.0, yaw=0.0,
+             angle_rad=0.0, side="", distance_m=0.0):
+        if command != "meas.translate":
+            return super().send(command_id, command, map_instance_id, x, y, yaw,
+                                angle_rad, side, distance_m)
+        self.sent.append(SentCommand(command_id, command, map_instance_id, x, y, yaw,
+                                     self._now, angle_rad, side, distance_m))
+        self._replies.append(ThReply(command_id, True, ""))
+        self._pending_tr.append((self._now + self._delay_ms, command_id, side,
+                                 distance_m * self._factor, self.model.yaw))
+
+    def advance(self, now_ms):
+        super().advance(now_ms)
+        due = [p for p in self._pending_tr if p[0] <= now_ms]
+        self._pending_tr = [p for p in self._pending_tr if p[0] > now_ms]
+        for _, cid, side, dist, yaw in due:
+            sign = 1.0 if side == "FORWARD" else -1.0
+            self.model.x += sign * math.cos(yaw) * dist
+            self.model.y += sign * math.sin(yaw) * dist
+            self._results.append(ThResult(cid, "meas.translate", "DONE", ""))
+
+
+def _wrap_deg(deg):
+    return (deg + 180.0) % 360.0 - 180.0
+
+
+# ---------------------------------------------------------------------------
+# 6c. ALIGN の後ろ向きの目標と締め切り（WP-PANEL-16）
+# ---------------------------------------------------------------------------
+
+def test_align_rear_target_goes_backward():
+    # 盤の正面が -x（front_yaw=pi）。目標点は (-1.76, 0)、機体は目標より盤に 0.6 m 近く
+    # 横に 0.3 m ずれた (-1.16, 0.3) で yaw=0（盤の方）。目標は後ろ側にある。
+    w = PW(panel=_panel(fyaw=math.pi), x=-1.16, y=0.3, yaw=0.0)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.translates()) >= 1)
+    turns = w.turns()
+    assert turns and abs(turns[0].angle_rad) <= math.pi / 2.0
+    tr = w.translates()[0]
+    assert tr.side == "BACKWARD"
+    assert tr.distance_m == pytest.approx(math.hypot(0.6, 0.3), abs=0.01)
+
+
+def test_align_front_target_goes_forward():
+    # 目標点 (1.76, 0) に対して機体は (2.06, 0.2)・yaw=pi。目標への向きの差は前側。
+    w = PW(x=2.06, y=0.2, yaw=math.pi)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.translates()) >= 1)
+    tr = w.translates()[0]
+    assert tr.side == "FORWARD"
+    assert tr.distance_m == pytest.approx(math.hypot(0.3, 0.2), abs=1e-6)
+    turns = w.turns()
+    assert turns
+    expected = math.radians(_wrap_deg(math.degrees(math.atan2(-0.2, -0.3)) - 180.0))
+    assert turns[0].angle_rad == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("deg,side,turn_deg", [(85.0, "FORWARD", 85.0),
+                                              (95.0, "BACKWARD", 85.0)])
+def test_align_boundary_near_90deg(deg, side, turn_deg):
+    # 目標点 (1.76, 0)、今の向き pi。目標への向きと今の向きの差が deg の場面を作る。
+    target_yaw = math.pi - math.radians(deg)
+    dist = 0.4
+    x = 1.76 - dist * math.cos(target_yaw)
+    y = 0.0 - dist * math.sin(target_yaw)
+    w = PW(x=x, y=y, yaw=math.pi)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.translates()) >= 1)
+    tr = w.translates()[0]
+    assert tr.side == side
+    assert tr.distance_m == pytest.approx(dist, abs=1e-6)
+    turns = w.turns()
+    assert turns and abs(turns[0].angle_rad) == pytest.approx(math.radians(turn_deg), abs=1e-6)
+    assert abs(turns[0].angle_rad) <= math.pi / 2.0
+
+
+def test_align_wrapped_diff_is_front():
+    # 目標への向き -170°・今の向き 170°: 生の差は -340°だが折り返すと 20°（前側）。
+    target_yaw = math.radians(-170.0)
+    dist = 0.4
+    x = 1.76 - dist * math.cos(target_yaw)
+    y = 0.0 - dist * math.sin(target_yaw)
+    w = PW(x=x, y=y, yaw=math.radians(170.0))
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.translates()) >= 1)
+    tr = w.translates()[0]
+    assert tr.side == "FORWARD"
+    assert tr.distance_m == pytest.approx(dist, abs=1e-6)
+    turns = w.turns()
+    assert turns and turns[0].angle_rad == pytest.approx(math.radians(20.0), abs=1e-6)
+
+
+def test_align_deadline_recounted_on_each_move():
+    # ALIGN で 1 回目の旋回に 20 s、並進に 20 s かかっても timeout で止まらない
+    # （締め切り 30 s は動きごとに数え直す）。ALIGN に居た時間自体は 30 s を越える。
+    w = PW(y=0.2, turn_time_ms=20000.0)
+    w.th = DelayedTranslateTh(w.th.model, delay_ms=20000.0, factor=1.0)
+    w.worker._th = w.th
+    w.enter()
+    w.start()
+    align_since = w.worker._phase_since
+    align_left_at = None
+    got = []
+    for _ in range(12000):
+        w._tick()
+        if align_left_at is None and w.worker._phase != "ALIGN":
+            align_left_at = w.now
+        got.extend(w.done())
+        if got:
+            break
+    assert got and got[0].result == "DONE", got
+    assert align_left_at is not None and align_left_at - align_since > 30000.0
+    assert w.worker.last_halt_reason != "timeout"
+
+
+def test_align_single_turn_past_deadline_times_out():
+    # 1 つの旋回が 31 s 返らなければ timeout で止まる（数え直しは出せたときだけ）。
+    w = PW(y=0.2, turn_time_ms=31000.0)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+
+
+def test_align_deadline_not_recounted_while_adjust_lag():
+    # ADJUST の遅れで並進を出せない状態が 31 s 続いたら timeout（起点は動かない）。
+    w = PW(y=0.2, turn_time_ms=100.0, status_lag_ms=1000000.0)
+    w.enter()
+    w.start()
+    w.run(lambda: len(w.turns()) >= 1)
+    since = w.worker._phase_since
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+    assert w.worker._phase_since == since
+    assert w.translates() == []
+
+
+def test_move_deadline_not_recounted_on_retranslates():
+    # ALIGN 以外の段（MOVE）では、並進を出し直しても締め切りは数え直さない。
+    # 2 s かかる並進が半分ずつ進む場面で、締め切り 5 s を越えたら timeout で止まる。
+    p = core.Params(witness_turn_timeout_ms=5000.0, panel_move_retry_max=10)
+    w = PW(params=p)
+    w.th = DelayedTranslateTh(w.th.model, delay_ms=2000.0, factor=0.5)
+    w.worker._th = w.th
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "HALT" and out[0].reason == "arm_stuck"
+    assert w.worker.last_halt_reason == "timeout"
+    assert len(w.translates()) >= 2   # 出し直しまで進んでから切れた（最初の 1 回だけでは無い）
+
+
 class RejectTranslateOnceTh(FakeTh):
     """最初の meas.translate だけ corner_obstacle で拒む。"""
 

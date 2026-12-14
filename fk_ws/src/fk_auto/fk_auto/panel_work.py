@@ -84,6 +84,8 @@ class PanelWorker(ArmPort):
         self._tr_sends = 0
         self._tr_retries = 0
         self._align_iters = 0
+        self._align_backward = False   # ALIGN で後ろの目標へ後ろ向きに進むか（WP-PANEL-16）
+        self._align_target_yaw: Optional[float] = None  # 旋回を出す前に一度だけ決めた向き
         # 範囲の問い合わせ
         self._clear_id = ""
         self._clear_sent_ms = 0.0
@@ -353,6 +355,8 @@ class PanelWorker(ArmPort):
             self._act_kind, self._act_id, self._act_done, self._act_cancelled, self._act_rejected = \
                 "turn", cid, False, False, ""
             self._th.send(cid, "meas.turn", "", 0.0, 0.0, 0.0, kw["angle_rad"])
+            if self._phase == "ALIGN":
+                self._phase_since = self._now   # ALIGN の締め切りは動きごとに数え直す（WP-PANEL-16）
             return True
         if command == core.CMD_PANEL_TRANSLATE:
             if self._th is None:
@@ -364,6 +368,8 @@ class PanelWorker(ArmPort):
                 "translate", cid, False, False, ""
             self._th.send(cid, "meas.translate", "", 0.0, 0.0, 0.0, 0.0, kw["side"],
                           kw["distance_m"])
+            if self._phase == "ALIGN":
+                self._phase_since = self._now   # ALIGN の締め切りは動きごとに数え直す（WP-PANEL-16）
             return True
         if command in (core.CMD_PANEL_LIFT_UP, core.CMD_PANEL_LIFT_RESUME):
             if self._lift is None:
@@ -419,6 +425,8 @@ class PanelWorker(ArmPort):
             self._tr_sends = 0
             self._tr_retries = 0
             self._align_iters = 0
+            self._align_backward = False
+            self._align_target_yaw = None
         self._lift_sent = False
         self._arm_sent = False
         if phase in ("CLEAR_SIDE", "CHECK_DEPLOY", "CHECK_STOW"):
@@ -626,11 +634,18 @@ class PanelWorker(ArmPort):
                 self._halt("align_not_done")
                 return
             tx, ty = self._point_xy(pt.s_r, 0.0)
-            target_yaw = math.atan2(ty - s.th.y, tx - s.th.x)
-            st = self._turn_logic(s, target_yaw)
+            if self._act_kind is None:
+                # 向きと進む向きは旋回を出す前に一度だけ決める（WP-PANEL-16）。
+                # 目標が後ろ側なら反対向きへ回って後ろへ進み、旋回を 90° 以内にする。
+                raw_yaw = math.atan2(ty - s.th.y, tx - s.th.x)
+                self._align_backward = abs(core.angle_diff(raw_yaw, s.th.yaw)) > math.pi / 2.0
+                self._align_target_yaw = (core.wrap_angle(raw_yaw + math.pi)
+                                          if self._align_backward else raw_yaw)
+            st = self._turn_logic(s, self._align_target_yaw)
             if st == "done":
                 dist = math.hypot(tx - s.th.x, ty - s.th.y)
-                st2 = self._translate_logic(s, "FORWARD", dist)
+                side = "BACKWARD" if self._align_backward else "FORWARD"
+                st2 = self._translate_logic(s, side, dist)
                 if st2 == "done":
                     self._align_iters += 1
                 elif st2.startswith("halt:"):
