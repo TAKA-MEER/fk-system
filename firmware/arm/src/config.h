@@ -16,9 +16,10 @@ constexpr uint8_t ARM_DEPLOY_SW_PIN = 26;  // 同 2 番ピン。展開位置の�
 
 // --- 先端（DetailedDesign-arm.md §12.1。基板の配線図に合わせた。2026-12-06）---
 // ステッピングモータのコネクタの 1 番ピン（角のパッド）から順に IN1〜IN4 とした（図に IN の番号は無い）
+// 基板は WROVER で 16・17 が使えないので、IN2・IN3 を 32・33 に付け替えた（2026-12-15。実機で回ることを確かめた）
 constexpr uint8_t ARM_TIP_IN1_PIN = 23;  // 先端の上下（28BYJ-48 ＋ ULN2003。起動時は 4 本とも Low）
-constexpr uint8_t ARM_TIP_IN2_PIN = 17;
-constexpr uint8_t ARM_TIP_IN3_PIN = 16;
+constexpr uint8_t ARM_TIP_IN2_PIN = 32;
+constexpr uint8_t ARM_TIP_IN3_PIN = 33;
 constexpr uint8_t ARM_TIP_IN4_PIN = 4;
 // 先端のリミットスイッチのコネクタ（2 本＋GND）。1 番ピン＝接触・2 番ピン＝下げきった
 constexpr uint8_t ARM_TIP_CONTACT_PIN = 14;  // 先端の接触のスイッチ（NC。断線を押されたと読む）
