@@ -73,7 +73,7 @@ constexpr uint32_t ARM_LIFT_STATE_TIMEOUT_MS = 2500; // 昇降部の state の�
 constexpr uint32_t ARM_ARM_PERIOD_MS = 100;      // arm を送る周期（hve LIFT_ARM_PERIOD_MS と同じ）
 constexpr double ARM_OVER_RAISE_DEG = 5.0;           // 展開位置のスイッチが無いときの起こし過ぎ（§11.3。仮）
 constexpr uint32_t ARM_TIP_STEP_HZ = 500;            // 先端の歩進の速さ（ハーフステップ §12.4。仮）
-constexpr int ARM_TIP_DIR_DOWN = +1;                 // 先端の下げる向き（逆なら -1 にする §12.4。仮）
+constexpr int ARM_TIP_DIR_DOWN = +1;                 // 先端の下げる向き（2026-12-15 実機で確かめた。-1 は測定の流れの歩数と合わないので使わない §12.1）
 constexpr uint32_t ARM_TIP_RANGE_PERIOD_MS = 100;    // 距離計を読む周期（§12.4）
 constexpr uint32_t ARM_TIP_RANGE_TIMEOUT_MS = 30;    // 距離計の読みの上限（§12.4）
 // --- 本システムからの指示と測定の流れ（§13.4。すべて仮。実機で決める）---
