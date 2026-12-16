@@ -121,6 +121,9 @@ size_t encode_lift_goto(int press, int target_mm, int speed, char* out, size_t o
 size_t encode_lift_release(int press, char* out, size_t out_size);
 
 // 状態の配信（/ws/ui へ 100 ms ごと。§5）。書き込んだバイト数を返す（足りなければ 0）
+// 状態の配信の置き場の大きさ。あふれると 1 通も出ないので、いちばん長い状態が入る大きさにする
+constexpr size_t kUiStateTextMax = 1280;
+
 struct UiState {
   const char* state = "BOOT";  // BOOT/IDLE/PRECHECK/MOVING/HOLD/FAULT/ESTOP
   double angle_deg = 0.0;
@@ -134,6 +137,8 @@ struct UiState {
   bool calibrated = false;
   ArmTri lift_link = ArmTri::NUL;
   ArmTri lift_out = ArmTri::NUL;
+  bool lift_height_valid = false;  // 昇降機の高さが読めるか（読めなければ null。表示だけ §5.1）
+  int lift_height_mm = 0;          // 昇降機の下端からの高さ
   bool precheck_failed = false;  // PRECHECK が時間切れで IDLE に戻った（画面へ出す）
   ArmEquip equip;         // 付いている機器（§11.4）
   bool equip_full = true; // 全部付いているか

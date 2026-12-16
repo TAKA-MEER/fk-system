@@ -691,6 +691,7 @@ class FakeArmModel:
                 "calibrated": True,
                 "link": _tri_str(self._lift_link if self._have_lift else None),
                 "out": _tri_str(self._lift_out if self._have_lift else None),
+                "lift_height_mm": None if self._lift_height is None else int(self._lift_height),
                 "precheck_failed": self.precheck_failed,
                 "equip": dict(self.equip),
                 "equip_full": True,

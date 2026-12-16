@@ -7,150 +7,211 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<!-- 並びは DetailedDesign-arm.md §5.1 -->
-<header>
-  <span class="title">腕（アーム）</span>
-  <span class="badge" id="bWs"><span class="dot"></span><span>画面 —</span></span>
-  <span class="badge" id="bLift">昇降部 —</span>
-  <span class="badge" id="bPc">本システム —</span>
-</header>
-<main>
-  <div class="equipbar" id="equipBanner" hidden></div>
-  <div class="stopbar" id="updateNote" hidden></div>
+<!--
+  腕の画面（DetailedDesign-arm.md §5.1。spec Spec-arm.md §8）。
+  骨格とヘッダは hve-system firmware/lift/web と同じ。外部のものは読み込まない（無線 AP の中にインターネットが無い）。
+-->
+<div id="stage">
+<div id="app">
 
-  <!-- 状態の帯 -->
-  <section class="statusband" id="statusBand">
-    <div class="stateline">
-      <span class="statetext" id="stateText">—</span>
-      <span class="posline" id="posText"></span>
+  <header id="hdr">
+    <div class="row1">
+      <div id="logo"><img alt="" src="data:image/png;base64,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"></div>
+      <div class="proj"><small>MIRS2602-</small>高見舎プロジェクト</div>
+      <div id="screenName">腕</div>
+      <div class="spacer"></div>
+      <div id="statePill" data-tone=""></div>
     </div>
-    <div class="angleline">
-      <span class="anglebig" id="angleText">—</span>
-      <div class="gauge" aria-hidden="true">
-        <div class="gaugefill" id="angleFill"></div>
-        <div class="gaugemark" style="left: 90%"><span>展開 90°</span></div>
+    <div class="row2">
+      <div id="faultBox"></div>
+      <button id="btnClear" hidden>解除</button>
+    </div>
+    <div class="estop-plate"><button id="btnEstop">腕の非常停止</button></div>
+  </header>
+
+  <div id="body">
+
+    <!-- ======== 腕（走らせる型） ======== -->
+    <div class="screen show" id="scMain">
+      <div class="run">
+        <div class="lcol">
+          <div class="opbar"><button class="tool" id="openSettings">設定</button></div>
+          <div class="main armmain">
+            <div class="figrow">
+              <!-- 機体の図（横から。1 単位 5 mm。寸法は app.js の FIG） -->
+              <svg id="fig" viewBox="0 0 520 600" role="img" aria-label="機体の図">
+                <line class="floor" x1="6" y1="580" x2="514" y2="580"/>
+                <!-- 昇降機の高さの目盛り（下端 0〜上端 845 mm） -->
+                <g id="figScale">
+                  <path class="scale" d="M484 230V61M476 230h16M476 61h16"/>
+                  <text class="cap" x="484" y="255" text-anchor="middle">下端</text>
+                  <text class="cap" x="484" y="50" text-anchor="middle">上端</text>
+                  <path id="figLiftMark" class="liftmark" d="M480 230l-18 -10v20z"/>
+                </g>
+                <!-- 機体（動かない） -->
+                <rect class="mast-outer" x="378" y="250" width="34" height="230" rx="3"/>
+                <path class="body" d="M318 534v-46q0-10 10-10h134q10 0 10 10v46z"/>
+                <rect class="track" x="300" y="530" width="190" height="50" rx="25"/>
+                <g class="wheel"><circle cx="326" cy="555" r="14"/><circle cx="372" cy="560" r="9"/><circle cx="418" cy="560" r="9"/><circle cx="464" cy="555" r="14"/></g>
+                <!-- 昇降機と一緒に上下するもの（原点が腕の支点） -->
+                <g transform="translate(395 230)"><g id="figLift">
+                  <rect id="figMast" class="mast-inner" x="-10" y="-34" width="20" height="244"/>
+                  <path class="bracket" d="M-14 -36h66v30h-38v26h-28z"/>
+                  <path id="figArc" class="arc"/>
+                  <g id="figUnknown"><path class="unknown"/><text class="unk" x="-176" y="96" text-anchor="middle"></text></g>
+                  <path id="figRope" class="rope"/>
+                  <g id="figArm">
+                    <rect class="arm" x="-330" y="-11" width="340" height="22" rx="4"/>
+                    <path class="truss" d="M-300 11l30-22 30 22 30-22 30 22 30-22 30 22 30-22 30 22 30-22"/>
+                    <path id="figBeam" class="beam"/>
+                    <path id="figSurface" class="surface"/>
+                    <g id="figTip"><rect class="rod" x="-341" y="8" width="8" height="34"/><rect class="pad" x="-351" y="38" width="28" height="9" rx="2"/></g>
+                    <rect class="head" x="-354" y="-20" width="34" height="46" rx="4"/>
+                  </g>
+                  <circle class="pivot" r="9"/>
+                  <g transform="translate(38 -36)"><g id="figDrum"><circle class="drum" r="17"/><path class="spoke" d="M-17 0H17M0-17V17"/></g></g>
+                  <path id="figDir" class="dir"/><path id="figDirHead" class="dirhead"/>
+                  <path id="figTipDir" class="dirhead"/>
+                  <text id="figRange" class="val" text-anchor="middle"></text>
+                </g></g>
+                <text id="figLiftText" class="val small" x="516" y="450" text-anchor="end"></text>
+                <text class="cap" x="516" y="420" text-anchor="end">昇降機</text>
+              </svg>
+              <dl class="stat">
+                <dt>腕</dt><dd id="stText">—</dd>
+                <dt>格納位置</dt><dd id="stStow">—</dd>
+                <dt>展開位置</dt><dd id="stDeploy">—</dd>
+                <dt>先端の接触</dt><dd id="stContact">—</dd>
+                <dt>昇降部</dt><dd id="stLift">—</dd>
+                <dt>本システム</dt><dd id="stPc">—</dd>
+                <dt>警告の音</dt><dd id="stWarn">—</dd>
+              </dl>
+              <div class="band" id="band"></div>
+            </div>
+            <!-- 測定の流れ（本システムが指示する）。場所はいつも同じ -->
+            <div class="flow" id="flow">
+              <div class="flowhead"><b>本システムからの測定</b><span id="flowText">—</span></div>
+              <ol id="flowSteps"></ol>
+            </div>
+          </div>
+        </div>
+
+        <div class="rcol">
+          <div class="card readout">
+            <div class="big"><span class="cap">腕の角度（水平が 90°）</span><span id="angleText">—</span></div>
+            <div class="big"><span class="cap">先端から測る面まで</span><span id="rangeText">—</span></div>
+          </div>
+          <div class="toggle three">
+            <button class="goside" id="btnStow">格納する</button><button class="stopside" id="btnStop">停止する</button><button class="goside" id="btnDeploy">展開する</button>
+          </div>
+          <div class="ops">
+            <section class="card">
+              <h2>腕</h2>
+              <div class="liftbtns">
+                <button class="hold" id="holdRaise">▲ 起こす</button>
+                <button class="hold" id="holdStow">▼ 格納する</button>
+              </div>
+            </section>
+            <section class="card">
+              <h2>先端</h2>
+              <div class="liftbtns">
+                <button class="hold" id="tipUp">▲ 上げる</button>
+                <button class="hold" id="tipDown">▼ 下げる</button>
+              </div>
+            </section>
+            <p class="note wide">腕と先端のこの 4 つは、押している間だけ動く</p>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="faultline" id="faultLine" hidden>
-      <span class="faultreason" id="faultReason"></span>
-      <button id="btnClear">解除</button>
-    </div>
-    <div class="stopbar" id="precheckNote"></div>
-    <div class="stopbar" id="warnNote" hidden></div>
-  </section>
 
-  <!-- 主な操作 -->
-  <section class="card">
-    <div class="mainops">
-      <button class="primary big" id="btnDeploy">展開</button>
-      <button class="primary big" id="btnStow">格納</button>
-      <button class="big stopbtn" id="btnStop">止める</button>
-    </div>
-    <div class="stopbar" id="measNote"></div>
-  </section>
+    <!-- ======== 設定（見る・変える型） ======== -->
+    <div class="screen" id="scSet">
+      <div class="opbar"><button class="tool back" id="setBack">戻る</button></div>
+      <div class="lookchange">
+        <div class="seclist" id="secList">
+          <button data-sec="cal" class="on">基準合わせ</button>
+          <button data-sec="equip">付いている機器</button>
+          <button data-sec="meas">測定の記録</button>
+          <button data-sec="detail">詳しい状態</button>
+        </div>
+        <div class="secbody">
 
-  <!-- 先端 -->
-  <section class="card" id="tipCard">
-    <h2><span>先端</span><span class="st" id="tipState">—</span></h2>
-    <div class="btnrow">
-      <button class="hold" id="tipUp">↑ 上げる</button>
-      <button class="hold" id="tipDown">↓ 下げる</button>
-    </div>
-    <div class="sub">押している間だけ動く</div>
-    <dl class="stat">
-      <div><dt>接触</dt><dd id="stTipContact">—</dd></div>
-      <div><dt>距離</dt><dd id="stTipRange">—</dd></div>
-      <div><dt>歩数</dt><dd id="stTipSteps">—</dd></div>
-    </dl>
-    <div class="stopbar" id="tipNote"></div>
-  </section>
+          <div class="pane show" data-pane="cal">
+            <dl class="kv row">
+              <dt>基準合わせ</dt><dd id="calSummary">—</dd>
+              <dt>いまの角度</dt><dd id="calAngle">—</dd>
+              <dt>生の値</dt><dd id="calAdc">—</dd>
+            </dl>
+            <div class="jogrow">
+              <button class="hold" id="jogUp">▲ 少し起こす</button>
+              <button class="hold" id="jogDown">▼ 少し下ろす</button>
+              <p class="note">寸動。押している間だけ、弱い出力で動く。基準合わせの前でも動かせる。</p>
+            </div>
+            <ol class="calsteps">
+              <li>
+                <p><b>腕を格納位置に合わせ、角度を測って入れる。</b><br><span id="calNote">—</span></p>
+                <label class="num"><input type="number" id="stowAngle" step="1" value="30" inputmode="decimal" aria-label="格納位置の角度（°）">°</label>
+                <button class="save" id="btnCalStow">今を格納位置にする</button>
+              </li>
+              <li>
+                <p><b>腕を水平に合わせる。</b><br>水準器で合わせ、ストッパーに当たっていない所にする。</p>
+                <button class="save" id="btnCalLevel">今を水平にする</button>
+              </li>
+            </ol>
+          </div>
 
-  <!-- 測定の流れ（流れの間・結果があるとき・格納の確かめのときだけ出す） -->
-  <section class="card" id="measCard" hidden>
-    <h2><span>本システムからの測定の流れ</span></h2>
-    <dl class="stat main">
-      <div><dt>工程</dt><dd id="measPhase">—</dd></div>
-      <div><dt>結果</dt><dd id="measResult">—</dd></div>
-      <div><dt>理由</dt><dd id="measReason">—</dd></div>
-    </dl>
-    <div class="stowconfirm" id="stowConfirmed"></div>
-    <dl class="stat small">
-      <div><dt>始めの高さ</dt><dd id="measStart">—</dd></div>
-      <div><dt>下げた量</dt><dd id="measLowered">—</dd></div>
-      <div><dt>接触で下げた歩数</dt><dd id="measTipSteps">—</dd></div>
-      <div><dt>指示の id</dt><dd id="measId">—</dd></div>
-      <div><dt>先端</dt><dd id="measTipClear">—</dd></div>
-      <div><dt>当てたか</dt><dd id="measTouched">—</dd></div>
-    </dl>
-    <div class="sub" id="measTouch"></div>
-  </section>
+          <div class="pane" data-pane="equip">
+            <p class="note">いまの機体に付いている機器だけにチェックを入れる。外した機器を使う守りは効かなくなる。</p>
+            <div class="chks">
+              <label class="chk"><input type="checkbox" id="eq_stow_sw">格納位置のスイッチ</label>
+              <label class="chk"><input type="checkbox" id="eq_deploy_sw">展開位置のスイッチ</label>
+              <label class="chk"><input type="checkbox" id="eq_tip_drive">先端の上下</label>
+              <label class="chk"><input type="checkbox" id="eq_tip_contact">先端の接触のスイッチ</label>
+              <label class="chk"><input type="checkbox" id="eq_tip_range">先端の距離計</label>
+            </div>
+            <div class="err" id="equipNote"></div>
+            <div class="foot"><span class="when">すぐ効き、電源を入れ直しても残る</span><button class="save" id="btnEquip">切り替える</button></div>
+          </div>
 
-  <!-- 折りたたみ -->
-  <details class="card fold" id="foldSpare">
-    <summary>予備の操作（押している間だけ動く・寸動）</summary>
-    <div class="sub">押している間だけ動く</div>
-    <div class="btnrow">
-      <button class="hold" id="holdRaise">起こす</button>
-      <button class="hold" id="holdStow">格納する</button>
-    </div>
-    <div class="sub">寸動（最小の出力。基準合わせ用）</div>
-    <div class="btnrow">
-      <button class="hold" id="jogUp">寸動 ↑</button>
-      <button class="hold" id="jogDown">寸動 ↓</button>
-    </div>
-  </details>
+          <div class="pane" data-pane="meas">
+            <dl class="kv two">
+              <dt>工程</dt><dd id="measPhase">—</dd>
+              <dt>始めの高さ</dt><dd id="measStart">—</dd>
+              <dt>結果</dt><dd id="measResult">—</dd>
+              <dt>下げた量</dt><dd id="measLowered">—</dd>
+              <dt>理由</dt><dd id="measReason">—</dd>
+              <dt>接触で下げた歩数</dt><dd id="measTipSteps">—</dd>
+              <dt>当てたか</dt><dd id="measTouched">—</dd>
+              <dt>先端</dt><dd id="measTipClear">—</dd>
+              <dt>指示の番号</dt><dd id="measId">—</dd>
+              <dt>当て方</dt><dd id="measTouch">—</dd>
+              <dt>格納の確かめ</dt><dd id="stowConfirmed">—</dd>
+            </dl>
+          </div>
 
-  <details class="card fold" id="foldCal">
-    <summary>基準合わせ <span class="st" id="calSummary"></span></summary>
-    <div class="btnrow">
-      <button id="btnCalStow">今を格納位置にする</button>
-      <button id="btnCalLevel">今を水平にする</button>
+          <div class="pane" data-pane="detail">
+            <dl class="kv two">
+              <dt>状態</dt><dd id="stState">—</dd>
+              <dt>角度</dt><dd id="stAngle">—</dd>
+              <dt>止めた理由</dt><dd id="stReason">—</dd>
+              <dt>生の値</dt><dd id="stAdc">—</dd>
+              <dt>格納位置のスイッチ</dt><dd id="stStowSw">—</dd>
+              <dt>モータの出力</dt><dd id="stDuty">—</dd>
+              <dt>展開位置のスイッチ</dt><dd id="stDeploySw">—</dd>
+              <dt>先端の歩数</dt><dd id="stTipSteps">—</dd>
+              <dt>格納</dt><dd id="stStowed">—</dd>
+              <dt>昇降部との通信</dt><dd id="stLiftLink">—</dd>
+              <dt>展開</dt><dd id="stDeployed">—</dd>
+              <dt>昇降部が覚えた腕</dt><dd id="stLiftOut">—</dd>
+            </dl>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="calrow">
-      <label for="stowAngle">格納位置の角度（°）</label>
-      <input type="number" id="stowAngle" step="1" value="30" inputmode="decimal">
-    </div>
-    <div class="sub" id="calNote">格納位置は格納位置のスイッチが押されているときだけ保存できます（格納位置のスイッチを「付いている機器」でオフにしているときは、押されていなくても保存します。格納位置にあることを目で確かめてから押してください）。</div>
-  </details>
-
-  <details class="card fold" id="foldEquip">
-    <summary>付いている機器</summary>
-    <div class="sub">いまのハードウェアに付いている機器だけにチェックを入れる。オフにした機器の判定は外れる。</div>
-    <div class="equiprows">
-      <label><input type="checkbox" id="eq_stow_sw"> 格納位置のスイッチ</label>
-      <label><input type="checkbox" id="eq_deploy_sw"> 展開位置のスイッチ</label>
-      <label><input type="checkbox" id="eq_tip_drive"> 先端の上下</label>
-      <label><input type="checkbox" id="eq_tip_contact"> 先端の接触のスイッチ</label>
-      <label><input type="checkbox" id="eq_tip_range"> 先端の距離計</label>
-    </div>
-    <div class="btnrow">
-      <button class="primary" id="btnEquip">切り替える</button>
-    </div>
-    <div class="stopbar" id="equipNote"></div>
-  </details>
-
-  <details class="card fold" id="foldDetail">
-    <summary>詳しい状態</summary>
-    <dl class="stat">
-      <div><dt>状態</dt><dd id="stState">—</dd></div>
-      <div><dt>角度</dt><dd id="stAngle">—</dd></div>
-      <div><dt>生の値</dt><dd id="stAdc">—</dd></div>
-      <div><dt>格納位置のスイッチ</dt><dd id="stStowSw">—</dd></div>
-      <div><dt>展開位置のスイッチ</dt><dd id="stDeploySw">—</dd></div>
-      <div><dt>デューティ</dt><dd id="stDuty">—</dd></div>
-      <div><dt>止めた理由</dt><dd id="stReason">—</dd></div>
-      <div><dt>基準合わせ</dt><dd id="stCal">—</dd></div>
-      <div><dt>昇降部 link</dt><dd id="stLiftLink">—</dd></div>
-      <div><dt>昇降部 out</dt><dd id="stLiftOut">—</dd></div>
-      <div><dt>格納</dt><dd id="stStowed">—</dd></div>
-      <div><dt>展開</dt><dd id="stDeployed">—</dd></div>
-    </dl>
-  </details>
-</main>
-<!-- 非常停止は画面の下に貼り付けて常に見せる -->
-<footer class="estopbar">
-  <button id="btnEstop">非常停止</button>
-</footer>
+  </div>
+</div>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

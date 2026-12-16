@@ -1152,6 +1152,55 @@ void test_encode_ui_state() {
   TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"seq\":3"));
 }
 
+// 昇降機の高さ（画面の図に出すだけ §5.1）。読めなければ null で、0 と取り違えない
+void test_encode_ui_state_lift_height() {
+  UiState st;
+  char buf[kUiStateTextMax];
+  st.lift_height_mm = 320;
+  size_t n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"lift_height_mm\":null"));
+  st.lift_height_valid = true;
+  n = encode_ui_state(st, buf, sizeof(buf));
+  buf[n] = '\0';
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"lift_height_mm\":320"));
+}
+
+// いちばん長い状態でも置き場に入る（あふれると encode が 0 を返し、状態が 1 通も出ない）
+void test_encode_ui_state_longest_fits() {
+  UiState st;
+  st.state = "PRECHECK";
+  st.angle_deg = -123.45678901234567;
+  st.angle_valid = true;
+  st.adc_raw = 4095;
+  st.duty = -0.12345678901234567;
+  st.reason = "LIMIT_DEPLOY";
+  st.seq = -2147483647;
+  st.lift_height_valid = true;
+  st.lift_height_mm = -2147483647;
+  st.equip = {false, false, false, false, false};
+  st.equip_full = false;
+  st.tip_dir = "down";
+  st.tip_steps = -2147483647;
+  st.tip_contact_valid = true;
+  st.tip_range_valid = true;
+  st.tip_range_mm = -2147483647;
+  st.meas_phase = "raise_back";
+  st.meas_result = "not_reached";
+  st.meas_reason = "a_reason_text_of_forty_characters_length";
+  st.meas_start_height_mm = -2147483647;
+  st.meas_lowered_mm = -2147483647;
+  st.meas_tip_steps = -2147483647;
+  st.meas_id = 2147483647;
+  st.meas_tip_clear = false;
+  st.meas_touched_valid = true;
+  st.warn_reason = "a_reason_text_of_forty_characters_length";
+  char buf[kUiStateTextMax];
+  const size_t n = encode_ui_state(st, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(n > 0);
+  TEST_ASSERT_TRUE(n < sizeof(buf));
+}
+
 // --- 角度の読み（§2 の中央値＋EMA と 2 点の直線）---
 
 void test_angle_median_rejects_spike() {
@@ -3701,6 +3750,8 @@ int main() {
   RUN_TEST(test_encode_ui_state_includes_pc_and_meas);
   RUN_TEST(test_encode_hello_and_arm);
   RUN_TEST(test_encode_ui_state);
+  RUN_TEST(test_encode_ui_state_lift_height);
+  RUN_TEST(test_encode_ui_state_longest_fits);
   RUN_TEST(test_angle_median_rejects_spike);
   RUN_TEST(test_cal_two_points_line);
   RUN_TEST(test_check_faults_priority_order);

@@ -348,6 +348,11 @@ size_t encode_ui_state(const UiState& state, char* out, size_t out_size) {
   obj["calibrated"] = state.calibrated;
   set_tri(obj, "link", state.lift_link);
   set_tri(obj, "out", state.lift_out);
+  if (state.lift_height_valid) {
+    obj["lift_height_mm"] = state.lift_height_mm;
+  } else {
+    obj["lift_height_mm"] = nullptr;
+  }
   obj["precheck_failed"] = state.precheck_failed;
   JsonObject equip = doc.createNestedObject("equip");
   equip["stow_sw"] = state.equip.stow_sw;

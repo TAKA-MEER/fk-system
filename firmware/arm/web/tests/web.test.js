@@ -231,10 +231,7 @@ test('OVER_RAISE の文言', () => {
   assert.equal(app.reasonText('OVER_RAISE'), '展開位置のスイッチが無い（角度が水平を少し越えた）');
 });
 
-test('状態の文言（3 値・スイッチ・理由）', () => {
-  assert.equal(app.triText(true), 'true');
-  assert.equal(app.triText(false), 'false');
-  assert.equal(app.triText(null), '分からない');
+test('状態の文言（スイッチ・理由）', () => {
   assert.equal(app.boolText(true), '押されている');
   assert.equal(app.boolText(false), '離れている');
   assert.equal(app.reasonText('NONE'), '—');
@@ -354,9 +351,9 @@ test('タイマを渡さないときも、setInterval を大域の関数とし�
   }
 });
 
-/* --- 画面の並び（DetailedDesign-arm §5.1） --- */
+/* --- 画面（DetailedDesign-arm §5.1） --- */
 
-test('状態の帯の言葉（IDLE で格納していれば格納位置で待機・知らない値はそのまま）', () => {
+test('状態の言葉（IDLE で格納していれば格納位置で待機・知らない値はそのまま）', () => {
   assert.equal(app.stateText({state: 'IDLE', stowed: true}), '格納位置で待機');
   assert.equal(app.stateText({state: 'IDLE', stowed: false}), '止まっている');
   assert.equal(app.stateText({state: 'MOVING'}), '動いている');
@@ -375,48 +372,211 @@ test('解除は FAULT・ESTOP の間だけ出す', () => {
   assert.equal(app.needsClear(null), false);
 });
 
-test('状態の帯の色の種類', () => {
-  assert.equal(app.statusKind({state: 'FAULT'}), 'fault');
-  assert.equal(app.statusKind({state: 'ESTOP'}), 'fault');
-  assert.equal(app.statusKind({state: 'MOVING'}), 'moving');
-  assert.equal(app.statusKind({state: 'PRECHECK'}), 'moving');
-  assert.equal(app.statusKind({state: 'IDLE'}), 'ready');
-  assert.equal(app.statusKind({state: 'HOLD'}), 'ready');
-  assert.equal(app.statusKind({state: 'BOOT'}), '');
-});
-
-test('角度の棒は 0〜100 % に収め、読めなければ 0', () => {
-  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 45.5}), 45.5);
-  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: -3}), 0);
-  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 120}), 100);
-  assert.equal(app.angleFillPercent({angle_ok: false, angle_deg: 50}), 0);
-  assert.equal(app.angleFillPercent({angle_ok: true, angle_deg: 'x'}), 0);
+test('角度の言葉と、最初に基準合わせを開くか', () => {
   assert.equal(app.angleText({angle_ok: true, angle_deg: 30}), '30.0°');
   assert.equal(app.angleText({angle_ok: false}), '読めない');
+  assert.equal(app.shouldOpenCal({calibrated: false}), true);
+  assert.equal(app.shouldOpenCal({calibrated: true}), false);
+  assert.equal(app.shouldOpenCal({}), false);
 });
 
-test('測定の流れの欄は流れの間・結果がある・格納の確かめのときだけ出す', () => {
-  assert.equal(app.showMeasCard({meas: {phase: 'idle'}}), false);
-  assert.equal(app.showMeasCard({meas: {phase: 'lower'}}), true);
-  assert.equal(app.showMeasCard({meas: {phase: 'idle', result: 'done'}}), true);
-  assert.equal(app.showMeasCard({meas: {phase: 'idle'}, stow_confirm_wait: true}), true);
-  assert.equal(app.showMeasCard({meas: {phase: 'idle'}, stow_confirmed: true}), true);
-  assert.equal(app.showMeasCard({}), false);
-  assert.equal(app.showMeasCard(null), false);
+/* --- 押せない理由 --- */
+
+const idle = {state: 'IDLE', stowed: true, calibrated: true, duty: 0, equip: fullEquip, stow_sw: true,
+  tip: {dir: null, steps: 0, contact: false, range_mm: null}, meas: {phase: 'idle', tip_clear: true}, meas_touch: true};
+
+test('止まっていれば腕も先端も押せる', () => {
+  assert.equal(app.drumWhy(idle, {}), null);
+  assert.equal(app.jogWhy(idle, {}), null);
+  assert.equal(app.tipWhy('up', idle, {}), null);
+  assert.equal(app.tipWhy('down', idle, {}), null);
+  assert.equal(app.equipWhy(idle, {}), null);
 });
 
-test('基準合わせが済んでいなければ最初に予備の操作と基準合わせを開く', () => {
-  assert.equal(app.shouldOpenCalFolds({calibrated: false}), true);
-  assert.equal(app.shouldOpenCalFolds({calibrated: true}), false);
-  assert.equal(app.shouldOpenCalFolds({}), false);
+test('切断・更新中は動かすボタンをどれも押せない', () => {
+  for (const env of [{stale: true}, {updating: true}]) {
+    assert.ok(app.drumWhy(idle, env));
+    assert.ok(app.jogWhy(idle, env));
+    assert.ok(app.tipWhy('up', idle, env));
+    assert.ok(app.equipWhy(idle, env));
+    assert.ok(app.calWhy('level', idle, env));
+  }
 });
 
-test('見出しの昇降部の印は言葉で出す', () => {
-  assert.equal(app.liftBadgeText({link: true, out: true}), '昇降部 つながっている・腕が出ていると覚えている');
-  assert.equal(app.liftBadgeText({link: true, out: false}), '昇降部 つながっている・腕は格納と覚えている');
-  assert.equal(app.liftBadgeText({link: true, out: null}), '昇降部 つながっている');
-  assert.equal(app.liftBadgeText({link: false, out: true}), '昇降部 切れ');
-  assert.equal(app.liftBadgeText({link: null}), '昇降部 分からない');
+test('停止・非常停止は切断とみなしていても送る（更新中だけ送らない）', () => {
+  assert.deepEqual(app.stopAction({}), {send: true, warn: ''});
+  assert.equal(app.stopAction({stale: true}).send, true);
+  assert.match(app.stopAction({stale: true}).warn, /機体の非常停止ボタン/);
+  assert.equal(app.stopAction({updating: true, stale: true}).send, false);
+});
+
+test('基準合わせの前は寸動だけ動かせる', () => {
+  const s = {...idle, calibrated: false};
+  assert.ok(app.drumWhy(s, {}));
+  assert.equal(app.jogWhy(s, {}), null);
+});
+
+test('FAULT では先端を上げるだけ、ESTOP では何も動かせない（§12.2）', () => {
+  const fault = {...idle, state: 'FAULT'};
+  assert.ok(app.drumWhy(fault, {}));
+  assert.equal(app.tipWhy('up', fault, {}), null);
+  assert.ok(app.tipWhy('down', fault, {}));
+  const estop = {...idle, state: 'ESTOP'};
+  assert.ok(app.jogWhy(estop, {}));
+  assert.ok(app.tipWhy('up', estop, {}));
+});
+
+test('腕と先端は同時に動かせない。測定の流れの間はどちらも押せない', () => {
+  assert.ok(app.tipWhy('up', {...idle, state: 'MOVING'}, {}));
+  assert.ok(app.tipWhy('up', {...idle, state: 'PRECHECK'}, {}));
+  assert.ok(app.drumWhy({...idle, tip: {dir: 'up'}}, {}));
+  assert.equal(app.drumWhy({...idle, state: 'MOVING'}, {}), null);  // 途中で向きを変えられる
+  const meas = {...idle, meas: {phase: 'lower'}};
+  assert.ok(app.drumWhy(meas, {}));
+  assert.ok(app.tipWhy('up', meas, {}));
+});
+
+test('先端は、触れていれば下げられず、付いていなければ動かせない', () => {
+  const touch = {...idle, tip: {dir: null, contact: true}};
+  assert.ok(app.tipWhy('down', touch, {}));
+  assert.equal(app.tipWhy('up', touch, {}), null);
+  assert.ok(app.tipWhy('up', {...idle, equip: {...fullEquip, tip_drive: false}}, {}));
+});
+
+test('格納位置の基準合わせは、スイッチがあれば押されているときだけ（§11.3）', () => {
+  assert.equal(app.calWhy('stow', idle, {}), null);
+  assert.ok(app.calWhy('stow', {...idle, stow_sw: false}, {}));
+  assert.equal(app.calWhy('stow', {...idle, stow_sw: false, equip: {...fullEquip, stow_sw: false}}, {}), null);
+  assert.equal(app.calWhy('level', {...idle, stow_sw: false}, {}), null);
+});
+
+test('押せないときに押し始めても何も送らない', () => {
+  const sent = [];
+  const fake = fakeTimers();
+  const sender = new app.HoldSender((m) => sent.push(m), fake.setIntervalFn, fake.clearIntervalFn);
+  const el = fakeEl();
+  let no = true;
+  app.attachHoldButton(el, sender, 'hold', 'raise', null, null, () => no);
+  el.dispatch('pointerdown');
+  assert.equal(sent.length, 0);
+  assert.equal(sender.isActive(), false);
+  assert.equal(el.classes.has('held'), false);
+  no = false;
+  el.dispatch('pointerdown');
+  assert.equal(sent.length, 1);
+});
+
+/* --- ヘッダ --- */
+
+test('状態の札は止まっていれば出さず、動いている向きを言う', () => {
+  assert.deepEqual(app.pillFor(idle, {}), {text: '', tone: ''});
+  assert.deepEqual(app.pillFor({...idle, state: 'HOLD'}, {}), {text: '', tone: ''});
+  assert.equal(app.pillFor({...idle, state: 'MOVING', duty: 0.3}, {}).text, '起こしています');
+  assert.equal(app.pillFor({...idle, state: 'MOVING', duty: -0.2}, {}).text, '格納しています');
+  assert.equal(app.pillFor({...idle, state: 'MOVING', duty: 0, warn: {on: true, preroll: true}}, {}).text, '2秒後に動きます');
+  assert.equal(app.pillFor({...idle, state: 'FAULT'}, {}).tone, 'warn');
+  assert.equal(app.pillFor({...idle, tip: {dir: 'down'}}, {}).text, '先端を下げています');
+  assert.equal(app.pillFor({...idle, state: 'MOVING'}, {stale: true}).text, '状態不明');
+});
+
+test('ヘッダの下段は異常だけ。付いていない機器は並ぶときだけ数にする', () => {
+  assert.deepEqual(app.headerAlerts(idle, {}), []);
+  const off = {...idle, equip: {...fullEquip, deploy_sw: false}};
+  assert.deepEqual(app.headerAlerts(off, {}).map((a) => a.text), ['付いていない機器があります: 展開位置のスイッチ']);
+  const fault = app.headerAlerts({...off, state: 'FAULT', reason: 'STALL'}, {});
+  assert.deepEqual(fault.map((a) => a.text), ['止まりました: 回しているのに角度が変わらない', '付いていない\n機器 1']);
+  assert.equal(app.headerAlerts({...idle, state: 'ESTOP'}, {})[0].cls, 'em');
+  // 切断中は、古い状態の異常を今のものとして出さない
+  const cut = app.headerAlerts({...idle, state: 'FAULT', reason: 'STALL'}, {stale: true});
+  assert.equal(cut.length, 1);
+  assert.match(cut[0].text, /切断/);
+});
+
+test('直近の異常は 3 分だけ残す', () => {
+  assert.match(app.recentFaultText({text: 'x', at: 0}, app.RECENT_FAULT_MS - 1), /^直近の異常：x \d\d:\d\d:\d\d$/);
+  assert.equal(app.recentFaultText({text: 'x', at: 0}, app.RECENT_FAULT_MS), '');
+  assert.equal(app.recentFaultText(null, 0), '');
+});
+
+test('状態が届かなければ切断とみなす', () => {
+  assert.equal(app.isStale(null, 0), true);
+  assert.equal(app.isStale(0, app.STATE_TIMEOUT_MS), false);
+  assert.equal(app.isStale(0, app.STATE_TIMEOUT_MS + 1), true);
+});
+
+/* --- 主表示 --- */
+
+test('図の帯は、起こせない理由・鳴らない警告の音・下がったままの先端を出す', () => {
+  assert.equal(app.bandFor(idle, {}), '');
+  assert.match(app.bandFor({...idle, precheck_failed: true}, {}), /起こせません/);
+  assert.match(app.bandFor({...idle, warn: {on: true, audible: false, reason: 'muted'}}, {}), /鳴りません/);
+  assert.match(app.bandFor({...idle, meas: {phase: 'idle', tip_clear: false}}, {}), /下がったまま/);
+  assert.equal(app.bandFor({...idle, meas: {phase: 'contact', tip_clear: false}}, {}), '');
+  assert.match(app.bandFor({...idle, calibrated: false}, {}), /基準合わせ/);
+  assert.equal(app.bandFor({...idle, precheck_failed: true}, {stale: true}), '');
+});
+
+test('スイッチは付いていなければ「離れている」と言わない', () => {
+  assert.deepEqual(app.switchStat(true, true), {mark: 'on', text: '押されている'});
+  assert.deepEqual(app.switchStat(false, true), {mark: 'off', text: '離れている'});
+  assert.deepEqual(app.switchStat(false, false), {mark: 'na', text: 'スイッチなし'});
+});
+
+test('昇降部は通信と、覚えている腕の状態を言う', () => {
+  assert.match(app.liftStat({link: true, out: true}).text, /腕が出ている/);
+  assert.match(app.liftStat({link: true, out: false}).text, /腕は格納/);
+  assert.equal(app.liftStat({link: true, out: null}).text, '通信中');
+  assert.equal(app.liftStat({link: false, out: true}).mark, 'ng');
+  assert.equal(app.liftStat({link: null}).mark, 'na');
+});
+
+test('測定の工程: 済み・いま・通らない（W-3）', () => {
+  const cls = (s) => app.measSteps(s).map((x) => x.cls);
+  assert.deepEqual(cls(idle), ['', '', '', '', '']);
+  assert.deepEqual(cls({...idle, meas: {phase: 'saved'}}), ['done', 'done', 'now', '', '']);
+  assert.deepEqual(cls({...idle, meas: {phase: 'idle', result: 'done'}}), ['done', 'done', 'done', 'done', 'done']);
+  assert.deepEqual(cls({...idle, meas: {phase: 'idle', result: 'stopped'}}), ['', '', '', '', '']);
+  assert.deepEqual(cls({...idle, meas_touch: false, meas: {phase: 'raise_back'}}), ['done', 'skip', 'done', 'skip', 'now']);
+});
+
+/* --- 機体の図 --- */
+
+test('図は受け取った値のとおり。分からない値は null で、0 や推測にしない', () => {
+  const p = app.figurePose({...idle, angle_ok: true, angle_deg: 42, lift_height_mm: 400,
+    tip: {dir: 'down', steps: 2048, contact: true, range_mm: 180}});
+  assert.equal(p.angle, 42);
+  assert.equal(p.liftUnits, 80);
+  assert.equal(p.rangeUnits, 36);
+  assert.equal(p.tipUnits, app.FIG.tipTravel / 2);
+  assert.equal(p.tipDir, 'down');
+  assert.equal(p.contact, true);
+  const q = app.figurePose({...idle, angle_ok: false, angle_deg: 0, lift_height_mm: null});
+  assert.equal(q.angle, null);
+  assert.equal(q.liftUnits, null);
+  assert.equal(q.rangeUnits, null);
+  assert.equal(app.figurePose({...idle}).liftUnits, null);  // 古いファームは欄を送らない
+  assert.equal(app.figurePose({...idle, lift_height_mm: 0}).liftUnits, 0);
+  assert.equal(app.figurePose(null).angle, null);
+});
+
+test('図の昇降機と先端は枠に収める', () => {
+  assert.equal(app.figurePose({lift_height_mm: 9999}).liftUnits, app.FIG.liftFullMm / app.FIG.mmPerUnit);
+  assert.equal(app.figurePose({lift_height_mm: -5}).liftUnits, 0);
+  assert.equal(app.figurePose({tip: {steps: -100}}).tipUnits, 0);
+  assert.equal(app.figurePose({tip: {steps: 99999}}).tipUnits, app.FIG.tipTravel);
+});
+
+test('矢印の向きは出力の符号で決め、動いていなければ出さない', () => {
+  assert.equal(app.figurePose({state: 'MOVING', duty: 0.3}).direction, 1);
+  assert.equal(app.figurePose({state: 'MOVING', duty: -0.2}).direction, -1);
+  assert.equal(app.figurePose({state: 'MOVING', duty: 0}).direction, 0);
+  assert.equal(app.figurePose({state: 'HOLD', duty: 0.3}).direction, 0);
+});
+
+test('腕は 90° で左へ水平、0° で真下', () => {
+  const near = (p, x, y) => { assert.ok(Math.abs(p.x - x) < 1e-6 && Math.abs(p.y - y) < 1e-6, JSON.stringify(p)); };
+  near(app.rotateArm(-100, 0, 90), -100, 0);
+  near(app.rotateArm(-100, 0, 0), 0, 100);
 });
 
 /* --- 警告の音（DetailedDesign-arm §16.4） --- */
