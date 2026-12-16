@@ -16,25 +16,49 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
 from fk_auto import core
 from fk_auto.ws_lift import WsLiftPort, _WsConnection, lift_status_from_state
 
+# hve の置き場（fk-system の隣。相対で歩く。Windows でも Ubuntu でも同じ）
+# この PC の worktree の置き場（orca/workspaces/...）でも、fk-system と hve-system の
+# 隣同士の置き場（TM/...）でも拾えるように、祖先を上から見て隣を探す
+_HERE = Path(__file__).resolve()
+
+
+def _hve_dir():
+    for anc in _HERE.parents:
+        if (anc / "hve-system" / "tools" / "fake_lift_server.py").exists():
+            return anc / "hve-system"
+        if (anc.parent / "hve-system" / "tools" / "fake_lift_server.py").exists():
+            return anc.parent / "hve-system"
+    return None
+
+
+_HVE_DIR = _hve_dir()
+
 FAKE_CANDIDATES = [
     os.environ.get("FAKE_LIFT_SERVER", ""),
+    os.environ.get("HVE_REPO", "") + "/tools/fake_lift_server.py"
+    if os.environ.get("HVE_REPO") else "",
     "/root/hve-system/tools/fake_lift_server.py",
-    "/home/yisahia787/code/MIRS-Local/TM/hve-system/tools/fake_lift_server.py",
+    str(_HVE_DIR / "tools" / "fake_lift_server.py") if _HVE_DIR else "",
 ]
-HVE_VENV_PYTHON = "/home/yisahia787/code/MIRS-Local/TM/hve-system/.venv/bin/python"
+HVE_VENV_PYTHONS = [
+    str(_HVE_DIR / ".venv" / "bin" / "python"),
+    str(_HVE_DIR / ".venv" / "Scripts" / "python.exe"),
+] if _HVE_DIR else []
 
 
 def _fake_server_python():
     if importlib.util.find_spec("aiohttp") is not None:
         return sys.executable
-    if os.path.exists(HVE_VENV_PYTHON):
-        return HVE_VENV_PYTHON
+    for p in HVE_VENV_PYTHONS:
+        if os.path.exists(p):
+            return p
     return None
 
 
@@ -606,6 +630,85 @@ def test_stop_during_lowering_releases_owner():
 # goto（WP-WIT-02。hve protocol-modules §2.2）
 # ---------------------------------------------------------------------------
 
+class _FakeConn:
+    """送ったものを受ける偽の接続（ネットワーク無し）。"""
+
+    def __init__(self):
+        self.sent = []
+
+    def send_text(self, text):
+        self.sent.append(text)
+
+
+def _port_no_network():
+    """WsLiftPort をネットワーク無しで作る（スレッドを起こさない）。"""
+    import threading as _threading
+    port = WsLiftPort.__new__(WsLiftPort)
+    port._host, port._port = "127.0.0.1", 1
+    port._period_ms = 100.0
+    port._stale_ms = 500.0
+    port._speed = 100
+    port._goto_speed = 40
+    port._lock = _threading.Lock()
+    port._state, port._state_ms = None, None
+    port._lowering = False
+    port._last_lower_call_ms = 0.0
+    port._press = 0
+    port._press_active = False
+    port._last_hold_ms = 0.0
+    port._goto_target = None
+    port._goto_press = None
+    port._goto_active = False
+    port._goto_result = None
+    port._closed = False
+    return port
+
+
+def _state_arrived(press, target=1000.0):
+    return {"t": "state", "bottom": False,
+            "goto": {"by": "fk", "press": press, "target_mm": target,
+                     "status": "ARRIVED", "reason": "NONE"}}
+
+
+def test_ws_lift_goto_same_destination_preserves_arrived_no_new_press():
+    """毎周期 goto(同じ行き先) → ARRIVED → また goto(同じ行き先) でも結果を保ち、新しい press を送らない。"""
+    port = _port_no_network()
+    conn = _FakeConn()
+    port.goto(1000.0)
+    assert port.goto_status() is None
+    port._update_goto_result(_state_arrived(1))
+    assert port.goto_status() == "ARRIVED"
+    # 状態が ARRIVED のあと、毎周期 goto(同じ行き先) を呼んでも press は増えず、送らない
+    port.goto(1000.0)
+    port.goto(1000.0)
+    assert port.goto_status() == "ARRIVED"
+    port._maybe_send(conn, _state_arrived(1))
+    assert conn.sent == []
+    # new=True なら新しい press で結果は None に戻り、送る
+    port.goto(1000.0, new=True)
+    assert port.goto_status() is None
+    import json as _json
+    port._last_hold_ms = 0.0
+    port._maybe_send(conn, _state_arrived(1))
+    assert len(conn.sent) == 1
+    assert _json.loads(conn.sent[0]) == {"t": "goto", "press": 2, "target_mm": 1000, "speed": 40}
+    # 行き先を変えると新しい press
+    port.goto(1200.0)
+    assert port.goto_status() is None
+    port._update_goto_result(_state_arrived(3, 1200.0))
+    assert port.goto_status() == "ARRIVED"
+    port.goto(1200.0)
+    assert port.goto_status() == "ARRIVED"
+    # stop() のあとの同じ行き先は新しい press
+    port.stop()
+    port.goto(1200.0)
+    assert port.goto_status() is None
+    port._last_hold_ms = 0.0
+    port._maybe_send(conn, _state_arrived(3, 1200.0))
+    assert len(conn.sent) == 2
+    assert _json.loads(conn.sent[-1])["press"] == 4
+
+
 def test_goto_status_from_state_discriminates_by_and_press():
     """自分の goto の結果だけを返す。別人の goto と取り違えない（WP-ARM-05）。"""
     from fk_auto.ws_lift import goto_status_from_state
@@ -654,9 +757,11 @@ def test_goto_arrives_and_status_is_recorded():
         threading.Thread(target=cam_loop, daemon=True).start()
         import json as _json
         def going_up():
-            port.goto(1200.0)
+            # target は hve の偽物の上端（LIFT_TOP_MM=845）以内でなければならない
+            # （それを超えると TARGET_RANGE で NOT_ARRIVED になる。WP-LIFT-26 で 845 に定めた）
+            port.goto(840.0)
             st = port.status()
-            return st is not None and st.height_mm is not None and st.height_mm >= 1150.0
+            return st is not None and st.height_mm is not None and st.height_mm >= 800.0
         assert _wait_until(going_up, timeout_s=25), "goto で上がらない"
         assert _wait_until(lambda: port.goto_status() == "ARRIVED", timeout_s=5), \
             "ARRIVED が goto_status() に出ない"
@@ -731,3 +836,30 @@ def test_short_gap_keeps_connection_and_sends_nothing():
         stop_lowering.set()
         port.close()
         srv.stop()
+
+
+def test_goto_reason_and_ceiling_ok_from_state():
+    """理由と ceiling.ok を取り出す。別人の goto の理由を自分のものと取り違えない（WP-PANEL-10）。"""
+    from fk_auto.ws_lift import ceiling_ok_from_state, goto_reason_from_state
+    def st(**g):
+        base = {"t": "state", "goto": {"by": "fk", "press": 3, "target_mm": 1000,
+                                        "status": "NOT_ARRIVED", "reason": "CEILING_STALE"},
+                "ceiling": {"used": True, "status": "READ_ERROR", "mm": None, "ok": False,
+                            "reason": "CEILING_STALE"}}
+        base["goto"].update(g)
+        return base
+    assert goto_reason_from_state(st(), 3, 1000.0) == "CEILING_STALE"
+    assert goto_reason_from_state(st(reason="MAX_RUN"), 3, 1000.0) == "MAX_RUN"
+    assert goto_reason_from_state(st(by="fk-arm"), 3, 1000.0) is None
+    assert goto_reason_from_state(st(press=9), 3, 1000.0) is None
+    assert goto_reason_from_state(st(target_mm=800), 3, 1000.0) is None
+    assert goto_reason_from_state(st(status="MOVING"), 3, 1000.0) is None
+    assert goto_reason_from_state(st(status="ARRIVED"), 3, 1000.0) is None
+    assert goto_reason_from_state(None, 3, 1000.0) is None
+    assert ceiling_ok_from_state(st()) is False
+    s2 = st()
+    s2["ceiling"]["ok"] = True
+    assert ceiling_ok_from_state(s2) is True
+    assert ceiling_ok_from_state({"t": "state"}) is None
+    assert ceiling_ok_from_state({"ceiling": {"ok": "yes"}}) is None
+    assert ceiling_ok_from_state(None) is None

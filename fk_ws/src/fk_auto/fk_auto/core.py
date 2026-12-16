@@ -71,6 +71,8 @@ class Params:
     recheck_span_rad: float = 3.1416
     ss_retry_max: int = 2
     recheck_match_max_m: float = 0.3
+    skip_retry_moved_m: float = 0.1
+    skip_retry_yaw_deg: float = 10.0
     # 盤前の作り直しの計算を待つ上限（names.md §5。WP-AUTO-28）。過ぎたらその訪問を top_not_found
     estimate_timeout_s: float = 10.0
     # 調べ物の記録（names.md §5。WP-AUTO-29。sim の調べ物用。空なら書かない）
@@ -84,9 +86,15 @@ class Params:
     # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9。
     # 既定で金具の道のみ。自律測定は ss の矩形を使わない）
     lug_conf_min: float = 0.5
-    lug_merge_m: float = 0.08
+    lug_merge_m: float = 0.5
+    lug_merge_yaw_k: float = 2.0
+    lug_merge_always_m: float = 0.02
+    lug_merge_chi2: float = 9.0
+    lug_cov_floor_m: float = 0.015
     lug_sigma0_m: float = 0.01
-    lug_sigma_k: float = 0.001
+    lug_sigma_k: float = 0.012
+    lug_sigma_bearing0_m: float = 0.005
+    lug_sigma_bearing_k: float = 0.006
     lug_line_tol_m: float = 0.05
     lug_line_gap_max_m: float = 2.0
     lug_face_support_min: float = 0.6
@@ -96,7 +104,8 @@ class Params:
     lug_between_max_m: float = 0.4
     lug_match_along_m: float = 0.1
     lug_match_width_m: float = 0.1
-    lug_edge_inset_m: float = 0.1
+    lug_front_inset_m: float = 0.135
+    lug_side_inset_m: float = 0.025
     lug_inside_check_m: float = 0.2
     lug_ring_above_top_m: float = 0.04
     panel_depth_min_m: float = 0.5
@@ -132,6 +141,20 @@ class Params:
     witness_lift_timeout_ms: float = 60000.0
     witness_arm_move_timeout_ms: float = 30000.0
     witness_measure_timeout_ms: float = 120000.0
+    # 自律測定の盤前の作業（DetailedDesign-panel.md §5。WP-PANEL-01 で足した）
+    panel_raise_margin_mm: float = 40.0
+    panel_cover_height_mm: float = 150.0
+    arm_bottom_at_lift_bottom_mm: float = 1700.0
+    panel_align_tol_m: float = 0.03
+    panel_move_tol_m: float = 0.02
+    panel_move_retry_max: int = 2
+    panel_cover_step_m: float = 0.05
+    panel_cover_back_max_m: float = 0.30
+    panel_reaim_max: int = 3
+    panel_turn_settle_ms: float = 500.0
+    panel_turn_retry_max: int = 5         # 盤の作業の旋回で残りを回す回数（お立会試験は witness_turn_retry_max）
+    panel_lift_stale_retry_max: int = 2   # 天井の値の一時の読み失敗（CEILING_STALE）で LIFT_UP を出し直す回数（1 盤）
+    panel_clear_retry_ms: float = 3000.0  # 腕の範囲の問い合わせの答えを待つ間。越えたら新しい id で出し直す（WP-PANEL-12）
 
 
 # ---------------------------------------------------------------------------
@@ -189,11 +212,15 @@ class SsLug:
     """ss の吊り金具（拾った吊り金具ごと。依頼した時点の機体基準。前が x・左が y）。
 
     height_m はリングの高さ（無ければ None）。conf は確からしさ。
+    ring_yaw_rad はリング面の向き（機体基準・[0, π)・180° 周期。読めなければ None）
+    とそのばらつきの見積もり（度。読めなければ None）。
     """
     x_m: float
     y_m: float
     height_m: Optional[float] = None
     conf: float = 0.0
+    ring_yaw_rad: Optional[float] = None
+    ring_yaw_std_deg: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +231,8 @@ class MapLug:
     height_m: Optional[float] = None
     conf: float = 0.0
     distance_m: float = 0.0      # 依頼した時点の機体の中心からの水平の距離
+    ring_yaw_rad: Optional[float] = None       # リング面の向き（地図の座標・[0, π)）
+    ring_yaw_std_deg: Optional[float] = None   # そのばらつきの見積もり（度）
 
 
 @dataclass
@@ -218,6 +247,13 @@ class LedgerLug:
     weight_sum: float = 0.0
     count: int = 0
     first_pose: Optional[Pose] = None
+    ring_yaw_rad: Optional[float] = None       # リング面の向き（地図の座標・[0, π)）
+    ring_yaw_std_deg: Optional[float] = None   # まとめた向きのばらつきの見積もり（度）
+    info_xx: Optional[float] = None
+    info_xy: Optional[float] = None
+    info_yy: Optional[float] = None
+    info_bx: Optional[float] = None
+    info_by: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -580,54 +616,213 @@ def order_back(panels: Sequence[Panel], current_xy: Tuple[float, float],
 
 
 # ---------------------------------------------------------------------------
+# panel_points・point_stand・panel_raise_mm（DetailedDesign-panel.md §1・§3）
+# ---------------------------------------------------------------------------
+
+def panel_points(panel: Panel, side: str = "front", needs_back_flag: bool = False,
+                 center_measured: bool = False,
+                 params: Optional[Params] = None) -> List[Tuple[str, float, float]]:
+    """測る点（§1.2）。訪問ごとの座標 (s, t) の並び（Spec-arm §2 順 7: 中央→手前→奥）。
+    side は front / back。needs_back_flag は needs_back() の結果（正面側で奥の 2 隅を足すか）。
+    center_measured は背面側で、正規側で center を測ったか（測っていなければ先頭に center）。
+    """
+    p = params or Params()
+    d = _depth_m(panel) if panel.depth_measured else p.panel_depth_max_m
+    w_m = panel.front_length_m
+    c = p.corner_inset_m
+    half_t = w_m / 2.0 - c
+    pts = {
+        "center": (-d / 2.0, 0.0),
+        "near_left": (-c, -half_t),
+        "near_right": (-c, half_t),
+        "far_left": (-(d - c), -half_t),
+        "far_right": (-(d - c), half_t),
+    }
+    if side == "back":
+        names = [] if center_measured else ["center"]
+        names += ["near_left", "near_right"]
+    elif not panel.depth_measured:
+        names = ["near_left", "near_right"]
+    elif needs_back_flag:
+        names = ["center", "near_left", "near_right"]
+    else:
+        names = ["center", "near_left", "near_right", "far_left", "far_right"]
+    return [(n, pts[n][0], pts[n][1]) for n in names]
+
+
+def point_stand(s_p: float, t_p: float, arm_reach_m: float,
+                front_approach_min_m: float) -> Optional[Tuple[float, float]]:
+    """点ごとの機体の位置（§1.3）。(s_r, rel_yaw) を返す。届かない点は None。
+    rel_yaw は点への向きを、盤の近い面の外向き n に対する角度で表す。
+    """
+    if abs(t_p) >= arm_reach_m:
+        return None
+    s_r = s_p + math.sqrt(arm_reach_m * arm_reach_m - t_p * t_p)
+    if s_r < front_approach_min_m:
+        return None
+    return (s_r, math.atan2(t_p, s_p - s_r))
+
+
+def panel_raise_mm(panel: Panel, params: Optional[Params] = None) -> float:
+    """「十分に上げる」高さ（§3。昇降機の下端からの位置）。"""
+    p = params or Params()
+    top_m = panel.top_height_m if panel.top_height_m else TOP_HEIGHT_DEFAULT_M
+    return (top_m * 1000.0 + p.panel_cover_height_mm + p.panel_raise_margin_mm
+            - p.arm_bottom_at_lift_bottom_mm)
+
+
+# ---------------------------------------------------------------------------
 # lug_to_map・merge_lugs・estimate_panels（§2.9・§3）
 # ---------------------------------------------------------------------------
+
+def _fold_pi(a: float) -> float:
+    """角度を 180° 周期で [0, π) に畳む（リング面の向き用）。"""
+    return a % math.pi
+
+
+def _yaw_diff_pi(a: float, b: float) -> float:
+    """180° 周期の向きどうしの最小の差（絶対値。0〜π/2）。"""
+    d = (a - b) % math.pi
+    return min(d, math.pi - d)
+
+
+def _yaw_mean_pi(a: float, wa: float, b: float, wb: float) -> float:
+    """180° 周期の向きの重みつき平均（角度を 2 倍して平均し、半分にして [0, π) に戻す）。"""
+    x = wa * math.cos(2.0 * a) + wb * math.cos(2.0 * b)
+    y = wa * math.sin(2.0 * a) + wb * math.sin(2.0 * b)
+    return _fold_pi(0.5 * math.atan2(y, x))
+
 
 def lug_to_map(lug: SsLug, request_pose: Pose) -> MapLug:
     """ss の金具（依頼した時点の機体基準）を、依頼した時点の自己位置で地図の座標に直す。
 
     あわせて機体の中心からの水平の距離を添える（重みの分母になる）。
+    リング面の向きにも機体の向きを足し、π で畳んで [0, π) にする。
     """
     c, s = math.cos(request_pose.yaw), math.sin(request_pose.yaw)
+    yaw = None if lug.ring_yaw_rad is None else _fold_pi(lug.ring_yaw_rad + request_pose.yaw)
     return MapLug(x=request_pose.x + c * lug.x_m - s * lug.y_m,
                   y=request_pose.y + s * lug.x_m + c * lug.y_m,
                   height_m=lug.height_m, conf=lug.conf,
-                  distance_m=math.hypot(lug.x_m, lug.y_m))
+                  distance_m=math.hypot(lug.x_m, lug.y_m),
+                  ring_yaw_rad=yaw, ring_yaw_std_deg=lug.ring_yaw_std_deg)
 
 
-def _lug_weight(distance_m: float, p: Params) -> float:
-    sigma = p.lug_sigma0_m + p.lug_sigma_k * distance_m * distance_m
-    return 1.0 / (sigma * sigma)
+def _lug_information(distance_m: float, x: float, y: float,
+                     first_pose: Optional[Pose], p: Params) -> Tuple[float, float, float]:
+    """1 回の見え方の対称情報行列 (xx, xy, yy)。"""
+    sigma_r = p.lug_sigma0_m + p.lug_sigma_k * distance_m * distance_m
+    radial_info = 1.0 / (sigma_r * sigma_r)
+    if first_pose is None:
+        return radial_info, 0.0, radial_info
+    dx, dy = x - first_pose.x, y - first_pose.y
+    origin_distance = math.hypot(dx, dy)
+    if origin_distance <= 0.001:
+        return radial_info, 0.0, radial_info
+    ux, uy = dx / origin_distance, dy / origin_distance
+    sigma_b = p.lug_sigma_bearing0_m + p.lug_sigma_bearing_k * distance_m
+    bearing_info = 1.0 / (sigma_b * sigma_b)
+    return (radial_info * ux * ux + bearing_info * uy * uy,
+            (radial_info - bearing_info) * ux * uy,
+            radial_info * uy * uy + bearing_info * ux * ux)
+
+
+def _inverse_sym2(xx: float, xy: float, yy: float) -> Tuple[float, float, float]:
+    det = xx * yy - xy * xy
+    return yy / det, -xy / det, xx / det
+
+
+def _ledger_information(lug: LedgerLug) -> Tuple[float, float, float, float, float]:
+    """現行の情報行列、または旧台帳の等方近似と情報ベクトルを返す。"""
+    if (lug.info_xx is not None and lug.info_xy is not None and lug.info_yy is not None
+            and lug.info_bx is not None and lug.info_by is not None):
+        return lug.info_xx, lug.info_xy, lug.info_yy, lug.info_bx, lug.info_by
+    diag = lug.weight_sum / 2.0
+    return diag, 0.0, diag, diag * lug.x, diag * lug.y
 
 
 def merge_lugs(ledger: Sequence[LedgerLug], new_lugs: Sequence[MapLug], params: Params,
                first_pose: Optional[Pose] = None) -> List[LedgerLug]:
-    """新しい金具を台帳にまとめる（§2.9 の「金具の台帳」）。
+    """見え方を異方性情報行列で台帳へまとめ、位置と同じ金具かを推定する（§2.9）。
 
-    新しい金具から lug_merge_m 以内（そのときの台帳の位置で見る）に台帳の金具があれば同じ金具とし、
-    位置を遠くから見たものほど軽くした加重平均に直す（重み = 1/σ²、σ = lug_sigma0_m +
-    lug_sigma_k × d²）。無ければ足す。金具ごとに重みの合計・見えた回数・最初に見えたときの
-    機体の位置を持つ。高さは重み付き平均（無い見え方が混ざるときは None のまま残す）。
+    距離方向の σr = lug_sigma0_m + lug_sigma_k × d²、方位方向の σb =
+    lug_sigma_bearing0_m + lug_sigma_bearing_k × d とする。距離方向は依頼時の
+    first_pose から金具へ向かう方向で、first_pose が無い・金具まで 1 mm 以内なら両方向とも σr。
+    見え方の情報を台帳の情報行列・情報ベクトルへ加え、位置は逆行列と情報ベクトルの積で求める。
+    古い台帳の情報行列が無い場合は diag(weight_sum/2, weight_sum/2) として扱う。
+    weight_sum は情報行列の trace。高さ・リング向き・ばらつきの平均には見え方の trace を重みに使う。
+
+    同じ金具の候補は lug_merge_m 以内に限る。lug_merge_always_m 以内はリング向きを
+    見ずに同じとし、それ以外は既存のリング向き条件を適用してから、台帳と観測の共分散
+    （台帳各軸には lug_cov_floor_m² を加算）の合計によるマハラノビス距離の 2 乗が lug_merge_chi2
+    以下なら同じとする。always 候補があればユークリッド距離最小、それ以外は d² 最小を選ぶ。
+    向きの差は 180° 周期、ばらつきは度単位で比較する。高さとリング面の向きの扱いは従来どおり。
     """
-    out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose) for l in ledger]
+    out = [LedgerLug(l.x, l.y, l.height_m, l.weight_sum, l.count, l.first_pose,
+                     l.ring_yaw_rad, l.ring_yaw_std_deg,
+                     l.info_xx, l.info_xy, l.info_yy, l.info_bx, l.info_by) for l in ledger]
     for nl in new_lugs:
-        w = _lug_weight(nl.distance_m, params)
+        ixx, ixy, iyy = _lug_information(nl.distance_m, nl.x, nl.y, first_pose, params)
+        obs_w = ixx + iyy
+        obs_bx, obs_by = ixx * nl.x + ixy * nl.y, ixy * nl.x + iyy * nl.y
+        obs_cxx, obs_cxy, obs_cyy = _inverse_sym2(ixx, ixy, iyy)
         hit = None
+        hit_chi2 = math.inf
+        always_hit = None
+        always_dist_m = math.inf
         for l in out:
-            if math.hypot(l.x - nl.x, l.y - nl.y) <= params.lug_merge_m:
-                hit = l
-                break
+            dx, dy = l.x - nl.x, l.y - nl.y
+            dist_m = math.hypot(dx, dy)
+            if dist_m > params.lug_merge_m:
+                continue
+            if (dist_m > params.lug_merge_always_m
+                    and l.ring_yaw_rad is not None and nl.ring_yaw_rad is not None
+                    and l.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None
+                    and math.degrees(_yaw_diff_pi(l.ring_yaw_rad, nl.ring_yaw_rad))
+                    > params.lug_merge_yaw_k * math.hypot(l.ring_yaw_std_deg, nl.ring_yaw_std_deg)):
+                continue    # 近いが向きが違う金具（継ぎ目をはさむ隣の金具）とはまとめない
+            if dist_m <= params.lug_merge_always_m:
+                if dist_m < always_dist_m:
+                    always_hit, always_dist_m = l, dist_m
+                continue
+            lixx, lixy, liyy, _, _ = _ledger_information(l)
+            lcxx, lcxy, lcyy = _inverse_sym2(lixx, lixy, liyy)
+            sxx = lcxx + params.lug_cov_floor_m ** 2 + obs_cxx
+            sxy = lcxy + obs_cxy
+            syy = lcyy + params.lug_cov_floor_m ** 2 + obs_cyy
+            qxx, qxy, qyy = _inverse_sym2(sxx, sxy, syy)
+            chi2 = qxx * dx * dx + 2.0 * qxy * dx * dy + qyy * dy * dy
+            if chi2 <= params.lug_merge_chi2 and chi2 < hit_chi2:
+                hit, hit_chi2 = l, chi2
+        if always_hit is not None:
+            hit = always_hit
         if hit is None:
-            out.append(LedgerLug(nl.x, nl.y, nl.height_m, w, 1, first_pose))
+            out.append(LedgerLug(nl.x, nl.y, nl.height_m, obs_w, 1, first_pose,
+                                 nl.ring_yaw_rad, nl.ring_yaw_std_deg,
+                                 ixx, ixy, iyy, obs_bx, obs_by))
         else:
-            total = hit.weight_sum + w
-            hit.x = (hit.x * hit.weight_sum + nl.x * w) / total
-            hit.y = (hit.y * hit.weight_sum + nl.y * w) / total
+            lixx, lixy, liyy, libx, liby = _ledger_information(hit)
+            old_w = lixx + liyy
+            total = old_w + obs_w
+            if hit.ring_yaw_rad is not None and nl.ring_yaw_rad is not None:
+                hit.ring_yaw_rad = _yaw_mean_pi(hit.ring_yaw_rad, old_w, nl.ring_yaw_rad, obs_w)
+            elif hit.ring_yaw_rad is None:
+                hit.ring_yaw_rad = nl.ring_yaw_rad
+            if hit.ring_yaw_std_deg is not None and nl.ring_yaw_std_deg is not None:
+                hit.ring_yaw_std_deg = math.sqrt(
+                    (old_w * hit.ring_yaw_std_deg ** 2 + obs_w * nl.ring_yaw_std_deg ** 2) / total)
+            elif hit.ring_yaw_std_deg is None:
+                hit.ring_yaw_std_deg = nl.ring_yaw_std_deg
             if hit.height_m is not None and nl.height_m is not None:
-                hit.height_m = (hit.height_m * hit.weight_sum + nl.height_m * w) / total
+                hit.height_m = (hit.height_m * old_w + nl.height_m * obs_w) / total
             elif hit.height_m is None:
                 hit.height_m = nl.height_m
-            hit.weight_sum = total
+            hit.info_xx, hit.info_xy, hit.info_yy = lixx + ixx, lixy + ixy, liyy + iyy
+            hit.info_bx, hit.info_by = libx + obs_bx, liby + obs_by
+            cov_xx, cov_xy, cov_yy = _inverse_sym2(hit.info_xx, hit.info_xy, hit.info_yy)
+            hit.x = cov_xx * hit.info_bx + cov_xy * hit.info_by
+            hit.y = cov_xy * hit.info_bx + cov_yy * hit.info_by
+            hit.weight_sum = hit.info_xx + hit.info_yy
             hit.count += 1
     return out
 
@@ -660,7 +855,7 @@ def _between_free(grid: Grid, ax: float, ay: float, bx: float, by: float, p: Par
     """2 つの線（または対と 1 個の金具）の間に空きのマスがあるか（§2.9 の段 5 の先頭の文）。
 
     点 (ax, ay) から (bx, by) への線分を地図の解像度ほどの刻みでたどり、両端から
-    lug_edge_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
+    lug_front_inset_m を除いた区間に空き（分からないマスは空きでない）のマスが
     1 つでもあれば真。盤の中は塞がっているか分からない。通路は空き。
     _cache が渡されたら、端点の組（順序はどちらでも同じ）で結果を覚える（WP-AUTO-25）。
     """
@@ -679,7 +874,7 @@ def _between_free_uncached(grid: Grid, ax: float, ay: float, bx: float, by: floa
                            p: Params) -> bool:
     dx, dy = bx - ax, by - ay
     length = math.hypot(dx, dy)
-    inset = p.lug_edge_inset_m
+    inset = p.lug_front_inset_m
     if length <= 2.0 * inset:
         return False
     step = grid.resolution if grid.resolution > 0 else 0.05
@@ -1302,23 +1497,25 @@ def _pairs_on_line(line: _LugLine, p: Params, forbidden=frozenset(),
 
 
 def _pairs_on_line_filtered(line: _LugLine, counterparts: Sequence[LedgerLug],
-                            p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
-    """2 面を混ぜた対を捨て、ほかの分け方を探し直す（段 3）。
+                            grid: Grid, p: Params) -> List[Tuple[LedgerLug, LedgerLug]]:
+    """盤と盤の間が空きの対候補を先に外し、2 面を混ぜた対も捨て直す（段 3）。
 
-    背中合わせの線（counterparts）の金具が、対の内側（列に沿って両端から
-    lug_match_along_m より内）に 2 個以上入る対は、隣り合う 2 面を混ぜた対として
-    捨てる。その対を禁止して分け方を探し直す。同 じ盤の奥の金具なら両端と
-    そろうので内側に入らない。1 個だけの内側の金具は、列に沿ってずれた奥の
-    対の金具でも起こるため捨てない（場面 B は 2 面の境目の 2 個で起こる）。
+    隣り合う金具の対の内側が空きの対は、背中合わせの線の有無にかかわらず
+    分け方を数える前に禁止する。背中合わせの線（counterparts）の金具が、対の
+    内側（列に沿って両端から lug_match_along_m より内）に 2 個以上入る対は、
+    隣り合う 2 面を混ぜた対として捨てる。その対を禁止して分け方を探し直す。
+    同じ盤の奥の金具なら両端とそろうので内側に入らない。1 個だけの内側の金具は、
+    列に沿ってずれた奥の対の金具でも起こるため捨てない。
     """
-    if not counterparts:
-        return _pairs_on_line(line, p)
     d = line.dir_rad
     ax, ay = math.cos(d), math.sin(d)
     ordered = sorted(line.members, key=lambda l: l.x * ax + l.y * ay)
     index_of = {id(l): k for k, l in enumerate(ordered)}
     ct = sorted(l.x * ax + l.y * ay for l in counterparts)
-    forbidden = set()
+    forbidden = {
+        (k, k + 1) for k in range(len(ordered) - 1)
+        if _inside_free(grid, (ordered[k], ordered[k + 1]), line.outward_rad, p)
+    }
     while True:
         pairs = _pairs_on_line(line, p, frozenset(forbidden), counterparts)
         bad = []
@@ -1426,7 +1623,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         cached = _pairs_for_cache.get(id(line))
         if cached is None:
             counterparts = back_to_back.get(id(line), (None, []))[1]
-            cached = _pairs_on_line_filtered(line, counterparts, p)
+            cached = _pairs_on_line_filtered(line, counterparts, grid, p)
             _pairs_for_cache[id(line)] = cached
         return cached
 
@@ -1439,7 +1636,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             ox, oy = math.cos(line.outward_rad), math.sin(line.outward_rad)
             cands.append(dict(line=line, pair=pair, mid=(mx, my),
                               spacing=_pair_spacing(pair),
-                              front=(mx + p.lug_edge_inset_m * ox, my + p.lug_edge_inset_m * oy),
+                              front=(mx + p.lug_front_inset_m * ox, my + p.lug_front_inset_m * oy),
                               outward=line.outward_rad, single=None))
     for line in one_lines:
         # 1 個だけの線は、そのままでは盤にしない（段 5 の L 字の奥の 1 個としてだけ使う）
@@ -1461,12 +1658,12 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             if abs(angle_diff(other.dir_rad, line.dir_rad)) > p.row_yaw_tol_rad and \
                abs(abs(angle_diff(other.dir_rad, line.dir_rad)) - math.pi) > p.row_yaw_tol_rad:
                 continue
-            # 線どうしの距離（法線方向）
+            # 奥の対ごとに、手前の対の中点から正面の向きに沿って測る。
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((other.members[0].x - line.members[0].x) * nx
-                            + (other.members[0].y - line.members[0].y) * ny)
             for opair in _pairs_for(other):
                 omx, omy = _pair_mid(opair)
+                dist_line = abs((omx - cand["mid"][0]) * nx
+                                + (omy - cand["mid"][1]) * ny)
                 ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
                 along = abs((omx - cand["mid"][0]) * ax + (omy - cand["mid"][1]) * ay)
                 if along > p.lug_match_along_m:
@@ -1482,7 +1679,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         for sline in one_lines:
             lug = sline.members[0]
             nx, ny = math.cos(cand["outward"]), math.sin(cand["outward"])
-            dist_line = abs((lug.x - line.members[0].x) * nx + (lug.y - line.members[0].y) * ny)
+            dist_line = abs((lug.x - cand["mid"][0]) * nx + (lug.y - cand["mid"][1]) * ny)
             if not (p.panel_depth_min_m <= dist_line <= p.panel_depth_max_m):
                 continue
             ax, ay = math.cos(line.dir_rad), math.sin(line.dir_rad)
@@ -1540,14 +1737,14 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
         if lug_ids & used_lugs:
             continue    # 別の盤の奥の対として使われた対は、別に盤にしない
         line = cand["line"]
-        width = cand["spacing"] + 2.0 * p.lug_edge_inset_m
+        width = cand["spacing"] + 2.0 * p.lug_side_inset_m
         heights = [l.height_m for l in cand["pair"] if l.height_m is not None]
         if ci in bound:
             b = bound[ci]
             used_lugs |= lug_ids
             if b["back_pair"] is not None:
                 used_lugs |= {id(b["back_pair"][0]), id(b["back_pair"][1])}
-            depth = b["dist"] + 2.0 * p.lug_edge_inset_m
+            depth = b["dist"] + 2.0 * p.lug_front_inset_m
             if b["back_pair"] is not None:
                 heights += [l.height_m for l in b["back_pair"] if l.height_m is not None]
                 nlugs = 4
@@ -2513,6 +2710,14 @@ CMD_ARM_GOTO_STOW = "arm.goto_stow"
 CMD_ARM_MEASURE = "arm.measure"
 CMD_ARM_STOP = "arm.stop"
 CMD_ARM_STOW_CONFIRM = "arm.stow_confirm"  # WAIVER(demo): W-4 格納の確かめ（§8.2）
+# 自律測定の盤前の作業（DetailedDesign-panel.md §4。WP-PANEL-01）。外には出さない関門の中だけの名前。
+CMD_PANEL_TURN = "panel.turn"
+CMD_PANEL_TRANSLATE = "panel.translate"
+CMD_PANEL_LIFT_UP = "panel.lift_up"
+CMD_PANEL_LIFT_RESUME = "panel.lift_resume"
+CMD_PANEL_DEPLOY = "panel.deploy"
+CMD_PANEL_STOW = "panel.stow"
+CMD_PANEL_MEASURE = "panel.measure"
 _MOVING_COMMANDS = ("meas.goal", "meas.start", "meas.reroute", "meas.turn")
 _ALWAYS_COMMANDS = ("meas.stop", "meas.abort", "meas.finish", CMD_LIFT_STOP, CMD_ARM_STOP)
 _WITNESS_ALWAYS = (CMD_LIFT_STOP, CMD_ARM_STOP)
@@ -2538,6 +2743,21 @@ class WitnessCtx:
     lift_moving: bool = False
     # WAIVER(demo): W-4 格納の確かめの関門が見る段（IDLE か STOW_CONFIRM か。§8.2）
     witness_phase: str = ""
+
+
+@dataclass(frozen=True)
+class PanelCtx:
+    """盤前の作業の関門に、Snapshot だけでは足りない物を渡す（DetailedDesign-panel.md §4）。
+    raise_mm: 「十分に上げる」高さ。side_yaw: 腕を起こす側の向き。target_yaw: 今の点への向き。
+    clearance_result / clearance_age_ms: 直前の範囲の問い合わせの結果と古さ。
+    lift_moving: 昇降機が動いているか。
+    """
+    raise_mm: Optional[float] = None
+    side_yaw: Optional[float] = None
+    target_yaw: Optional[float] = None
+    clearance_result: Optional[str] = None
+    clearance_age_ms: Optional[float] = None
+    lift_moving: bool = False
 
 
 def _witness_th_at_panel(s: Snapshot, p: Params) -> bool:
@@ -2705,8 +2925,103 @@ def _witness_gate(command: str, s: Snapshot, p: Params, ctx: WitnessCtx) -> Gate
     return GateResult(False, "not_listed")
 
 
+def _panel_th_waiting(s: Snapshot, p: Params) -> bool:
+    """th が座っている（AUTO_MEASURE/WAIT または AT_PANEL/WORKING）で、読める（古くない）。
+    自律測定は AUTO_MEASURE/WAIT のままで盤前の作業を行う（Runner の AT_PANEL は th のモードを
+    変えない。th の meas.turn・meas.translate はどちらでも受ける）。
+    """
+    if s.th is None or not _th_readable(s, p):
+        return False
+    return ((s.th.mode == "AT_PANEL" and s.th.state == "WORKING")
+            or (s.th.mode == "AUTO_MEASURE" and s.th.state == "WAIT"))
+
+
+def _panel_gate(command: str, s: Snapshot, p: Params, ctx: PanelCtx) -> GateResult:
+    """盤前の作業の関門（DetailedDesign-panel.md §4 の表）。th の座っている条件は
+    _panel_th_waiting とする（AUTO_MEASURE/WAIT も通す）。お立会試験と同じ形。"""
+    if command in _ALWAYS_COMMANDS or command in _WITNESS_ALWAYS:
+        return GateResult(True)
+    if command in (CMD_PANEL_TURN, CMD_PANEL_TRANSLATE):
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _panel_th_waiting(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is True:
+            pass
+        elif (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving
+              and s.arm.tip_clear is True):
+            if not _witness_lift_height_ok(s, p):
+                return GateResult(False, "state_unreadable")
+            if ctx.raise_mm is None or s.lift.height_mm < ctx.raise_mm - p.witness_height_tol_mm:
+                return GateResult(False, "lift_too_low")
+        else:
+            return GateResult(False, "arm_not_stowed")
+        if ctx.lift_moving:
+            return GateResult(False, "lift_moving")
+        return GateResult(True)
+    if command == CMD_PANEL_LIFT_UP:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _panel_th_waiting(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.stowed is not True:
+            return GateResult(False, "arm_not_stowed")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
+        return GateResult(True)
+    if command == CMD_PANEL_LIFT_RESUME:
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if not (s.arm.deployed is True and s.arm.meas_phase == "idle" and not s.arm.tip_moving):
+            return GateResult(False, "arm_busy")
+        return GateResult(True)
+    if command == CMD_PANEL_DEPLOY:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _panel_th_waiting(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_lift_height_ok(s, p):
+            return GateResult(False, "state_unreadable")
+        if ctx.raise_mm is None or abs(s.lift.height_mm - ctx.raise_mm) > p.witness_height_tol_mm:
+            return GateResult(False, "lift_height_mismatch")
+        if not _witness_clear_ok(ctx, p):
+            return GateResult(False, "clearance_not_clear")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
+        return GateResult(True)
+    if command == CMD_PANEL_STOW:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _panel_th_waiting(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_clear_ok(ctx, p):
+            return GateResult(False, "clearance_not_clear")
+        if ctx.side_yaw is None or abs(angle_diff(s.th.yaw, ctx.side_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
+        return GateResult(True)
+    if command == CMD_PANEL_MEASURE:
+        if not _th_readable(s, p):
+            return GateResult(False, "state_unreadable")
+        if not _panel_th_waiting(s, p):
+            return GateResult(False, "th_not_at_panel")
+        if not _witness_arm_ok(s, p):
+            return GateResult(False, "arm_link_lost")
+        if s.arm.deployed is not True:
+            return GateResult(False, "arm_not_deployed")
+        if s.arm.meas_ready is not True:
+            return GateResult(False, "arm_not_ready")
+        if ctx.target_yaw is None or abs(angle_diff(s.th.yaw, ctx.target_yaw)) > p.witness_turn_tol_rad:
+            return GateResult(False, "yaw_mismatch")
+        return GateResult(True)
+    return GateResult(False, "not_listed")
+
+
 def gate(command: str, snapshot: Snapshot, params: Params = Params(),
-         ctx: Optional[WitnessCtx] = None) -> GateResult:
+         ctx=None) -> GateResult:
     """th への指示と昇降機への命令の関門。通すなら allowed、通さないなら理由キー。
 
     条件が複数欠けたときは、次の順で最初に当たった 1 つを返す。
@@ -2727,6 +3042,11 @@ def gate(command: str, snapshot: Snapshot, params: Params = Params(),
     （DetailedDesign-witness.md §3 の表）。
     """
     s, p = snapshot, params
+    if isinstance(ctx, PanelCtx) or command in (CMD_PANEL_TURN, CMD_PANEL_TRANSLATE,
+                                                  CMD_PANEL_LIFT_UP, CMD_PANEL_LIFT_RESUME,
+                                                  CMD_PANEL_DEPLOY, CMD_PANEL_STOW,
+                                                  CMD_PANEL_MEASURE):
+        return _panel_gate(command, s, p, ctx or PanelCtx())
     if ctx is not None or command in (CMD_WITNESS_START, CMD_WITNESS_TURN, CMD_WITNESS_DONE,
                                       CMD_LIFT_GOTO_UP, CMD_LIFT_GOTO_RESUME, CMD_LIFT_GOTO_HOME,
                                       CMD_ARM_GOTO_DEPLOY, CMD_ARM_GOTO_STOW, CMD_ARM_MEASURE,

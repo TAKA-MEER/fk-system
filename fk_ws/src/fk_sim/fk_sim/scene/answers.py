@@ -23,6 +23,7 @@ def build_answer(scene):
             "depth": panel["depth"],
             "height": panel["height"],
             "label": panel["label"],
+            "covers": [dict(c) for c in panel.get("covers", [])],
             "top_corners": {k: list(v) for k, v in model.top_corners(panel).items()},
             "lugs": {k: {"base": list(v["base"]), "ring_center": list(v["ring_center"])}
                      for k, v in model.lug_positions(panel).items()},

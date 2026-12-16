@@ -42,11 +42,14 @@ def test_look_exhausted_counts_as_reroute_and_no_path():
     assert w.results() == [("P001", "SKIPPED", "no_path")]
     cmds = _cmd_seq(w)
     turns = [c for c in w.th.sent if c.command == "meas.turn"]
-    assert len(turns) == 2
+    # WP-AUTO-36: no_path の訪問は終わりに 1 回だけ試し直す。各回、見回し 2 回
+    assert len(turns) == 4
     assert abs(turns[0].angle_rad - math.radians(30.0)) < 1e-9
     assert abs(turns[1].angle_rad - math.radians(-60.0)) < 1e-9
-    # 見回しを 2 回したあと、今までどおり再計算として数える
-    assert cmds.count("meas.reroute") == Params().reroute_max
+    assert abs(turns[2].angle_rad - math.radians(30.0)) < 1e-9
+    assert abs(turns[3].angle_rad - math.radians(-60.0)) < 1e-9
+    # 見回しを 2 回したあと、今までどおり再計算として数える（試し直しの回も同じ数え方）
+    assert cmds.count("meas.reroute") == 2 * Params().reroute_max
 
 
 def test_fake_th_turn_changes_yaw_and_returns_done():

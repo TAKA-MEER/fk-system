@@ -17,9 +17,9 @@ from fk_auto.witness import WitnessRunner
 class Wit:
     """偽の口と WitnessRunner をまとめて時刻を進める。"""
 
-    def __init__(self, params=None, turn_time_ms=0, height=100.0):
+    def __init__(self, params=None, turn_time_ms=0, height=100.0, status_lag_ms=0):
         self.p = params or core.Params()
-        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms))
+        self.th = FakeTh(ThModel(turn_time_ms=turn_time_ms, status_lag_ms=status_lag_ms))
         self.lift = FakeLift(height_mm=height)
         self.arm = FakeArmCtl()
         self.auto = Runner(self.th, self.lift, None, None, self.p, command_id_prefix="t")
@@ -251,6 +251,29 @@ def test_run_left_clear():
     assert w.th.model.state == "IDLE_P"
 
 
+def test_run_with_status_lag():
+    # th が旋回の DONE を返したあと状態が ADJUST のまま 300 ms 残る偽の th で、
+    # お立会試験の一通りが通る（WP-PANEL-04。PanelWorker と同じ形）
+    w = Wit(turn_time_ms=100.0, status_lag_ms=300.0)
+    w.enter()
+    assert w.start().accepted
+    lag_ticks = 0
+    sent_during_lag = 0
+    for _ in range(800):
+        before = len(w.th.sent)
+        w._tick()
+        if w.wit.phase == "IDLE":
+            break
+        if w.wit._turn_done and w.th.model.state == "ADJUST":
+            lag_ticks += 1
+            sent_during_lag += len(w.th.sent) - before
+    assert w.wit.phase == "IDLE"
+    assert "meas.done" in w.th.commands()
+    assert w.wit.view().result == "done"
+    assert lag_ticks > 0         # 本当に遅れの窓を踏んだ（偽の th の遅れが効いている）
+    assert sent_during_lag == 0  # 遅れの間に旋回を出していない
+
+
 def test_run_left_blocked_right_clear():
     w = Wit()
     w.th.clearance["LEFT"] = "BLOCKED"
@@ -351,7 +374,8 @@ def test_turn_retry_then_done():
 
 
 def test_turn_retry_max_halt():
-    p = core.Params(witness_turn_retry_max=1)
+    # お立会試験は witness_turn_retry_max を使う（盤の panel_turn_retry_max は効かない。WP-PANEL-11）
+    p = core.Params(witness_turn_retry_max=1, panel_turn_retry_max=9)
     w = Wit(params=p, turn_time_ms=300)
     w.enter()
     assert w.start().accepted
@@ -582,6 +606,38 @@ def test_continue_after_measure_raises_lift_first():
     assert w.run_all()
     assert len(w.arm.measures) == n_measures   # 測定を出し直さない
     assert w.lift.gotos[-1][0] == 1000.0 or any(g[0] == 1000.0 for g in w.lift.gotos)
+
+
+def test_continue_after_measure_lift_lowered_raises_with_new_goto():
+    # 測定の流れのあとの上げ戻し（CMD_LIFT_GOTO_RESUME）は、前の結果（ARRIVED）を
+    # 使わず新しい goto を出す。昇降機が下がった場面で、続けてから先へ進める。
+    w = Wit()
+    w.arm.measure_outcome = "fault"
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "HALT")
+    assert [g[0] for g in w.lift.gotos] == [1000.0]
+    w.lift.height_mm = 985.0   # 測定の流れで下がった（raise 1000 に対して 15 下）
+    w.arm.tip_clear = True     # 人が腕の画面で先端を上げた
+    assert w.wit.continue_().accepted
+    assert w.run_all()
+    assert [g[0] for g in w.lift.gotos[:2]] == [1000.0, 1000.0]  # 上げ戻しの新しい goto
+    assert w.lift.height_mm == 100.0   # 最後に LIFT_HOME で開始高さへ戻る
+    assert w.wit.view().result == "fault" or w.wit.view().phase == "IDLE"
+
+
+def test_lift_goto_resume_emit_is_new_intention():
+    # _emit の CMD_LIFT_GOTO_RESUME（上げ戻し）は、その意図の最初の 1 回で新しい指示にする。
+    # 前の goto が ARRIVED で残っている状態で出すと、新しい goto が記録され結果は None に戻る。
+    w = Wit()
+    w.enter()
+    assert w.start().accepted
+    assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+    assert w.lift.goto_status() == "ARRIVED" and w.wit._lift_sent is False
+    before = list(w.lift.gotos)
+    assert w.wit._emit(core.CMD_LIFT_GOTO_RESUME, target_mm=1000.0)
+    assert w.lift.gotos == before + [(1000.0, w.lift._now)] or len(w.lift.gotos) == len(before) + 1
+    assert w.lift.goto_status() is None
 
 
 def test_continue_rechecks_gate():
@@ -1119,3 +1175,15 @@ def test_wit05_deploy_halt_wait_continue_via_check():
     assert w.wit.continue_().accepted
     assert w.wit.phase == "CHECK_DEPLOY"
     assert w.run_until(lambda: w.wit.phase == "TURN_FRONT")
+
+
+def test_clearance_drop_reasked_with_new_id():
+    # WP-PANEL-12: お立会試験でも答えが無ければ panel_clear_retry_ms のあと新しい id で出し直す
+    w = Wit(params=core.Params(panel_clear_retry_ms=1000.0))
+    w.th.clearance_drop_count = 1
+    w.enter()
+    assert w.start().accepted
+    assert w.run_all(max_ticks=2000)
+    lr = [q for q in w.th.clearance_queries if tuple(q[1]) == ("LEFT", "RIGHT")]
+    assert len(lr) == 2 and lr[0][0] != lr[1][0]
+    assert lr[1][3] - lr[0][3] >= 1000.0

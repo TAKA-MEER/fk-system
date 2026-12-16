@@ -31,6 +31,12 @@ def make_grid():
 
 @pytest.fixture
 def harness(ros_context):
+    try:
+        from conftest import HAVE_ROS
+    except ImportError:
+        HAVE_ROS = False
+    if not HAVE_ROS:
+        pytest.skip("ROS 2 が無い環境（コンテナで回す）")
     def pose():
         m = h.fake.model
         return core.Pose(m.x, m.y, m.yaw)
@@ -63,3 +69,11 @@ def test_lug_deep_panel_back_after_front(harness):
     assert panels[0].lugs == 4
     assert abs(panels[0].depth_m - 2.0) < 0.15
     assert not h.errors
+
+
+def test_lug_inset_params_reach_core(make_harness):
+    # WP-AUTO-37: params.yaml の値（前 0.135・横 0.025）ではなく上書きした値が
+    # auto_runner の読み込みを通って Params に届くこと（既定値で置き換えない）。
+    h = make_harness(ports=False, runner_params=dict(lug_front_inset_m=0.2, lug_side_inset_m=0.04))
+    assert h.runner._cp.lug_front_inset_m == pytest.approx(0.2)
+    assert h.runner._cp.lug_side_inset_m == pytest.approx(0.04)

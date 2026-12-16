@@ -162,7 +162,8 @@ def test_explore_max_goals_cutoff_skips_back_with_no_path_keeps_front():
     ]
     # 中継の目的地（正面側・背面側の立ち位置のどちらでもないもの）を 1 回だけ出す
     wps = [g for g in goals(w) if abs(g.x - 1.611) > 0.05 and abs(g.x - 4.389) > 0.05]
-    assert len(wps) == 1                  # 打ち切り（1 回の中継で打ち切る）
+    # WP-AUTO-36: 背面側の no_path は終わりに 1 回だけ試し直す。1 回の中継で打ち切るのは各回 1 回で、合計 2 回
+    assert len(wps) == 2
     assert len(w.ss.requests) == 2        # 調査＋正面側だけ。背面側の RECHECK には行かない
 
 
@@ -316,7 +317,8 @@ def test_stop_and_go_without_enough_progress_still_no_path():
     w.start()
     w.until_phase("FINISH")
     assert ("P001", "SKIPPED", "no_path") in w.results()
-    assert w.th_cmds().count("meas.reroute") == p.reroute_max
+    # WP-AUTO-36: 試し直しでもう 1 回同じ数え方をするので合計 2 × reroute_max
+    assert w.th_cmds().count("meas.reroute") == 2 * p.reroute_max
 
 
 def test_stop_and_go_small_steps_cumulative_progress_reaches_goal():
@@ -359,7 +361,8 @@ def test_stalled_blocked_without_any_progress_still_no_path():
     w.th.model.set_blocked(True)
     w.until_phase("FINISH")
     assert ("P001", "SKIPPED", "no_path") in w.results()
-    assert w.th_cmds().count("meas.reroute") == Params().reroute_max
+    # WP-AUTO-36: 試し直しでもう 1 回同じ数え方をするので合計 2 × reroute_max
+    assert w.th_cmds().count("meas.reroute") == 2 * Params().reroute_max
 
 
 def test_waypoint_beyond_frontier_unseen_obstacle_no_departure_rejection():

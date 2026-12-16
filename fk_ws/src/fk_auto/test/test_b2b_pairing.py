@@ -44,6 +44,27 @@ ROW_Y = _row_y()
 ROW_CENTERS = [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
 
 
+def _outward_from_points(points):
+    # 試験内の座標だけから、点列の主軸の法線（x が負の側＝正面方向）を求める。
+    mx = sum(x for x, _ in points) / len(points)
+    my = sum(y for _, y in points) / len(points)
+    sxx = sum((x - mx) ** 2 for x, _ in points)
+    sxy = sum((x - mx) * (y - my) for x, y in points)
+    syy = sum((y - my) ** 2 for _, y in points)
+    direction = 0.5 * math.atan2(2 * sxy, sxx - syy)
+
+    def variance(angle):
+        ux, uy = math.cos(angle), math.sin(angle)
+        return sum(((x - mx) * ux + (y - my) * uy) ** 2 for x, y in points)
+
+    if variance(direction + math.pi / 2) > variance(direction):
+        direction += math.pi / 2
+    normals = ((math.cos(direction + math.pi / 2), math.sin(direction + math.pi / 2)),
+               (math.cos(direction - math.pi / 2), math.sin(direction - math.pi / 2)))
+    outward = next(n for n in normals if n[0] < 0)
+    return outward, (math.cos(direction), math.sin(direction))
+
+
 def _row_panels_by_y(panels):
     # 手前の線（x=0.8）の盤だけを列に沿った中心で返す
     front = [pn for pn in panels if math.cos(pn.front_yaw) < -0.9 and pn.x < 2.5]
@@ -69,9 +90,9 @@ def test_false_row_of_close_lugs_does_not_steal_back_line():
         pn = by_y[y]
         assert pn.depth_measured, pn
         assert pn.lugs == 4
-        assert abs(pn.x - 1.8) < 0.05           # 0.8 + inset 0.1 + (2.0 + 2*0.1) / 2
-        assert abs(2 * pn.front_half_m - 2.2) < 0.05   # 線の距離 2.0 + 2 × inset 0.1
-        assert abs(pn.front_length_m - 0.7) < 0.05
+        assert abs(pn.x - 1.8) < 0.05           # 0.8 - 0.135 + (2.0 + 2*0.135) / 2
+        assert abs(2 * pn.front_half_m - 2.27) < 0.05   # 線の距離 2.0 + 2 × lug_front_inset_m 0.135
+        assert abs(pn.front_length_m - 0.55) < 0.05   # 間隔 0.5 + 2 × lug_side_inset_m 0.025
 
 
 def test_extra_lug_beyond_row_end_resolves_end_panel():
@@ -90,8 +111,8 @@ def test_extra_lug_beyond_row_end_resolves_end_panel():
     end = all_by_y[0.0]
     assert end.depth_measured
     assert end.lugs == 4
-    assert abs(2 * end.front_half_m - 2.2) < 0.05
-    assert abs(end.front_length_m - 0.7) < 0.05
+    assert abs(2 * end.front_half_m - 2.27) < 0.05
+    assert abs(end.front_length_m - 0.55) < 0.05
 
 
 def test_ambiguous_end_panel_stays_unknown():
@@ -102,13 +123,134 @@ def test_ambiguous_end_panel_stays_unknown():
     front_y = [y for y in ROW_Y if y != -0.25]
     lugs = (_row_lugs([0.8], front_y, 0) + _row_lugs([2.8], ROW_Y, 3)
             + [lug(2.8, -0.91, 3)])
-    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    grid = make_grid(occupied=[(0.7, -1.1, 2.9, 4.0)])
     panels = estimate_panels(lugs, grid, [], P)
     # 端の盤（y=0.0）は出さない（決まらない分け方を 1 つ選んで出すと取り違える）
     assert all(abs(pn.y - 0.0) > 0.1 for pn in panels), panels
     # ほかの盤は出て奥行きが測れる
     measured = sorted(round(pn.y, 6) for pn in panels if pn.depth_measured)
     assert measured == [0.7, 1.4, 2.1, 2.8, 3.5]
+
+
+def test_empty_map_beyond_row_end_does_not_poison_pairing_count():
+    # WP-AUTO-42: 端の外の地図が空きなので、-0.91 を含む対は分け方を数える前に外す。
+    # 手前の線の端の金具は欠けているため、奥行きは測れないが奥の線の 1 面は出る。
+    front_y = [y for y in ROW_Y if y != -0.25]
+    lugs = (_row_lugs([0.8], front_y, 0) + _row_lugs([2.8], ROW_Y, 3)
+            + [lug(2.8, -0.91, 3)])
+    grid = make_grid(occupied=[(0.7, -0.4, 2.9, 4.0)])
+    panels = estimate_panels(lugs, grid, [], P)
+    end = [pn for pn in panels if math.cos(pn.front_yaw) > 0.9 and abs(pn.y) < 0.1]
+    assert len(end) == 1, panels
+    assert not end[0].depth_measured
+    assert end[0].lugs == 2
+    assert all(abs(pn.y + 0.58) > 0.1 for pn in panels), panels
+
+
+def test_no_counterpart_pairing_excludes_inside_free_adjacent_pairs():
+    # WP-AUTO-42: 背中合わせの線が無いときも、内側が空きの隣接対は分け方から外す。
+    ys = [-1.4, -0.75, 0.675, 0.725, 1.375, 2.625, 3.175, 3.925]
+    lugs = _row_lugs([0.8], ys, 0)
+    occupied = [(0.7, -1.5, 2.9, 1.4), (0.7, 2.6, 2.9, 4.6)]
+
+    def centers(grid):
+        return sorted(round(pn.y, 2) for pn in estimate_panels(lugs, grid, [], P))
+
+    open_corridor = make_grid(occupied=occupied)
+    assert centers(open_corridor) == [-1.08, 1.05]
+    unknown_corridor = make_grid(occupied=occupied, background=-1)
+    assert centers(unknown_corridor) == [-1.08]
+    blocked_corridor = make_grid(occupied=occupied + [(0.7, 1.4, 2.9, 2.6)])
+    assert centers(blocked_corridor) == [-1.08]
+
+
+def test_depth_uses_each_pair_midpoint_on_tilted_back_line():
+    # WP-AUTO-43: 手前の線を 3°、奥の線を -2.5° 傾け、手前の対を盤ごとにずらす
+    # （中央の対だけ +0.12 m）。手前の線の最初の金具を奥の対の中点のままで使う
+    # 呼び出し側の変異（手前だけ members[0] に戻す）が、中央の盤で赤くなる場面。
+    # 期待値は盤ごとの手前・奥の対の中点と正面方向を、試験内の座標だけから計算する。
+    front_slope = math.tan(math.radians(3.0))
+    back_slope = math.tan(math.radians(-2.5))
+    centers = (-0.7, 0.0, 0.7)
+    shifts = {-0.7: 0.0, 0.0: 0.12, 0.7: 0.0}
+    front_by_center = {}
+    back_mid_by_center = {}
+    lugs = []
+    for cy in centers:
+        front_x = 0.8 + front_slope * cy + shifts[cy]
+        back_x = 2.6 + back_slope * cy
+        front_by_center[cy] = [(front_x, cy - 0.25), (front_x, cy + 0.25)]
+        back_mid_by_center[cy] = (back_x, cy)
+        # 正面側の金具は多く見えたことにする（盤は正面側から出る）。
+        for x, y in front_by_center[cy]:
+            lugs.append(LedgerLug(x, y, None, 1.0, 5, Pose(0, y, 0)))
+        lugs += [lug(back_x, cy - 0.25, 3), lug(back_x, cy + 0.25, 3)]
+    grid = make_grid(occupied=[(0.3, -1.4, 3.4, 1.4)])
+    panels = estimate_panels(lugs, grid, [], P)
+    front_panels = [pn for pn in panels if math.cos(pn.front_yaw) < -0.9]
+    assert len(front_panels) == 3, panels
+    front_points = [pt for cy in centers for pt in front_by_center[cy]]
+    outward, along_dir = _outward_from_points(front_points)
+    # 手前の線で最も手前の金具（members[0] に相当する座標）。
+    first_front = min(front_points,
+                      key=lambda pt: pt[0] * along_dir[0] + pt[1] * along_dir[1])
+    for cy in centers:
+        front_mid = (sum(x for x, _ in front_by_center[cy]) / 2,
+                     sum(y for _, y in front_by_center[cy]) / 2)
+        back_mid = back_mid_by_center[cy]
+        distance = abs((back_mid[0] - front_mid[0]) * outward[0]
+                       + (back_mid[1] - front_mid[1]) * outward[1])
+        if cy == 0.0:
+            # 中央の対の中点は最初の金具から外向きの投影で遠い（変異を赤にする条件）。
+            assert abs((front_mid[0] - first_front[0]) * outward[0]
+                       + (front_mid[1] - first_front[1]) * outward[1]) > 0.05
+        pn = min(front_panels, key=lambda p: abs(p.y - cy))
+        assert abs(pn.y - cy) < 0.35, panels
+        assert pn.depth_measured and pn.lugs == 4
+        assert abs(2 * pn.front_half_m - (distance + 2 * P.lug_front_inset_m)) < 0.01
+        actual_front = (pn.x + pn.front_half_m * math.cos(pn.front_yaw),
+                        pn.y + pn.front_half_m * math.sin(pn.front_yaw))
+        expected_front = (front_mid[0] + P.lug_front_inset_m * outward[0],
+                          front_mid[1] + P.lug_front_inset_m * outward[1])
+        assert math.dist(actual_front, expected_front) < 0.01
+
+
+def test_l_shape_depth_uses_front_pair_midpoint():
+    # WP-AUTO-43: L 字の奥の 1 個も、手前の対の中点から同じ向きで距離を測る。
+    # 手前の線を 3° 傾け、中央の対だけ線の当てはめから 5 cm ずらして、手前の対の
+    # 中点と最初の金具（members[0] に相当する座標）の外向きの投影差を大きくする。
+    slope = math.tan(math.radians(3.0))
+    centers = (-0.7, 0.0, 0.7)
+    lugs = []
+    for y in centers:
+        front_x = 0.8 + slope * y + (0.05 if y == 0.0 else 0.0)
+        lugs += [lug(front_x, y - 0.25, 0), lug(front_x, y + 0.25, 0)]
+    target_y = 0.0
+    front_mid = (0.8 + 0.05, target_y)
+    single = (front_mid[0] + 1.8, target_y + 0.25)
+    lugs.append(lug(single[0], single[1], 3))
+    grid = make_grid(occupied=[(0.3, -1.4, 3.4, 1.4)])
+    panels = estimate_panels(lugs, grid, [], P)
+    l_shape = [pn for pn in panels if pn.lugs == 3]
+    assert len(l_shape) == 1, panels
+
+    front_points = [(0.8 + slope * y + (0.05 if y == 0.0 else 0.0), y + dy)
+                    for y in centers for dy in (-0.25, 0.25)]
+    outward, along_dir = _outward_from_points(front_points)
+    first_front = min(front_points,
+                      key=lambda pt: pt[0] * along_dir[0] + pt[1] * along_dir[1])
+    assert abs((front_mid[0] - first_front[0]) * outward[0]
+               + (front_mid[1] - first_front[1]) * outward[1]) > 0.04
+    distance = abs((single[0] - front_mid[0]) * outward[0]
+                   + (single[1] - front_mid[1]) * outward[1])
+    pn = l_shape[0]
+    assert pn.depth_measured
+    assert abs(2 * pn.front_half_m - (distance + 2 * P.lug_front_inset_m)) < 0.01
+    actual_front = (pn.x + pn.front_half_m * math.cos(pn.front_yaw),
+                    pn.y + pn.front_half_m * math.sin(pn.front_yaw))
+    expected_front = (front_mid[0] + P.lug_front_inset_m * outward[0],
+                      front_mid[1] + P.lug_front_inset_m * outward[1])
+    assert math.dist(actual_front, expected_front) < 0.01
 
 
 def test_tie_in_match_count_picks_nearest_line():

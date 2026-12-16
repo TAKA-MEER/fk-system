@@ -78,10 +78,13 @@ class ClearanceResult:
 @dataclass(frozen=True)
 class ArmResult:
     """盤前の作業の結果。result は DONE / SKIPPED（reason は arm_space_blocked）/ HALT（reason は
-    arm_stuck）/ CANCELLED（Runner が中止を渡し、腕を格納し終えた）。"""
+    arm_stuck）/ CANCELLED（Runner が中止を渡し、腕を格納し終えた）。points は (名前, 結果) の並び
+    (DetailedDesign-panel.md §2.4)。"""
     panel_id: str
     result: str
     reason: str = ""
+    points: Tuple[Tuple[str, str], ...] = ()
+    detail: str = ""   # 何で塞がったか（WP-PANEL-05。Runner の diag の skip の detail へ渡す）
 
 
 # ---------------------------------------------------------------------------
@@ -102,8 +105,9 @@ class ThPort(ABC):
     @abstractmethod
     def send(self, command_id: str, command: str, map_instance_id: str = "",
              x: float = 0.0, y: float = 0.0, yaw: float = 0.0,
-             angle_rad: float = 0.0) -> None:
-        """meas.* を出す。Runner の送り口だけが呼ぶ。angle_rad は meas.turn の旋回量。"""
+             angle_rad: float = 0.0, side: str = "", distance_m: float = 0.0) -> None:
+        """meas.* を出す。Runner の送り口だけが呼ぶ。angle_rad は meas.turn の旋回量、
+        side・distance_m は meas.translate の並進量（FORWARD / BACKWARD・正）。"""
 
     @abstractmethod
     def poll_replies(self) -> List[ThReply]: ...
@@ -138,15 +142,30 @@ class LiftPort(ABC):
     def stop(self) -> None:
         """昇降機を止める（Runner は今のところ使わない。口の抽象として持つ）。"""
 
-    def goto(self, target_mm: float) -> None:
+    def goto(self, target_mm: float, new: bool = False) -> None:
         """昇降機を目標の高さへ動かす指示を出す（WP-WIT-02 の本物。既定は何もしない）。
 
-        呼ばれている間、送り続け、着いたら呼ばない（Runner が下げるのと同じ作り）。
+        昇降機の口の ``goto`` の決まり（DetailedDesign-panel.md §2.2）:
+        ``goto(target)`` は同じ行き先なら、結果（着いた・着かなかった）が出たあとも
+        新しい指示にしない（結果をそのまま返す。呼び続けてよい）。行き先が変わったとき・
+        ``stop()`` のあと・明示的に ``goto(target, new=True)`` で呼ばれたときだけ
+        新しい指示（新しい ``press``）にする。上げ戻し・上げ直しは、その意図の
+        最初の 1 回だけ ``new=True`` で出す。
         """
         pass
 
     def goto_status(self) -> Optional[str]:
         """goto の状態（ARRIVED / NOT_ARRIVED / PREEMPTED / None）。既定は None。"""
+        return None
+
+    def goto_reason(self) -> Optional[str]:
+        """自分の goto が NOT_ARRIVED で終わったときの昇降部の理由（CEILING_STALE など）。
+        終わっていない・読めないときは None。既定は None（今の振る舞いを変えない）。"""
+        return None
+
+    def ceiling_ok(self) -> Optional[bool]:
+        """昇降部の状態で天井の距離計の値が読めるか（``ceiling.ok``）。
+        読めない・分からないときは None。既定は None。"""
         return None
 
 

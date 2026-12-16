@@ -215,8 +215,9 @@ def test_departure_check_rejects_start_from_pause_when_close():
 
 def test_unsupported_and_ui_commands_rejected():
     t = entered()
-    cid = t.send("meas.translate")                  # ADJUST が無い簡略化
-    assert t.reply(cid).reject_reason == "state_not_accepting"
+    cid = t.send("meas.translate", side="FORWARD", distance_m=0.1)  # AUTO/WAIT でも受ける（th §3.1）
+    assert t.reply(cid).accepted
+    assert [r.result for r in t.res(cid)] == ["DONE"]
     for cmd in ("ui.start", "meas.bogus"):          # meas. 以外・未知の meas.* は bad_argument
         cid = t.send(cmd)
         assert t.reply(cid).reject_reason == "bad_argument"
@@ -474,6 +475,53 @@ def test_command_latency_delays_reply_and_effect():
     assert t.replies == [] and m.state == "WAIT"
     t.tick(300)
     assert t.reply("late").accepted and m.state == "NAV"
+
+
+# --- 状態の配信の遅れ（WP-PANEL-04。結果は先に返し、状態は ADJUST のまま遅れて配信する）---
+
+def _lag_model(mode, lag=300):
+    m = ThModel(status_lag_ms=lag)
+    m.on_heartbeat("1", 0.0)
+    m.advance(0.0)
+    assert m.human_enter_auto() if mode == "auto" else m.human_enter_at_panel()
+    m.advance(100.0)
+    return m
+
+
+@pytest.mark.parametrize("mode,back", [("auto", "WAIT"), ("panel", "WORKING")])
+def test_status_lag_keeps_adjust_after_turn_done(mode, back):
+    m = _lag_model(mode)
+    # 既定（遅れなし）では同じ指示で状態が同時に座っている状態へ変わる
+    m.submit("t1", "meas.turn", 100.0, angle_rad=0.5)
+    m.advance(200.0)
+    assert [r.result for r in m.drain_results()] == ["DONE"]   # 結果は先に来る
+    assert m.status().state == "ADJUST"                        # 状態はまだ ADJUST のまま
+    m.advance(400.0)
+    assert m.status().state == "ADJUST"                        # 遅れ（300 ms）が尽きていない
+    m.advance(600.0)
+    assert m.status().state == back                            # 遅れが過ぎたら座っている状態へ戻る
+
+
+@pytest.mark.parametrize("mode,back", [("auto", "WAIT"), ("panel", "WORKING")])
+def test_status_lag_keeps_adjust_after_translate_done(mode, back):
+    m = _lag_model(mode)
+    m.submit("tr1", "meas.translate", 100.0, side="FORWARD", distance_m=0.1)
+    m.advance(200.0)
+    assert [r.result for r in m.drain_results()] == ["DONE"]
+    assert m.status().state == "ADJUST"
+    m.advance(600.0)
+    assert m.status().state == back
+
+
+def test_status_lag_off_by_default():
+    m = ThModel()
+    m.on_heartbeat("1", 0.0)
+    m.advance(0.0)
+    assert m.human_enter_at_panel()
+    m.submit("t1", "meas.turn", 0.0, angle_rad=0.5)
+    m.advance(100.0)
+    assert [r.result for r in m.drain_results()] == ["DONE"]
+    assert m.status().state == "WORKING"   # 遅れなしでは結果と同時に WORKING
 
 
 def test_status_freeze_stops_read_time():
