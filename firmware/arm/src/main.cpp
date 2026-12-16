@@ -818,6 +818,10 @@ void loop() {
       state.calibrated = out.calibrated;
       state.lift_link = lift.have_state ? lift.state.link : ArmTri::NUL;
       state.lift_out = lift.have_state ? lift.state.out : ArmTri::NUL;
+      // 昇降機の高さ（画面の図に出すだけ §5.1）。古い値は出さない
+      state.lift_height_valid = lift.have_state && lift.full.has_height && lift.full.height_ok &&
+                                now - lift.state_at_ms <= ARM_LIFT_STATE_TIMEOUT_MS;
+      state.lift_height_mm = lift.full.height_mm;
       state.precheck_failed = out.precheck_failed;
       state.equip = out.equip;
       state.equip_full = out.equip_full;
@@ -854,7 +858,7 @@ void loop() {
       state.warn_audible = g_warn.audible(now);
       const std::string warn_reason = g_warn.reason(now);  // encode_ui_state の間だけ生きる
       state.warn_reason = warn_reason.c_str();
-      char text[1024];
+      static char text[kUiStateTextMax];  // loop() からしか使わない
       const size_t len = encode_ui_state(state, text, sizeof(text));
       if (len > 0) {
         ws_ui.textAll(text, len);

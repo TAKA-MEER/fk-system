@@ -372,3 +372,4 @@ ID の付け方: 本システムの未確定事項は `FK-<分類><番号>`（th
 | 2026-12-10 | `FK-X8`（改め） | **昇降機は、すぐ動き出して動いている間だけ鳴らす**（hve のユーザーが 2 秒の待機を取り消した〈hve `b9790c5`〉のに本システムも合わせた）。**腕は 2 秒鳴らしてから動くのまま** | [Spec-arm.md](Spec-arm.md) §7 |
 | 2026-12-10 | `FK-X8`（一部） | **腕の寸動は 2 秒待たずに動き、動いている間だけ鳴らす。寸動の出力をもう少し下げる** | [Spec-arm.md](Spec-arm.md) §7 ／ [DetailedDesign-arm.md](../detailed/DetailedDesign-arm.md) §8・§16 |
 | 2026-12-15 | `FK-X3`（一部）・`FK-X5`（一部） | **アームの制御器と先端の上下のモータの電源は、機体の 24 V を 5 V に下げて取る。機体の非常停止ボタンでアームの制御器も切れる**（電池は管理しにくいため。2026-11-02 の「電池」を改めた）。電池の残りで腕を出すかの保留は要らなくなった | [Spec-arm.md](Spec-arm.md) §1・§3 ／ §1.2・§2 ／ [DetailedDesign-arm.md](../detailed/DetailedDesign-arm.md) §1・§12.1 |
+| 2026-12-16 | — | **腕の画面の見た目を th-system・hve-system に揃え、機体の状態（昇降機の高さ・腕の角度・先端・距離・接触）を図で示す** | [Spec-arm.md](Spec-arm.md) §8 ／ [DetailedDesign-arm.md](../detailed/DetailedDesign-arm.md) §5.1 |
