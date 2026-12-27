@@ -153,7 +153,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `stand_margin_m` | m | 0.5 | `FK-V7`（2026-11-25 ユーザー決定。面から機体の中心まで 0.389＋0.5＝0.889 m 以上） |
 | `arm_reach_m` | m | 1.76 | 先方（[Spec.md](../spec/Spec.md) §1.3。腕を起こしたとき機体の中心から測定器まで。2026-11-14 ユーザー決定）。`needs_back`。2026-11-23 |
 | `front_approach_min_m` | m | 0.58 | 先方（[Spec-auto.md](../spec/Spec-auto.md) §1。前後の並進で寄れる盤面から機体の中心までの距離。th の障害物の停止。実機では未確認）。`needs_back`。2026-11-23 |
-| `corner_inset_m` | m | 0.15 | [Spec.md](../spec/Spec.md) §1.3（四隅は天面の隅から内側 150 mm を狙う。2026-12-28 に 0.10 から改めた。コードは `WP-PANEL-17` で直す）。`needs_back`。2026-11-23 |
+| `corner_inset_m` | m | 0.15 | [Spec.md](../spec/Spec.md) §1.3（四隅は天面の隅から内側 150 mm を狙う。2026-12-28 に 0.10 から改めた。`WP-PANEL-17`）。`needs_back`。2026-11-23 |
 | `panel_depth_max_m` | m | 2.04 | 先方（[Spec-auto.md](../spec/Spec-auto.md) §3。背中合わせの盤の奥行きは 1400〜2040 mm になりうる）。奥行きが分からない盤の背面側の立ち位置・`match_back`・`merge_back`。2026-11-23 |
 | `reroute_max` | 回 | 3 | 暫定（仕様は「何回か」） |
 | `skip_retry_moved_m` | m | 0.1 | 暫定（2026-12-14。[-auto.md](DetailedDesign-auto.md) §2.11。`top_not_found` で飛ばした盤は、中心がこれだけ動いていれば試し直す。`WP-AUTO-45`） |
