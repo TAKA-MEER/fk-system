@@ -352,7 +352,7 @@ def test_five_points_flow(entry):
     # near_left の目標 yaw は rel=-2.941394 で、pi からの差は +0.200198（atan2(0.35, -1.72485)
     # を pi との wrap 差で手で計算した値）。以降各 AIM は y 座標の符号が逆になるため
     # 符号が逆、TURN_FRONT への戻りも逆の符号になる。TURN_STOW は -pi/2 - 2.941394 を
-    # wrap した +1.800073。
+    # wrap した +1.770995。
     angles = [c.angle_rad for c in w.turns()]
     assert angles == pytest.approx([
         1.5707963267948966, -1.5707963267948966,      # TURN_OUT、TURN_FRONT
@@ -363,7 +363,7 @@ def test_five_points_flow(entry):
         0.2001982615047293,                            # far_left の AIM
         -0.2001982615047293,                           # TURN_FRONT（far_left のあと）
         -0.2001982615047293,                           # far_right の AIM
-        1.800072530008876,                             # TURN_STOW
+        1.7709945882996259,                           # TURN_STOW
     ])
 
 
