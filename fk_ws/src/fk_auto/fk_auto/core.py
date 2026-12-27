@@ -81,7 +81,7 @@ class Params:
     # 背面側への回り込み（names.md §5。WP-AUTO-10 で足した）
     arm_reach_m: float = 1.76
     front_approach_min_m: float = 0.58
-    corner_inset_m: float = 0.10
+    corner_inset_m: float = 0.15
     panel_depth_max_m: float = 2.04
     # 吊り金具から盤を推定する（names.md §5。WP-AUTO-12 で足した。§2.9。
     # 既定で金具の道のみ。自律測定は ss の矩形を使わない）

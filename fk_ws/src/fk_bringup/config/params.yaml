@@ -47,7 +47,7 @@ auto_runner:
     diag_map: false
     arm_reach_m: 1.76
     front_approach_min_m: 0.58
-    corner_inset_m: 0.1
+    corner_inset_m: 0.15
     panel_depth_max_m: 2.04
     ss_retry_max: 2
     ss_pose_tol_m: 0.02

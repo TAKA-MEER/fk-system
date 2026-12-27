@@ -38,7 +38,7 @@ def test_needs_back_exact_threshold_is_false():
 def test_params_defaults_for_back():
     p = core.Params()
     assert (p.arm_reach_m, p.front_approach_min_m, p.corner_inset_m, p.panel_depth_max_m) == \
-        (1.76, 0.58, 0.10, 2.04)
+        (1.76, 0.58, 0.15, 2.04)
 
 
 # --- back_stand_pose ---
