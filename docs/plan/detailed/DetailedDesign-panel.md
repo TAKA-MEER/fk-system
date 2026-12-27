@@ -1,7 +1,7 @@
 # 詳細設計 — 自律測定の盤前の作業（5 点測定）
 
 [DetailedDesign.md](DetailedDesign.md) の詳細。**自律測定で `AT_PANEL` に渡された盤前の作業（測定機構の口 `ArmPort` の向こう）を、実装できる形に落とす。**
-正は [Spec-arm.md](../spec/Spec-arm.md) §1・§2（盤前の手順 順 1〜9 と手順の決まり）・[Spec.md](../spec/Spec.md) §1.1.2・§1.3（四隅は天面の隅から内側 100 mm）・[Spec-auto.md](../spec/Spec-auto.md) §1「回り込み」。
+正は [Spec-arm.md](../spec/Spec-arm.md) §1・§2（盤前の手順 順 1〜9 と手順の決まり）・[Spec.md](../spec/Spec.md) §1.1.2・§1.3（四隅は天面の隅から内側 150 mm）・[Spec-auto.md](../spec/Spec-auto.md) §1「回り込み」。
 移動の側（`AT_PANEL` に入るまで・結果の受け方・背面側の訪問）は [-auto.md](DetailedDesign-auto.md) §2.2・§2.6・§2.9。お立会試験の仮の流れ（[-witness.md](DetailedDesign-witness.md)）と部品を共有する。
 
 > 2026-12-09 初版（実装管理担当。ユーザーから判断を任された回）。spec の決め事: 「十分に上げる」の余裕 200 mm・腕を起こしたまま前へ進むときの腕の先は確かめない（台帳 `W-5`）・排気口のカバーは流れまで作り値は仮・アームの制御器の偽物で sim の一式まで確かめる（Spec-arm §2「手順の決まり」）。
@@ -185,3 +185,4 @@
 | **WP-PANEL-13** | §6 の「カバーを場所で判定する」（偽物・シーンの記述の `covers` の読み・sim の一式の配線）（2026-12-13） | WP-PANEL-12 |
 | **WP-PANEL-14** | §3 の点ごとの上げ直しを、格納へ向く前（`TURN_STOW` の頭）にも入れる（2026-12-13） | WP-PANEL-13 |
 | **WP-PANEL-16** | §2 の `ALIGN` の行の 2026-12-14 の文（後ろ側の目標へは反対向きに回って後ろへ進む・締め切りを動きごとに数え直す）（2026-12-14） | WP-PANEL-15 |
+| **WP-PANEL-17** | 四隅の狙いを内側 150 mm にする（2026-12-28 ユーザー決定。Spec.md §1.3）。`corner_inset_m` を 0.10 → 0.15（`core.Params` の既定値と `params.yaml` の両方。既定値を縛る試験も直す）。`panel_points`・`needs_back` の式は変えない | WP-PANEL-16 |
