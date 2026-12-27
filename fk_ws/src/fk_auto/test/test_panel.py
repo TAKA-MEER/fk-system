@@ -138,13 +138,31 @@ def test_panel_points_rows():
 
 
 def test_panel_points_coords_hand():
-    # D=0.8, W=1.0, c=0.10: center(-0.4,0), near(±0.4), far(-0.7,±0.4)
+    # D=0.8, W=1.0, c=0.15: center(-0.4,0), near(-0.15,±0.35), far(-0.65,±0.35)
     pts = dict((n, (s, t)) for n, s, t in core.panel_points(_panel(), "front", False, False))
     assert pts["center"] == pytest.approx((-0.4, 0.0))
-    assert pts["near_left"] == pytest.approx((-0.1, -0.4))
-    assert pts["near_right"] == pytest.approx((-0.1, 0.4))
-    assert pts["far_left"] == pytest.approx((-0.7, -0.4))
-    assert pts["far_right"] == pytest.approx((-0.7, 0.4))
+    assert pts["near_left"] == pytest.approx((-0.15, -0.35))
+    assert pts["near_right"] == pytest.approx((-0.15, 0.35))
+    assert pts["far_left"] == pytest.approx((-0.65, -0.35))
+    assert pts["far_right"] == pytest.approx((-0.65, 0.35))
+
+
+def test_panel_points_default_corner_inset_is_150_mm_and_matches_params_yaml():
+    # Default Params places all four points 0.15 m inside the front, back, and side edges.
+    p = _panel()
+    points = dict((name, (s, t)) for name, s, t in core.panel_points(p))
+    assert core.Params().corner_inset_m == 0.15
+    assert points["near_left"] == pytest.approx((-0.15, -0.35))
+    assert points["near_right"] == pytest.approx((-0.15, 0.35))
+    assert points["far_left"] == pytest.approx((-0.65, -0.35))
+    assert points["far_right"] == pytest.approx((-0.65, 0.35))
+
+    import os
+    here = os.path.dirname(__file__)
+    yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
+    with open(yml, encoding="utf-8") as f:
+        text = f.read()
+    assert "    corner_inset_m: 0.15\n" in text
 
 
 def test_panel_points_map_coords_30deg():
@@ -160,10 +178,10 @@ def test_panel_points_map_coords_30deg():
         return (pn[0] + s * n[0] + t * w[0], pn[1] + s * n[1] + t * w[1])
     # center = 盤の中心
     assert world("center") == pytest.approx((0.0, 0.0))
-    # near_right = P_n - 0.1n + 0.4w
+    # near_right = P_n - 0.15n + 0.35w
     assert world("near_right") == pytest.approx(
-        (0.4 * math.cos(fy) - 0.1 * math.cos(fy) - 0.4 * math.sin(fy),
-         0.4 * math.sin(fy) - 0.1 * math.sin(fy) + 0.4 * math.cos(fy)))
+        (0.4 * math.cos(fy) - 0.15 * math.cos(fy) - 0.35 * math.sin(fy),
+         0.4 * math.sin(fy) - 0.15 * math.sin(fy) + 0.35 * math.cos(fy)))
 
 
 # ---------------------------------------------------------------------------
@@ -321,8 +339,8 @@ def test_five_points_flow(entry):
     # 中心は ALIGN 済みで並進なし。near への並進のみ（near 同士・far 同士は s_r が同じ）
     assert len(tr) == 2
     assert tr[0].side == "BACKWARD"
-    assert tr[0].distance_m == pytest.approx(0.25394, abs=1e-4)   # 1.61394-1.36
-    assert tr[1].side == "FORWARD" and tr[1].distance_m == pytest.approx(0.6, abs=1e-6)
+    assert tr[0].distance_m == pytest.approx(0.2148478193742196, abs=1e-4)   # 1.5748478-1.36
+    assert tr[1].side == "FORWARD" and tr[1].distance_m == pytest.approx(0.5, abs=1e-6)
     # 範囲の問い合わせ: CLEAR_SIDE(LEFT/RIGHT) → CHECK_DEPLOY(CURRENT) → CHECK_STOW(CURRENT)
     q = w.th.clearance_queries
     assert [tuple(sides) for _, sides, _, _ in q][0] == ("LEFT", "RIGHT")
@@ -331,20 +349,20 @@ def test_five_points_flow(entry):
     # 旋回の角度（手で書く。場面: P001 は (0,0)、盤の向き 0、機体は x=1.76 y=0 yaw=pi から始まる）
     # TURN_OUT は側の向きへ +pi/2、TURN_FRONT は中央線へ戻る -pi/2。
     # center は既に盤の向き（pi）で目標 yaw=pi と同じなので meas.turn は送らない。
-    # near_left の目標 yaw は rel=-2.912316 で、pi からの差は +0.229276（atan2(0.4, -1.71394)
+    # near_left の目標 yaw は rel=-2.941394 で、pi からの差は +0.200198（atan2(0.35, -1.72485)
     # を pi との wrap 差で手で計算した値）。以降各 AIM は y 座標の符号が逆になるため
-    # 符号が逆、TURN_FRONT への戻りも逆の符号になる。TURN_STOW は -pi/2 - 2.912316 を
+    # 符号が逆、TURN_FRONT への戻りも逆の符号になる。TURN_STOW は -pi/2 - 2.941394 を
     # wrap した +1.800073。
     angles = [c.angle_rad for c in w.turns()]
     assert angles == pytest.approx([
         1.5707963267948966, -1.5707963267948966,      # TURN_OUT、TURN_FRONT
-        0.22927620321397946,                           # near_left の AIM
-        -0.22927620321397946,                          # TURN_FRONT（near_left のあと）
-        -0.22927620321397946,                          # near_right の AIM
-        0.22927620321397946,                           # TURN_FRONT（near_right のあと）
-        0.22927620321397946,                           # far_left の AIM
-        -0.22927620321397946,                          # TURN_FRONT（far_left のあと）
-        -0.22927620321397946,                          # far_right の AIM
+        0.2001982615047293,                            # near_left の AIM
+        -0.2001982615047293,                           # TURN_FRONT（near_left のあと）
+        -0.2001982615047293,                           # near_right の AIM
+        0.2001982615047293,                            # TURN_FRONT（near_right のあと）
+        0.2001982615047293,                            # far_left の AIM
+        -0.2001982615047293,                           # TURN_FRONT（far_left のあと）
+        -0.2001982615047293,                           # far_right の AIM
         1.800072530008876,                             # TURN_STOW
     ])
 
@@ -1804,7 +1822,7 @@ def test_reaim_from_measure_after_jolt():
     assert len(w.arm.measures) == 5
     turns = [c.angle_rad for c in w.turns()]
     assert len(turns) == 11                                          # 一通りの 10 回 + 向き直し 1 回
-    assert turns[2] == pytest.approx(0.22927620321397946)           # near_left の AIM
+    assert turns[2] == pytest.approx(0.2001982615047293)            # near_left の AIM
     assert turns[3] == pytest.approx(-0.05)                          # ずれを戻す向き直し
 
 
