@@ -367,6 +367,21 @@ def test_five_points_flow(entry):
     ])
 
 
+@pytest.mark.parametrize("depth, names", [
+    # 正面側で届く奥行きの限りは 1.76 - 0.58 + 0.15 = 1.33 m
+    (1.30, ["center", "near_left", "near_right", "far_left", "far_right"]),
+    (1.36, ["center", "near_left", "near_right"]),
+])
+def test_worker_front_points_follow_corner_inset(depth, names):
+    # WP-PANEL-17: 盤前の作業が奥の 2 隅を正面側で測るかを、狙いの 150 mm で決める
+    w = PW(panel=_panel(half=depth / 2.0), x=2.2)
+    w.enter()
+    w.start()
+    out = w.wait_done()
+    assert out[0].result == "DONE"
+    assert [n for n, _ in out[0].points] == names
+
+
 # ---------------------------------------------------------------------------
 # 5b. th の結果と状態の配信のずれ（WP-PANEL-04）
 # ---------------------------------------------------------------------------
