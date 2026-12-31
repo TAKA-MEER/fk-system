@@ -33,10 +33,11 @@ body{font-family:sans-serif;background:#0b0c10;color:#c5c6c7;margin:0;padding:10
 label{display:inline-block;margin-right:12px;cursor:pointer}
 button{font-size:1rem;padding:6px 12px;cursor:pointer}
 button:disabled{opacity:0.5}
-#msg{color:#ff6b6b;margin:6px 0;font-weight:bold;min-height:1.2em}
-#box{display:inline-block;background:#000;border:1px solid #444;text-align:center}
+#msg{margin:6px 0;font-weight:bold;min-height:1.2em}
+#box{display:inline-block;background:#000;border:1px solid #444;text-align:center;overflow:auto;max-width:100vw;max-height:70vh}
 img{display:block;margin:auto;max-width:100%;height:auto}
-img.natural{width:auto;height:auto}
+img.natural{width:auto;height:auto;max-width:none}
+img.stale{opacity:0.5}
 #state{font-size:0.9rem;color:#88abff;margin-top:8px;min-height:1.2em}
 select{font-size:0.9rem}
 </style>
@@ -64,20 +65,40 @@ select{font-size:0.9rem}
 const img = document.getElementById('img');
 const msg = document.getElementById('msg');
 let currentUrl = null;
-let busy = false;
 let contRunning = false;
+let contTimer = null;
+let contGen = 0;
+let lastOk = null;       // 最後に撮れた画像を受け取った時刻
+let chain = Promise.resolve();  // 撮影・設定の頼みを並べる一本の列
 
 function setMsg(text) { msg.textContent = text; }
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 
+function padHMS(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+
+// 頼みを一本の Promise の列に並べる（postControl と captureOnce が重ならない）
+function enqueue(fn) {
+  const p = chain.then(fn);
+  chain = p.catch(() => undefined);
+  return p;
+}
+
+function failCapture(suffix) {
+  msg.style.color = '#ff6b6b';
+  if (currentUrl) {
+    img.classList.add('stale');
+    setMsg('撮れませんでした。表示しているのは ' + padHMS(lastOk) + ' の画像です');
+  } else {
+    setMsg('撮れませんでした' + (suffix ? '（' + suffix + '）' : ''));
+  }
+}
+
 async function captureOnce() {
-  if (busy) return;
-  busy = true;
   try {
-    const res = await fetch('/capture');
+    const res = await fetch('/capture', {cache: 'no-store'});
     if (!res.ok) {
-      setMsg('撮れませんでした（' + res.status + '）');
+      failCapture('' + res.status);
       return;
     }
     const w = res.headers.get('X-Frame-Width');
@@ -87,21 +108,21 @@ async function captureOnce() {
     if (currentUrl) URL.revokeObjectURL(currentUrl);
     currentUrl = URL.createObjectURL(blob);
     img.src = currentUrl;
-    img.className = '';
+    img.classList.remove('stale');
+    lastOk = new Date();
+    msg.style.color = '';
     if (w && h) setMsg('取得 ' + w + 'x' + h + (age ? ' age=' + age + 'ms' : ''));
     else setMsg('取得しました');
   } catch (e) {
-    setMsg('撮れませんでした（通信エラー）');
-  } finally {
-    busy = false;
+    failCapture('通信エラー');
   }
 }
 
-document.getElementById('snap').addEventListener('click', () => { captureOnce(); });
+document.getElementById('snap').addEventListener('click', () => { enqueue(captureOnce); });
 
 document.getElementById('save').addEventListener('click', () => {
   if (!currentUrl) { setMsg('保存する画像がありません'); return; }
-  const d = new Date();
+  const d = lastOk ? lastOk : new Date();
   const name = 'tipcam-' +
     d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' +
     pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds()) + '.jpg';
@@ -119,24 +140,40 @@ document.getElementById('nat').addEventListener('change', (e) => {
 
 document.getElementById('cont').addEventListener('change', (e) => {
   contRunning = e.target.checked;
-  if (contRunning) loopCont();
+  if (contTimer) { clearTimeout(contTimer); contTimer = null; }
+  if (!contRunning) { contGen++; return; }
+  loopCont();
 });
 
 function loopCont() {
   if (!contRunning) return;
-  captureOnce().then(() => { setTimeout(loopCont, 1000); });
+  const gen = ++contGen;
+  enqueue(captureOnce).then(() => {
+    if (gen !== contGen) return;
+    contTimer = setTimeout(loopCont, 1000);
+  });
 }
 
-async function postControl(param, value) {
-  busy = true;
+async function postControl(param, value, selectEl) {
+  const prev = selectEl.value;
   try {
-    const res = await fetch('/control?' + param + '=' + encodeURIComponent(value));
-    if (!res.ok) setMsg('設定失敗（' + res.status + '）');
-  } catch (e) { setMsg('設定失敗（通信エラー）'); } finally { busy = false; }
+    const res = await enqueue(() => fetch('/control?' + param + '=' + encodeURIComponent(value)));
+    if (!res.ok) {
+      selectEl.value = prev;
+      msg.style.color = '#ff6b6b';
+      setMsg('設定失敗（' + res.status + '）');
+    } else {
+      msg.style.color = '';
+    }
+  } catch (e) {
+    selectEl.value = prev;
+    msg.style.color = '#ff6b6b';
+    setMsg('設定失敗（通信エラー）');
+  }
 }
 
-document.getElementById('fs').addEventListener('change', (e) => postControl('framesize', e.target.value));
-document.getElementById('q').addEventListener('change', (e) => postControl('quality', e.target.value));
+document.getElementById('fs').addEventListener('change', (e) => postControl('framesize', e.target.value, e.target));
+document.getElementById('q').addEventListener('change', (e) => postControl('quality', e.target.value, e.target));
 
 (async function () {
   const sel = document.getElementById('q');
@@ -170,7 +207,12 @@ httpd_handle_t g_server = nullptr;
 sensor_t* g_sensor = nullptr;
 framesize_t g_framesize = FRAMESIZE_UXGA;
 int g_quality = TIPCAM_JPEG_QUALITY;
+const unsigned long TIPCAM_WIFI_RECONNECT_MS = 20000;  // WiFi.begin の時刻から 20 秒ごと
+
 bool g_wifi_connected_reported = false;
+bool g_wifi_ever_connected = false;
+bool g_mdns_started = false;
+unsigned long g_wifi_begin_ms = 0;
 
 void wifi_start() {
   WiFi.mode(WIFI_STA);
@@ -178,6 +220,7 @@ void wifi_start() {
 #if TIPCAM_HAVE_SECRETS
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  g_wifi_begin_ms = millis();
   Serial.print("Wi-Fi 接続中 ");
   Serial.print(WIFI_SSID);
   Serial.println(" ...");
@@ -192,15 +235,27 @@ void wifi_maintain() {
     g_wifi_connected_reported = false;
     static unsigned long last = 0;
     unsigned long now = millis();
-    if (now - last > 5000) {
-      Serial.println("Wi-Fi が切れたので再接続します");
+    if (last == 0) {
+      last = g_wifi_begin_ms;
+    }
+    if (now - last > TIPCAM_WIFI_RECONNECT_MS) {
+      if (g_wifi_ever_connected) {
+        Serial.println("Wi-Fi が切れたので再接続します");
+      }
       WiFi.reconnect();
       last = now;
     }
   } else if (!g_wifi_connected_reported) {
     g_wifi_connected_reported = true;
+    g_wifi_ever_connected = true;
     Serial.print("Wi-Fi 接続完了 IP: ");
     Serial.println(WiFi.localIP());
+    if (!g_mdns_started) {
+      g_mdns_started = true;
+      if (!MDNS.begin(TIPCAM_HOSTNAME)) {
+        Serial.println("mDNS を開始できませんでした");
+      }
+    }
   }
 #endif
 }
@@ -213,12 +268,12 @@ esp_err_t index_handler(httpd_req_t* req) {
 esp_err_t status_handler(httpd_req_t* req) {
   char buf[256];
   int n = snprintf(buf, sizeof(buf),
-    "{\"framesize\":\"%s\",\"quality\":%d,\"rssi\":%d,\"heap\":%u,\"psram\":%s,\"uptime_ms\":%lld}",
+    "{\"framesize\":\"%s\",\"quality\":%d,\"rssi\":%d,\"heap\":%u,\"psram\":%u,\"uptime_ms\":%lld}",
     g_framesize == FRAMESIZE_UXGA ? "uxga" : "svga",
     g_quality,
     WiFi.RSSI(),
     (unsigned int)ESP.getFreeHeap(),
-    psramFound() ? "true" : "false",
+    (unsigned int)ESP.getFreePsram(),
     (long long)esp_timer_get_time() / 1000LL);
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, buf, (size_t)n);
@@ -300,18 +355,15 @@ esp_err_t control_handler(httpd_req_t* req) {
   }
   int r = -1;
   if (have_fs) {
-    framesize_t fs_val;
-    if (std::strcmp(fs, "svga") == 0) {
-      fs_val = FRAMESIZE_SVGA;
-    } else if (std::strcmp(fs, "uxga") == 0) {
-      fs_val = FRAMESIZE_UXGA;
-    } else {
+    tipcam::FrameSize fs_size;
+    if (!tipcam::parse_framesize(fs, fs_size)) {
       const char* body = "400: framesize は svga か uxga\n";
       httpd_resp_set_status(req, "400 Bad Request");
       httpd_resp_set_type(req, "text/plain; charset=utf-8");
       httpd_resp_send(req, body, strlen(body));
       return ESP_OK;
     }
+    framesize_t fs_val = fs_size == tipcam::FrameSize::Svga ? FRAMESIZE_SVGA : FRAMESIZE_UXGA;
     r = g_sensor->set_framesize(g_sensor, fs_val);
     if (r == ESP_OK) g_framesize = fs_val;
   } else {
@@ -392,10 +444,6 @@ void setup() {
 
   wifi_start();
 
-  if (!MDNS.begin(TIPCAM_HOSTNAME)) {
-    Serial.println("mDNS を開始できませんでした");
-  }
-
   httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
   http_config.server_port = 80;
   httpd_uri_t uris[] = {
@@ -418,6 +466,5 @@ void setup() {
 
 void loop() {
   wifi_maintain();
-  MDNS.update();
   delay(10);
 }
