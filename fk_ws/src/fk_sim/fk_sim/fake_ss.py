@@ -5,7 +5,7 @@ ss の口（アクション /ss/locate/panels・状態 /ss/locate/status・後�
 任せ、このノードは ROS 2 との受け渡しだけ（fake_th が ThModel を使うのと同じ）。
 
 - 状態は 200 ms ごと＋変化時に出す。interface_version はパラメータ
-  interface_version（既定 "5"。試験で "4" にして版の食い違いを作れる）。
+  interface_version（既定 "6"。試験で "5" にして版の食い違いを作れる）。
 - 依頼の ID はアクションの goal UUID。FakeSs の内部の ID と対応付けて、
   結果はアクションの結果に、後片付けの完了は CleanupDone に直す。
 - 試験用の操作は self.fake (FakeSs) の属性をそのまま使える（default・responder・
@@ -50,7 +50,7 @@ def _ms() -> float:
 class FakeSsNode(Node):
     def __init__(self, **kwargs):
         super().__init__('fake_ss', **kwargs)
-        self.declare_parameter('interface_version', '5')
+        self.declare_parameter('interface_version', '6')
         self.declare_parameter('status_period_ms', 200)
         self.declare_parameter('result_delay_ms', 200)
         self.declare_parameter('cleanup_delay_ms', 200)
@@ -95,7 +95,9 @@ class FakeSsNode(Node):
         with self.lock:
             fake_id = self.fake.request(float(goal.azimuth_from_rad),
                                         float(goal.azimuth_span_rad),
-                                        float(goal.max_distance_m), float(goal.time_limit_s))
+                                        float(goal.max_distance_m), float(goal.time_limit_s),
+                                        float(goal.top_height_m), float(goal.lug_front_inset_m),
+                                        float(goal.lug_side_inset_m))
             if fake_id is not None:
                 self._by_fake_id[fake_id] = goal_handle.goal_id
                 self._events.setdefault(fake_id, threading.Event())

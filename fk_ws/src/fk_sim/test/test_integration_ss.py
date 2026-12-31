@@ -214,8 +214,8 @@ def test_foreign_cleanup_done_does_not_finish_the_request(make_ss_harness):
 
 
 @pytest.mark.parametrize('ver', ['4', '3'])
-def test_ss_version_not_5_does_not_send_the_request(make_ss_harness, ver):
-    """fake_ss の版が "5" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
+def test_ss_version_not_6_does_not_send_the_request(make_ss_harness, ver):
+    """fake_ss の版が "6" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
     h = make_ss_harness(ss_version=ver)
     h.enter_auto()
     begin(h)
@@ -260,7 +260,7 @@ def test_ros_ss_port_itself_discards_foreign_cleanup(make_ss_harness):
     t.start()
     try:
         assert wait_until(lambda: port.status().state == 'IDLE', LONG_S), port.status()
-        rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+        rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
         assert rid and len(rid) == 32
         h.publish_foreign_cleanup()
         time.sleep(0.5)
@@ -339,7 +339,7 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     """受けてもらう前に cancel() し、そのあと受けてもらったら cancel_goal_async が呼ばれること。"""
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)     # 偽の future・handle で十分なのでノードを作らない
-    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '6', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -371,7 +371,7 @@ class _FakeResultHandle(_FakeHandle):
 def _port_with_result(result):
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)
-    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '6', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -437,9 +437,9 @@ def test_ros_ss_port_maps_lug_point_to_ss_lug_height_only_when_measured():
 
 
 def test_ros_ss_port_maps_ring_yaw_only_when_known():
-    """版 5: ring_yaw_known が真なら向きとばらつきを詰め、偽なら None（値が入っていても）。"""
+    """版 6: ring_yaw_known が真なら向きとばらつきを詰め、偽なら None（値が入っていても）。"""
     from fk_auto.ros_ss import SS_INTERFACE_VERSION
-    assert SS_INTERFACE_VERSION == "5"
+    assert SS_INTERFACE_VERSION == "6"
     result = _lug_result('completed', [
         _lug(1.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=True, ring_yaw_std_deg=3.0),
         _lug(2.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=False, ring_yaw_std_deg=3.0)])

@@ -488,7 +488,10 @@ class Runner:
             if self._ss is None:
                 return None
             rid = self._ss.request(kw["azimuth_from_rad"], kw["azimuth_span_rad"],
-                                   self.p.ss_max_distance_m, self.p.ss_result_timeout_s)
+                                   self.p.ss_max_distance_m, self.p.ss_result_timeout_s,
+                                   top_height_m=self.p.top_height_default_m,
+                                   lug_front_inset_m=self.p.lug_front_inset_m,
+                                   lug_side_inset_m=self.p.lug_side_inset_m)
             if rid is None:
                 self._gate_reason = "ss_busy"       # ss が受けなかった
             return rid

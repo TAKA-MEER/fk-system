@@ -319,3 +319,14 @@ def test_survey_without_height_still_builds_layout():
     layout = w.runner.get_layout()
     assert len(layout.panels) == 1
     assert layout.panels[0].top_height_m == 2.35
+
+
+def test_ss_request_records_non_default_top_height_and_insets():
+    # ss の依頼に top_height_m・lug_front_inset_m・lug_side_inset_m が載る
+    w = lug_world(hide_back=True, with_height=False)
+    w.to_select()
+    assert len(w.ss.requests) == 1
+    rec = w.ss.requests[0]
+    assert rec.top_height_m == 2.35
+    assert rec.lug_front_inset_m == 0.135
+    assert rec.lug_side_inset_m == 0.025

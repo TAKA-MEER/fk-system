@@ -103,9 +103,9 @@ def test_fakeSs_request_result_cleanup_sequence_and_busy():
     resp = SsResponse("completed", (core.SsRect(3, 0, 3.14, 1, 0.6),), (-3.14,), (6.28,))
     ss.responses.append(resp)
     ss.advance(0)
-    rid = ss.request(-3.14, 6.28, 0, 300)
+    rid = ss.request(-3.14, 6.28, 0, 300, 2.35, 0.135, 0.025)
     assert rid == "s1" and ss.status().state == "RUNNING"
-    assert ss.request(0, 1, 0, 1) is None                  # 1 件だけ
+    assert ss.request(0, 1, 0, 1, 2.35, 0.135, 0.025) is None                  # 1 件だけ
     ss.advance(100)
     assert ss.poll_results() == []
     ss.advance(200)
@@ -121,7 +121,7 @@ def test_fakeSs_cancel_gives_canceled_result_then_cleanup_and_never_flags():
     ss = FakeSs()
     ss.never_result = True
     ss.advance(0)
-    rid = ss.request(0, 1, 0, 1)
+    rid = ss.request(0, 1, 0, 1, 2.35, 0.135, 0.025)
     ss.advance(10_000)
     assert ss.poll_results() == []
     ss.cancel(rid)
@@ -135,7 +135,7 @@ def test_fakeSs_cancel_gives_canceled_result_then_cleanup_and_never_flags():
 def test_fakeSs_human_override_does_not_restore_lift():
     ss = FakeSs(default=SsResponse("human_override"))
     ss.advance(0)
-    ss.request(0, 1, 0, 1)
+    ss.request(0, 1, 0, 1, 2.35, 0.135, 0.025)
     ss.advance(1000)
     ss.advance(2000)
     assert ss.poll_cleanups()[0].lift_restored is False
@@ -145,7 +145,7 @@ def test_fakeSs_external_busy_and_frozen_status():
     ss = FakeSs()
     ss.advance(100)
     ss.external_busy = True
-    assert ss.status().state == "RUNNING" and ss.request(0, 1, 0, 1) is None
+    assert ss.status().state == "RUNNING" and ss.request(0, 1, 0, 1, 2.35, 0.135, 0.025) is None
     ss.frozen = True
     ss.advance(900)
     assert ss.status().read_ms == 100

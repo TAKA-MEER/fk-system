@@ -77,6 +77,7 @@ auto_runner:
     lug_match_width_m: 0.1
     lug_front_inset_m: 0.135
     lug_side_inset_m: 0.025
+    top_height_default_m: 2.35
     lug_inside_check_m: 0.2
     lug_ring_above_top_m: 0.04
     panel_depth_min_m: 0.5
