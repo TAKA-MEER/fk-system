@@ -12,7 +12,7 @@
 
 ## 1. 今どこにいるか
 
-**最終同期: 2026-12-31**（`WP-TIPCAM-01` `71523e0`・`WP-PANEL-17` `9effd6c`。それ以前: 5 点測定 `feat/panel-5pt` を main へマージ〈revert `9842265` を取り消してから〉。2026-11-26 以降のマージは §6 の 9・10 行に書いた。それ以前: `WP-SIM-11` `46b1a0d`・`WP-AUTO-10` `e5c612d`・`WP-AUTO-08` `cbb3dde`・`WP-SIM-01`〜`04` `f5d32aa`〜`dd22d39`・`FK-E1` `314ad6f`・`WP-AUTO-06` `bdc0806`・`WP-AUTO-09` `efc14f8`・`WP-AUTO-03` `17d9856`・`WP-AUTO-01` `7c03ce9`・`WP-AUTO-02` `09d863d`）。更新のしかたは §2.3「計画書を都度更新する」。
+**最終同期: 2026-12-31**（`WP-AUTO-46` `5b581e0`・`WP-TIPCAM-01` `71523e0`・`WP-PANEL-17` `9effd6c`。それ以前: 5 点測定 `feat/panel-5pt` を main へマージ〈revert `9842265` を取り消してから〉。2026-11-26 以降のマージは §6 の 9・10 行に書いた。それ以前: `WP-SIM-11` `46b1a0d`・`WP-AUTO-10` `e5c612d`・`WP-AUTO-08` `cbb3dde`・`WP-SIM-01`〜`04` `f5d32aa`〜`dd22d39`・`FK-E1` `314ad6f`・`WP-AUTO-06` `bdc0806`・`WP-AUTO-09` `efc14f8`・`WP-AUTO-03` `17d9856`・`WP-AUTO-01` `7c03ce9`・`WP-AUTO-02` `09d863d`）。更新のしかたは §2.3「計画書を都度更新する」。
 
 | | 状態 |
 | --- | --- |
@@ -305,7 +305,7 @@ th-system では 14 回マージしたのに計画書に反映されたのは 1 
 | 12 | **先端の向きを `ARM_TIP_DIR_DOWN` で反転できるようにする**（2026-12-15 に見つけた）: 測定の流れ（`measure_machine.cpp`）が「下げると歩数が増える」前提で、`-1` にすると歩数の上限（当たらず）・`tip_clear`・上げ戻しの量の符号が逆になる。いまは `+1` のまま実機で正しい向きなので急がない。直すまで `-1` にしない（向きはピンの並びで直す） | 未着手 |
 | 13 | **四隅の狙いを内側 150 mm にする**（2026-12-28 ユーザー決定。[Spec.md](spec/Spec.md) §1.3。ss-system に求める精度を緩めたのと対）: `WP-PANEL-17`（[DetailedDesign-panel.md](detailed/DetailedDesign-panel.md) §8）。`corner_inset_m` を 0.15 にする | **配線済み・実機未確認**（2026-12-28 マージ `9effd6c`。codex 約 3 分。試験は実装管理担当が回し、格納へ向く旋回の期待値の直し漏れと、盤前の作業の `needs_back` を縛る試験を足した。sim の一式では回していない） |
 | 14 | **先端のカメラの試し撮り**（2026-12-31 ユーザー決定。[Spec-arm.md](spec/Spec-arm.md) §9）: `WP-TIPCAM-01`（[DetailedDesign-tipcam.md](detailed/DetailedDesign-tipcam.md)）→ カメラが手元に届いたら模擬盤で試し撮り（[試験項目.md](../試験項目.md)）→ 見分けられれば、担当・つなぎ・腕への取り付けを決める（`FK-V8`） | **`WP-TIPCAM-01` は配線済み・実機未確認**（2026-12-31 マージ `71523e0`。無料エージェント（スキル `free-agent-rotate`、kilo）・約 8 分・差し戻し 1 回）。カメラが届くのを待って試し撮り |
-| 15 | **ss への依頼に寸法 2 つと天面の高さを載せる**（2026-12-31 ユーザー決定。[Spec-open.md](spec/Spec-open.md) §1.2）: 天面の高さの既定 2.35 m（`core.TOP_HEIGHT_DEFAULT_M`）を設定に出し、`lug_front_inset_m`・`lug_side_inset_m` と一緒に依頼へ載せる。`WP-AUTO-46`（[DetailedDesign-auto.md](detailed/DetailedDesign-auto.md) §7） | **実装中**（2026-12-31。ss の口の版 6 は ss `19ae81e` で入った。ss も実機未確認） |
+| 15 | **ss への依頼に寸法 2 つと天面の高さを載せる**（2026-12-31 ユーザー決定。[Spec-open.md](spec/Spec-open.md) §1.2）: 天面の高さの既定 2.35 m（`core.TOP_HEIGHT_DEFAULT_M`）を設定に出し、`lug_front_inset_m`・`lug_side_inset_m` と一緒に依頼へ載せる。`WP-AUTO-46`（[DetailedDesign-auto.md](detailed/DetailedDesign-auto.md) §7） | **配線済み・実機未確認**（2026-12-31 マージ `5b581e0`。ss の口の版 6 は ss `19ae81e`。ss も実機未確認。**版 6 の ss としか話せないので、実機では fk と ss を一緒に上げる**） |
 
 ## 7. 関連文書
 
