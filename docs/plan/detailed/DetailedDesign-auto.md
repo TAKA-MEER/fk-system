@@ -58,7 +58,7 @@
 | --- | --- | --- | --- |
 | **th** | モードと状態・自己位置と地図の世代・進行中の指示・止まった理由・入り直しの要否（`/measure/status`）／指示の結果（`/measure/result`）／腕が振れる範囲の確認 | 指示（`meas.goal`・`reroute`・`start`・`stop`・`abort`・`finish`）／生存確認 | **th の名前のまま**（th DetailedDesign-measure.md §2・§3）。`meas.turn`・`check_arm_clearance` は測定機構の側が使う |
 | **昇降機** | 下端に着いているか・高さ（読めるか）・原点が取れているか・いま操作している元（人か自動か）・測定機構が付いているか・腕の制御器と通信できるか・腕が格納位置にあるか（**分からないものは「読めない」として扱う**） | 下端まで下げる（下降を下端に着くまで送り続ける）・止める・目標の高さへの移動 | `LiftPort`。名前は hve の案（§1.1）。hve の実装が入ったら本物を作る（WP-AUTO-05） |
-| **ss** | 結果（盤ごとの天面の矩形と確からしさ（位置と向きの標準偏差・吊り金具の数）／**拾った吊り金具ごとの位置と確からしさ（2026-12-02 から。ss への申し送り。自律測定はこちらだけを使う。§2.9）**／空の一覧と理由・実際に見た方位角の範囲）・後片付けの完了 | 依頼（方位角の範囲・制限時間）・取り消し | `SsPort`。本物は `RosSsPort`（ss の版 3。§2.5。WP-AUTO-06） |
+| **ss** | 結果（盤ごとの天面の矩形と確からしさ（位置と向きの標準偏差・吊り金具の数）／**拾った吊り金具ごとの位置と確からしさ（2026-12-02 から。ss への申し送り。自律測定はこちらだけを使う。§2.9）**／空の一覧と理由・実際に見た方位角の範囲）・後片付けの完了 | 依頼（方位角の範囲・制限時間）・取り消し | `SsPort`。本物は `RosSsPort`（ss の版 6。§2.5。WP-AUTO-06） |
 | **測定機構** | 盤ごとの立ち位置・腕が格納位置にあるか・盤前の作業の結果（[Spec-auto.md](../spec/Spec-auto.md) §1 の 3 つだけ） | 盤前の作業を始める・中止（腕を格納してから止める） | `ArmPort`。**最初の版は「測定機構なし」**（§2.3） |
 
 ---
@@ -116,11 +116,12 @@
 
 ### 2.5 ss の口の本物（`RosSsPort`。2026-11-18。WP-AUTO-06）
 
-名前と形は ss [DetailedDesign-names.md](../../../../ss-system/docs/plan/detailed/DetailedDesign-names.md) §3・§9a（版 `"3"`）。型は ss `fa2593c` から取り込む（[DetailedDesign-names.md](DetailedDesign-names.md) §7）。
+名前と形は ss [DetailedDesign-names.md](../../../../ss-system/docs/plan/detailed/DetailedDesign-names.md) §3・§9a（版 `"6"`）。型は ss `19ae81e` から取り込む（[DetailedDesign-names.md](DetailedDesign-names.md) §7）。
 
 | 場面 | 振る舞い |
 | --- | --- |
-| 状態 | `/ss/locate/status` を受け、`phase` を `SsStatus.state`、受けた時刻を `read_ms` にする。**`interface_version` が `"3"` でなければ、状態は読めない（`state` を None）とする**（関門は `state_unreadable`、依頼の途中なら `ss_link_lost`。既存の扱いのまま） |
+| 状態 | `/ss/locate/status` を受け、`phase` を `SsStatus.state`、受けた時刻を `read_ms` にする。**`interface_version` が `"6"` でなければ、状態は読めない（`state` を None）とする**（関門は `state_unreadable`、依頼の途中なら `ss_link_lost`。既存の扱いのまま） |
+| 依頼の盤の寸法（版 6。2026-12-31。`WP-AUTO-46`） | 依頼のたびに `top_height_m` ＝ `top_height_default_m`、`lug_front_inset_m`・`lug_side_inset_m` ＝ 同じ名前の設定を載せる（設定の正本は本システム。ss の既定には頼らない）。ss は範囲の外（負・有限でない・高さ 2.9 m 超・縁の寸法 0.5 m 超）を拒否する（本システムでは下の「ss が依頼を断った」）。0 は ss では「省いた」の意味になる |
 | 依頼 | 最後に受けた状態が `IDLE` でない・アクションのサーバーが見えないときは出さない（`request` が None → `ss_busy`）。出すときは本システムが goal の UUID を作り、その 16 進を依頼の ID として返す（受け付けの返事を待たない） |
 | ss が依頼を断った（goal の拒否・送れない） | 口が、その ID の結果（`reason` は `ss_rejected`。盤なし・`cleanup_limit_s` 0）と後片付けの完了（`lift_restored: true`）を続けて溜める（ss は何も動かしていない）。`SURVEY` では `survey_reason` に `ss_rejected`、`RECHECK` では飛ばす（`ss_failed`） |
 | 結果 | アクションの結果（成功・中断・取り消しのどれでも中身を使う）を `SsResult` に直す。盤は `PanelTop` の欄をそのまま `SsRect` に移す（`depth_measured` を含む）。結果が取れなかった（例外）ときは何も溜めない（状態機械の時間切れに任せる） |
@@ -245,7 +246,7 @@ th の 8-g の受け手（th `feat/era3-measure` `41e253b0`）と偽の th を�
 | 6. 奥行きが分からない盤 | 奥の対と結べなかった盤は `depth_measured` を偽にし、奥行きは**地図の見当**（正面の辺から内向きに、地図の塞がったマスが続く長さ。`panel_depth_min_m`〜`panel_depth_max_m` に収め、見当が付かなければ `panel_depth_max_m`）を置く。見当は背面側の立ち位置を決めるのにだけ使う |
 | 7. 金具の数 | 盤ごとに、結べた金具の数（2〜4）を `Panel.lugs` に出す（今の欄を使う。ss の矩形の道では ss が使った数） |
 | 8. 盤でない物を除く | 対の内側（線から内向きに `lug_inside_check_m`）の地図のマスが**空き**なら、その対は盤でないとして捨てる（分からないマスは捨てない。地図ができる前の盤を消さないため） |
-| 9. 高さ | 金具にリングの高さがあれば、天面の高さ ＝ その中央値 − `lug_ring_above_top_m`。無ければ ss の盤の高さの既定と同じ値 |
+| 9. 高さ | 金具にリングの高さがあれば、天面の高さ ＝ その中央値 − `lug_ring_above_top_m`。無ければ `top_height_default_m` |
 
 - 1 つの盤が 2 つの見え方で 2 面に分かれないこと（手前の対と奥の対が別々の盤として出ない）を試験で縛る: 奥の対と結べなかった奥の対は、**手前の対の盤と重なるなら**盤として出さない。
 - 盤の ID は、作り直す前の盤と**手前の対の中点が `recheck_match_max_m` 以内**なら引き継ぐ（[-names.md](DetailedDesign-names.md) §4.4）。選択と結果はこの ID で持つので、作り直しても外れない。
@@ -442,6 +443,7 @@ th の 8-g（th 側の実装）が入ったら、`fake_th` との差を本物の
 | **WP-AUTO-43** 奥行きは対の中点どうしで測る（2026-12-13） | §2.9 段 5 の「線どうしの距離」 | 42 | 合成の場面（奥の線が長く少し傾いている・奥の線の最初の金具が盤から遠い）で、奥行きと正面の辺が対どうしの距離から決まる |
 | **WP-AUTO-44** 金具を距離と方位で別の誤差としてまとめる（2026-12-14） | §2.9 の「まとめ方」「重み」、[-names.md](DetailedDesign-names.md) の `lug_merge_m`・`lug_merge_chi2`・`lug_cov_floor_m`・`lug_sigma_k`・`lug_sigma_bearing0_m`・`lug_sigma_bearing_k` | 43 | 合成の場面（違う向きから見た 2 回で距離の誤差が消える・同じ向きの 2 回では消えない・継ぎ目の 2 個を向きで分ける） |
 | **WP-AUTO-45** 立てない・天面が見つからない盤も最後に試し直す（2026-12-14） | §2.11、[-names.md](DetailedDesign-names.md) の `skip_retry_moved_m`・`skip_retry_yaw_deg` | 36・44 | `stand_blocked` で飛ばした盤と側が、回り終えたあと 1 回だけ試し直される（直った推定で立てれば測る）。`top_not_found` は推定が変わったものだけ試し直され、変わっていなければ試し直されず結果も 1 つのまま。`arm_space_blocked` は試し直されない。人が選び直して開始すると印が消える。今ある試験がすべて通る |
+| **WP-AUTO-46** ss の口の版 6（2026-12-31） | §2.5 の「依頼の盤の寸法」、§2.9 段 9、[-names.md](DetailedDesign-names.md) の `top_height_default_m`・`SS_INTERFACE_VERSION`・`fk_ws/ss_ref` | 45 | 設定を変えると依頼の 3 つと高さの既定（金具の高さが無い盤・盤前で上げる高さ）が変わる。版 5 の ss は「読めない」。`top_height_default_m` が 0 以下・有限でない・2.9 超なら起動しない。今ある試験がすべて通る |
 | **WP-AUTO-09** ss の口の版 2 | §2.4（後片付けの待ち方・理由 2 つ）を状態機械と偽の ss に入れる | 03 | 偽の ss 相手に、後片付けの上限が長い依頼でも止まらず、`camera_pose_unknown` で一時停止して「走行」で戻る |
 
 **05 は hve が実機に入れたと知らせるまで着手しない。**01〜04・06 は今から進められる（06 は 01 のあと）。**01 が取り込む th の型は、th の作業ブランチ `feat/era3-measure` にある**（2026-11-11 に型だけ先に入れてもらった。[Spec-open.md](../spec/Spec-open.md) §1.2。th の `main` へのマージは確認期の試験のあと）。**`../th-system` の作業ツリーの今のブランチに頼らず、コミット（`a33dd9a`）を固定して取り込む**（th は確認期の試験と測定期の作業でブランチを切り替えるので、作業ツリーの中身は時によって変わる）。

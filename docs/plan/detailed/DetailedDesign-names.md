@@ -58,7 +58,7 @@
 | `FakeThNode` | ノード `fake_th` のクラス（`fk_sim.fake_th`）。WP-AUTO-01 では `FakeTh` と名付けていたが、偽の口とぶつかるので改める（2026-11-11） |
 | `PanelWorker` | 自律測定の盤前の作業（5 点測定）の状態機械（`fk_auto.panel_work`。ROS なし。`ArmPort` を実装する。2026-12-09。[-panel.md](DetailedDesign-panel.md)）。純関数は `panel_points`・`point_stand`・`panel_raise_mm`（`fk_auto.core`） |
 | `RosSsPort` | ss の口の ROS 2 の実装（`fk_auto.ros_ss`。2026-11-18 WP-AUTO-06。[-auto.md](DetailedDesign-auto.md) §2.5） |
-| `SS_INTERFACE_VERSION` | 取り込んだ ss の型の版（`"3"`）。`/ss/locate/status` の版と比べる。`fk_ws/ss_ref` を進めるときに一緒に見直す |
+| `SS_INTERFACE_VERSION` | 取り込んだ ss の型の版（`"6"`）。`/ss/locate/status` の版と比べる。`fk_ws/ss_ref` を進めるときに一緒に見直す |
 | `FakeSsNode` | ノード `fake_ss` のクラス（`fk_sim.fake_ss`。ss の口を ROS 2 で真似る。振る舞いは `fk_auto.fakes.FakeSs`） |
 | `RosThPort` | th の口の ROS 2 の実装（`fk_auto.auto_runner` に置く。rclpy を使うので `ports.py` に置かない。2026-11-11） |
 | `to_map`・`front_edge`・`is_confident`・`group_rows`・`order_panels`・`stand_pose`・`stand_blocked`・`ss_result_valid`・`can_run`・`classify_skip`・`classify_halt`・`gate`・`drive_watch` | 純関数（[-auto.md](DetailedDesign-auto.md) §3・§4） |
@@ -198,6 +198,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `lug_match_width_m` | m | 0.1 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の対の間隔の差） |
 | `lug_front_inset_m` | m | 0.135 | 2026-12-13 ユーザー（金具の座の中心は盤の前面〈背面〉から 135 mm。[-auto.md](DetailedDesign-auto.md) §2.9 段 4・段 5。それまでは前と横を 1 つの値 0.1 で兼ねていた） |
 | `lug_side_inset_m` | m | 0.025 | 2026-12-13 ユーザー（金具の座の中心は隣の盤〈盤の横の縁〉から 25 mm。§2.9 段 4 の幅） |
+| `top_height_default_m` | m | 2.35 | 2026-12-31 ユーザー決定（それまでコードに直に書いていた値を設定に出した。天面の高さ。金具の高さが読めない盤と、ss への依頼〈口の版 6〉に使う。**0 より大きく 2.9 以下**。外れていれば起動しない: 低い値だと腕を上げる高さが足りなくなり、ss は 2.9 m を超える依頼を拒否するため） |
 | `lug_inside_check_m` | m | 0.2 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。盤でない物を除くとき、対の内側の地図を見る距離） |
 | `lug_ring_above_top_m` | m | 0.04 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。リングの中心の天面からの高さ） |
 | `panel_depth_min_m` | m | 0.5 | 暫定（2026-12-02。[-auto.md](DetailedDesign-auto.md) §2.9。現場を再現した sim の値を丸めて置いた。手前と奥の金具の線の距離の下限） |
@@ -268,7 +269,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `fk_ws/docker-compose.yml` | サービス・コンテナ `fk_robot`（`network_mode: host`・`ROS_DOMAIN_ID=10`・FastDDS は UDP だけ） | 入れる |
 | `fk_ws/th_ref` | 取り込む th のコミット（全桁 1 行。いまは th `feat/era3-measure` の `a33dd9a`） | 入れる |
 | `fk_ws/scripts/import_th.sh` | ホストで回す。`fk_ws/th_ref` のコミットから th の型と UDP プロファイルを `git archive` で取り出す（th の場所の既定は `../th-system`） | 入れる |
-| `fk_ws/ss_ref` | 取り込む ss のコミット（全桁 1 行。いまは ss `main` の `fa2593c`。版 3）。2026-11-18 | 入れる |
+| `fk_ws/ss_ref` | 取り込む ss のコミット（全桁 1 行。いまは ss `main` の `19ae81e`。版 6）。2026-12-31 | 入れる |
 | `fk_ws/scripts/import_ss.sh` | ホストで回す。`fk_ws/ss_ref` のコミットから ss の型を `git archive` で取り出す（ss の場所の既定は `../ss-system`、環境変数 `SS_REPO`） | 入れる |
 | `fk_ws/src/ss_msgs/` | 取り込み先（ss の型） | **入れない**（`.gitignore`） |
 | `fk_ws/ss_import/` | 取り出したコミット `ss_ref`（`fk_ws/ss_ref` と合っているかを `test.sh` が見る） | **入れない**（`.gitignore`） |

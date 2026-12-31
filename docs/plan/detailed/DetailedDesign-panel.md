@@ -110,7 +110,7 @@
 
 `raise_mm = 天面の高さ ＋ panel_cover_height_mm ＋ panel_raise_margin_mm − arm_bottom_at_lift_bottom_mm`（昇降機の下端からの位置。`goto` の `target_mm`）。
 
-- 天面の高さは盤の `top_height_m`（0 なら `TOP_HEIGHT_DEFAULT_M`）。
+- 天面の高さは盤の `top_height_m`（0 なら設定 `top_height_default_m`）。
 - `arm_bottom_at_lift_bottom_mm` は**昇降機が下端にあるときの、起こした腕の下端の床からの高さ**。腕の取り付けが決まっていないので仮の値（§5）。
 - `raise_mm` が `witness_raise_height_max_mm` を越えたら、その盤は `SKIPPED`・`arm_space_blocked`（十分に上げられないときは旋回しない。spec §1）。
 - 腕を起こしたあとの旋回・並進の関門（§4）は、昇降機の高さが `raise_mm − witness_height_tol_mm` 以上を求める。
