@@ -57,3 +57,7 @@ firmware/arm/.pio/
 firmware/arm_motor_check/.pio/
 firmware/arm/include/secrets.h
 firmware/arm/src/web_assets.h
+
+# 先端のカメラの試し撮りのファーム
+firmware/tipcam/.pio/
+firmware/tipcam/include/secrets.h
