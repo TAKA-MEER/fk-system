@@ -294,6 +294,7 @@ th 側の名前（`/measure/*`・`/map`・`/ui/active_screen`・`/safety/estop_u
 | `fk_ws/src/fk_auto/fk_auto/ws_arm.py` | 腕の制御器の口の本物 `WsArmPort`（`/ws/pc`。2026-12-06） | 入れる |
 | `fk_ws/src/fk_auto/fk_auto/witness_web/` | 仮の画面（`auto_runner` が `fk_web_port` で配信。2026-12-06。`fk_web` ができたら置き換える） | 入れる |
 | `firmware/arm/` | **アームの制御器のファーム**（2026-12-04。PlatformIO。中身は [-arm.md](DetailedDesign-arm.md) §7。判定は `lib/arm_core/`、値の名前は `ARM_*`（同 §8）） | 入れる（`include/secrets.h` と `.pio/` は入れない） |
+| `firmware/tipcam/` | **先端のカメラの試し撮りのファーム**（2026-12-31。PlatformIO。[-tipcam.md](DetailedDesign-tipcam.md)。判定は `lib/tipcam_core/`、値の名前は `TIPCAM_*`、env は `tipcam`・`native`。`include/secrets.h` と `.pio/` は入れない） | 入れる |
 | `docs/plan/detailed/mockup/index.html` | 画面のモックアップ（見た目の正。th の CSS を `th_ref` のコミットから写してある。写しはここだけ） | 入れる |
 | `fk_ws/src/fk_sim/launch/sim.launch.py` | **案**。試験用の起動（`auto_runner_sim`・`fake_th`・rosbridge 2 本・画面の配信を試験用のポートで。[-web.md](DetailedDesign-web.md) §1.4） | 入れる |
 | 画面の試験の様子の差し込み | **案**。Playwright の試験で `window.__fkTestState` に様子を入れると、rosbridge につながずに描く（th の `__thTestState` と同じ形） | — |

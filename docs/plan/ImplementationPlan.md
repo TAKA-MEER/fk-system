@@ -304,6 +304,8 @@ th-system では 14 回マージしたのに計画書に反映されたのは 1 
 | 11 | **腕を起こす・格納する前と間の警告の音**（2026-12-10 ユーザー決定。[Spec-arm.md](spec/Spec-arm.md) §7）: アームの制御器のファームが、ドラムを動かす 2 秒前からラズパイ（th）の UDP 8767 へ送り続け、返事が無い・鳴っていないことを腕の画面（つながっていれば本システム）に出す。口の形は th `DetailedDesign-names.md` §6.2 の末尾。詳細設計は [DetailedDesign-arm.md](detailed/DetailedDesign-arm.md) §16（`WP-ARM-11`）。昇降機の側は hve（hve `WP-LIFT-25`。hve `DetailedDesign-warn.md`）。**合わせて入れること**: (a) ドラムの「決めた時間のうちに動き終わらない」「回しているのに角度が変わらない」は、鳴らしている 2 秒の後から数える。(b) 昇降機は 2 秒待たずにすぐ動き出す（hve `b9790c5` で取り消し。前に足した「`warn.phase: preroll` も動いているとみなす」直しは要らない） | **配線済み・実機未確認**（`WP-ARM-11`。2026-12-10 マージ `cfe1730`。hve の昇降機も同日マージ〈hve `76e3c85`〉。th のラズパイの実機に受け口が入った〈2026-12-10。th `a389dd9f`〉。残りは腕の ESP32 に書いて実機で確かめる） |
 | 12 | **先端の向きを `ARM_TIP_DIR_DOWN` で反転できるようにする**（2026-12-15 に見つけた）: 測定の流れ（`measure_machine.cpp`）が「下げると歩数が増える」前提で、`-1` にすると歩数の上限（当たらず）・`tip_clear`・上げ戻しの量の符号が逆になる。いまは `+1` のまま実機で正しい向きなので急がない。直すまで `-1` にしない（向きはピンの並びで直す） | 未着手 |
 | 13 | **四隅の狙いを内側 150 mm にする**（2026-12-28 ユーザー決定。[Spec.md](spec/Spec.md) §1.3。ss-system に求める精度を緩めたのと対）: `WP-PANEL-17`（[DetailedDesign-panel.md](detailed/DetailedDesign-panel.md) §8）。`corner_inset_m` を 0.15 にする | **配線済み・実機未確認**（2026-12-28 マージ `9effd6c`。codex 約 3 分。試験は実装管理担当が回し、格納へ向く旋回の期待値の直し漏れと、盤前の作業の `needs_back` を縛る試験を足した。sim の一式では回していない） |
+| 14 | **先端のカメラの試し撮り**（2026-12-31 ユーザー決定。[Spec-arm.md](spec/Spec-arm.md) §9）: `WP-TIPCAM-01`（[DetailedDesign-tipcam.md](detailed/DetailedDesign-tipcam.md)）→ カメラが手元に届いたら模擬盤で試し撮り（[試験項目.md](../試験項目.md)）→ 見分けられれば、担当・つなぎ・腕への取り付けを決める（`FK-V8`） | 着手（2026-12-31） |
+| 15 | **ss への依頼に寸法 2 つと天面の高さを載せる**（2026-12-31 ユーザー決定。[Spec-open.md](spec/Spec-open.md) §1.2）: 天面の高さの既定 2.35 m（`core.TOP_HEIGHT_DEFAULT_M`）を設定に出し、`lug_front_inset_m`・`lug_side_inset_m` と一緒に依頼へ載せる | ss の口の版 6 待ち |
 
 ## 7. 関連文書
 
