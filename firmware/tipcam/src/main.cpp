@@ -135,7 +135,7 @@ document.getElementById('save').addEventListener('click', () => {
 });
 
 document.getElementById('nat').addEventListener('change', (e) => {
-  img.className = e.target.checked ? 'natural' : '';
+  img.classList.toggle('natural', e.target.checked);
 });
 
 document.getElementById('cont').addEventListener('change', (e) => {
@@ -154,21 +154,27 @@ function loopCont() {
   });
 }
 
+// カメラで効いている値（設定の成功と /status から）。失敗したら選択をこれへ戻す
+const applied = {framesize: 'uxga', quality: '10'};
+let pendingControl = 0;
+
 async function postControl(param, value, selectEl) {
-  const prev = selectEl.value;
+  pendingControl++;
   try {
     const res = await enqueue(() => fetch('/control?' + param + '=' + encodeURIComponent(value)));
     if (!res.ok) {
-      selectEl.value = prev;
+      selectEl.value = applied[param];
       msg.style.color = '#ff6b6b';
       setMsg('設定失敗（' + res.status + '）');
     } else {
-      msg.style.color = '';
+      applied[param] = value;
     }
   } catch (e) {
-    selectEl.value = prev;
+    selectEl.value = applied[param];
     msg.style.color = '#ff6b6b';
     setMsg('設定失敗（通信エラー）');
+  } finally {
+    pendingControl--;
   }
 }
 
@@ -190,6 +196,14 @@ async function pollStatus() {
   try {
     const res = await fetch('/status');
     const j = await res.json();
+    if (pendingControl === 0) {
+      applied.framesize = j.framesize;
+      applied.quality = String(j.quality);
+      const fs = document.getElementById('fs');
+      const q = document.getElementById('q');
+      if (document.activeElement !== fs) fs.value = applied.framesize;
+      if (document.activeElement !== q) q.value = applied.quality;
+    }
     document.getElementById('state').textContent =
       '状態: ' + JSON.stringify(j);
   } catch (e) {
