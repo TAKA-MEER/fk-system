@@ -357,7 +357,7 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
     port._client = client
-    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
     assert rid
     port.cancel(rid)                     # まだ受けてもらっていない
     assert not client.handle.cancelled
@@ -397,7 +397,7 @@ def _port_with_result(result):
         return f
     client.send_goal_async = send
     port._client = client
-    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
     assert rid
     # 受け付けの返事が届く（_on_goal_sent → get_result_async の callback が登録される）
     port._on_goal_sent(rid, _CompletedFuture(handle))
