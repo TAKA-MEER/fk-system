@@ -176,7 +176,8 @@ class SsPort(ABC):
 
     @abstractmethod
     def request(self, azimuth_from_rad: float, azimuth_span_rad: float, max_distance_m: float,
-                time_limit_s: float) -> Optional[str]:
+                time_limit_s: float, top_height_m: float, lug_front_inset_m: float,
+                lug_side_inset_m: float) -> Optional[str]:
         """依頼を出す。受け付けられなければ None（ss が拒否した）。受けたら依頼の ID。"""
 
     @abstractmethod

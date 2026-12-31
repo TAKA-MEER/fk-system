@@ -1,5 +1,7 @@
 """WP-AUTO-12 純関数（lug_to_map・merge_lugs・estimate_panels）の試験。"""
+import dataclasses
 import math
+import pytest
 
 from fk_auto import core
 from fk_auto.core import (Grid, LedgerLug, MapLug, Params, Panel, Pose, SsLug, estimate_panels,
@@ -527,7 +529,37 @@ def test_estimate_height_from_lug_ring():
 
 def test_estimate_height_default_without_ring_height():
     panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], P)
-    assert panels[0].top_height_m == core.TOP_HEIGHT_DEFAULT_M
+    assert panels[0].top_height_m == P.top_height_default_m
+
+
+def test_estimate_height_default_with_custom_top_height_default_m():
+    # top_height_default_m を変えると、リング高さがないときの既定の高さが変わる
+    p2 = dataclasses.replace(P, top_height_default_m=2.2)
+    for lugs, measured in ((FRONT_LUGS, False), (FRONT_LUGS + BACK_LUGS, True)):
+        panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], p2)
+        assert panels[0].depth_measured is measured
+        assert panels[0].top_height_m == 2.2
+
+
+def test_top_height_default_m_validation():
+    # 有限・0 より大きい・2.9 以下でなければ ValueError
+    for bad in (0.0, -2.35, float("nan"), float("inf"), 2.91):
+        with pytest.raises(ValueError, match="top_height_default_m"):
+            Params(top_height_default_m=bad)
+    # 2.9 は通り、2.35 は通り
+    assert Params(top_height_default_m=2.9).top_height_default_m == 2.9
+    assert Params().top_height_default_m == 2.35
+
+
+def test_top_height_default_m_matches_params_yaml():
+    # params.yaml と Params の既定値が一致する
+    import os
+    here = os.path.dirname(__file__)
+    yml = os.path.join(here, "..", "..", "fk_bringup", "config", "params.yaml")
+    with open(yml, encoding="utf-8") as f:
+        text = f.read()
+    assert "    top_height_default_m: 2.35\n" in text
+    assert Params().top_height_default_m == 2.35
 
 
 # ---------------------------------------------------------------------------

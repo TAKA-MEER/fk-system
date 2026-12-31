@@ -222,6 +222,12 @@ def test_panel_raise_mm():
     assert core.panel_raise_mm(_panel(top=0.5)) == pytest.approx(-1010.0)
 
 
+def test_panel_raise_mm_top_zero_uses_custom_default():
+    # top_height_m=0 のとき top_height_default_m を使う（2.2 → 2200+150+40-1700=690）
+    p = core.Params(top_height_default_m=2.2)
+    assert core.panel_raise_mm(_panel(top=0.0), params=p) == pytest.approx(690.0)
+
+
 def test_panel_raise_margin_default_and_params_yaml():
     # 既定値と params.yaml が同じ 40.0（本番の設定の値を縛る）
     assert core.Params().panel_raise_margin_mm == 40.0

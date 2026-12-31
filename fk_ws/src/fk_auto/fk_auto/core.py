@@ -106,6 +106,7 @@ class Params:
     lug_match_width_m: float = 0.1
     lug_front_inset_m: float = 0.135
     lug_side_inset_m: float = 0.025
+    top_height_default_m: float = 2.35
     lug_inside_check_m: float = 0.2
     lug_ring_above_top_m: float = 0.04
     panel_depth_min_m: float = 0.5
@@ -156,6 +157,12 @@ class Params:
     panel_lift_stale_retry_max: int = 2   # 天井の値の一時の読み失敗（CEILING_STALE）で LIFT_UP を出し直す回数（1 盤）
     panel_clear_retry_ms: float = 3000.0  # 腕の範囲の問い合わせの答えを待つ間。越えたら新しい id で出し直す（WP-PANEL-12）
 
+    def __post_init__(self):
+        # 低いと盤前で腕を上げる高さが足りなくなる。2.9 超は ss が依頼を拒否する
+        v = self.top_height_default_m
+        if not math.isfinite(v) or v <= 0.0 or v > 2.9:
+            raise ValueError(f"top_height_default_m={v}: 有限・0 より大きい・2.9 以下でなければならない")
+
 
 # ---------------------------------------------------------------------------
 # 入力の型
@@ -201,10 +208,6 @@ class Panel:
     depth_measured: bool = True   # 奥行きを測れたか（配置図の盤前の作業が読む。DetailedDesign-auto.md §2.5）
     lugs: int = 0                # 結べた吊り金具の数（§2.9 の道では台帳の金具。ss の矩形の道では ss が使った数）
     top_height_m: float = 0.0    # 天面の高さ（§2.9 の道では金具の高さから。ss の矩形の道では runner が置く）
-
-
-# ss の盤の高さの既定（§2.9 の「ss の盤の高さの既定と同じ値」。偽物の置き方 fakes.facing_ss_rect と同じ 2.35）
-TOP_HEIGHT_DEFAULT_M = 2.35
 
 
 @dataclass(frozen=True)
@@ -666,7 +669,7 @@ def point_stand(s_p: float, t_p: float, arm_reach_m: float,
 def panel_raise_mm(panel: Panel, params: Optional[Params] = None) -> float:
     """「十分に上げる」高さ（§3。昇降機の下端からの位置）。"""
     p = params or Params()
-    top_m = panel.top_height_m if panel.top_height_m else TOP_HEIGHT_DEFAULT_M
+    top_m = panel.top_height_m if panel.top_height_m else p.top_height_default_m
     return (top_m * 1000.0 + p.panel_cover_height_mm + p.panel_raise_margin_mm
             - p.arm_bottom_at_lift_bottom_mm)
 
@@ -1762,7 +1765,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             cy = cand["front"][1] - (depth / 2.0) * oy
             measured, n_lugs = True, nlugs
             hh = _median(heights)
-            height = (hh - p.lug_ring_above_top_m) if hh is not None else TOP_HEIGHT_DEFAULT_M
+            height = (hh - p.lug_ring_above_top_m) if hh is not None else p.top_height_default_m
             panels.append(Panel("", cx, cy, cand["outward"], depth / 2.0, width,
                                 measured, n_lugs, height))
             rects.append((cx, cy, cand["outward"], width, depth, len(panels) - 1))
@@ -1773,7 +1776,7 @@ def estimate_panels(ledger: Sequence[LedgerLug], grid: Grid, prev_panels: Sequen
             cx = cand["front"][0] - (depth / 2.0) * ox
             cy = cand["front"][1] - (depth / 2.0) * oy
             hh = _median(heights)
-            height = (hh - p.lug_ring_above_top_m) if hh is not None else TOP_HEIGHT_DEFAULT_M
+            height = (hh - p.lug_ring_above_top_m) if hh is not None else p.top_height_default_m
             panels.append(Panel("", cx, cy, cand["outward"], depth / 2.0, width,
                                 False, 2, height))
             rects.append((cx, cy, cand["outward"], width, depth, len(panels) - 1))

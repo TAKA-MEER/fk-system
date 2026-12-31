@@ -1,4 +1,4 @@
-"""ss の口の本物 RosSsPort（DetailedDesign-auto.md §2.5。ss の口の版 5）。
+"""ss の口の本物 RosSsPort（DetailedDesign-auto.md §2.5。ss の口の版 6）。
 
 名前と形は ss DetailedDesign-names.md §3・§9a のものだけを使う:
 - 状態 /ss/locate/status (ss_msgs/LocatorStatus。reliable・transient_local・depth 1)
@@ -23,7 +23,7 @@ from fk_auto.ports import SsCleanup, SsPort, SsResult
 from ss_msgs.action import LocatePanels
 from ss_msgs.msg import CleanupDone, LocatorStatus
 
-SS_INTERFACE_VERSION = "5"
+SS_INTERFACE_VERSION = "6"
 STATUS_TOPIC = '/ss/locate/status'
 CLEANUP_TOPIC = '/ss/locate/cleanup_done'
 ACTION_NAME = '/ss/locate/panels'
@@ -53,7 +53,7 @@ def _uuid_hex(m: UUID) -> str:
 class RosSsPort(SsPort):
     """ss の口。SsPort の形で、ROS 2 のアクションとトピックで話す。
 
-    - status(): 最後に受けた /ss/locate/status。interface_version が "5" でなければ
+    - status(): 最後に受けた /ss/locate/status。interface_version が "6" でなければ
       状態は読めない (state None) とする。
     - request(): 最後の状態が IDLE でない・サーバーが見えなければ None。出すときは
       goal の UUID を自分で作ってその 16 進を返す。goal が拒否された・送れなかった
@@ -94,7 +94,8 @@ class RosSsPort(SsPort):
             return core.SsStatus(read_ms=self._status_ms, state=None)
         return core.SsStatus(read_ms=self._status_ms, state=self._phase)
 
-    def request(self, azimuth_from_rad, azimuth_span_rad, max_distance_m, time_limit_s):
+    def request(self, azimuth_from_rad, azimuth_span_rad, max_distance_m, time_limit_s,
+                top_height_m, lug_front_inset_m, lug_side_inset_m):
         st = self.status()
         if st is None or st.state != 'IDLE':
             return None                     # 最後の状態が IDLE でない（読めないのを含む）
@@ -107,6 +108,9 @@ class RosSsPort(SsPort):
         goal.azimuth_span_rad = float(azimuth_span_rad)
         goal.max_distance_m = float(max_distance_m)
         goal.time_limit_s = float(time_limit_s)
+        goal.top_height_m = float(top_height_m)
+        goal.lug_front_inset_m = float(lug_front_inset_m)
+        goal.lug_side_inset_m = float(lug_side_inset_m)
         self._issued.add(request_id)
         try:
             fut = self._client.send_goal_async(goal, goal_uuid=_uuid_msg(goal_uuid))

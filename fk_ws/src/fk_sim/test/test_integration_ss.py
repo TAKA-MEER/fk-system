@@ -42,7 +42,7 @@ def ids_of(h):
 class SsHarness:
     """auto_runner (ros_ss=True) と fake_th と fake_ss を別スレッドで回し、probe で見る。"""
 
-    def __init__(self, ss_version='5', survey_depth=0.6, recheck_depth=None,
+    def __init__(self, ss_version='6', survey_depth=0.6, recheck_depth=None,
                  recheck_measured=True, reject=False, result_delay_ms=200,
                  cleanup_delay_ms=200, fake_params=None, panels=None, runner_params=None):
         self.errors = []
@@ -213,9 +213,9 @@ def test_foreign_cleanup_done_does_not_finish_the_request(make_ss_harness):
     assert len(ids_of(h)) == 1
 
 
-@pytest.mark.parametrize('ver', ['4', '3'])
-def test_ss_version_not_5_does_not_send_the_request(make_ss_harness, ver):
-    """fake_ss の版が "5" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
+@pytest.mark.parametrize('ver', ['5', '4'])
+def test_ss_version_not_6_does_not_send_the_request(make_ss_harness, ver):
+    """fake_ss の版が "6" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
     h = make_ss_harness(ss_version=ver)
     h.enter_auto()
     begin(h)
@@ -260,8 +260,9 @@ def test_ros_ss_port_itself_discards_foreign_cleanup(make_ss_harness):
     t.start()
     try:
         assert wait_until(lambda: port.status().state == 'IDLE', LONG_S), port.status()
-        rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+        rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
         assert rid and len(rid) == 32
+        assert wait_until(lambda: len(h.ssnode.fake.requests) == 1, LONG_S)
         h.publish_foreign_cleanup()
         time.sleep(0.5)
         assert port.poll_cleanups() == []       # 他人の完了は溜めない
@@ -273,6 +274,18 @@ def test_ros_ss_port_itself_discards_foreign_cleanup(make_ss_harness):
         t.join(timeout=2.0)
         ex.shutdown()
         node.destroy_node()
+
+
+def test_request_carries_panel_dimensions_over_ros(make_ss_harness):
+    """版 6: 設定の天面の高さと縁の寸法が、auto_runner の設定から ROS の依頼まで取り違えずに届く。"""
+    h = make_ss_harness(runner_params=dict(top_height_default_m=2.2, lug_front_inset_m=0.2,
+                                           lug_side_inset_m=0.04))
+    h.enter_auto()
+    begin(h)
+    assert wait_until(lambda: len(h.ssnode.fake.requests) >= 1, LONG_S), h.state
+    rec = h.ssnode.fake.requests[0]
+    assert (rec.top_height_m, rec.lug_front_inset_m, rec.lug_side_inset_m) == \
+        pytest.approx((2.2, 0.2, 0.04))
 
 
 def test_survey_finish_cancels_ss_and_cleanup_arrives(make_ss_harness):
@@ -339,12 +352,12 @@ def test_ros_ss_port_cancels_when_goal_accepted_after_cancel_request():
     """受けてもらう前に cancel() し、そのあと受けてもらったら cancel_goal_async が呼ばれること。"""
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)     # 偽の future・handle で十分なのでノードを作らない
-    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '6', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
     port._client = client
-    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
     assert rid
     port.cancel(rid)                     # まだ受けてもらっていない
     assert not client.handle.cancelled
@@ -371,7 +384,7 @@ class _FakeResultHandle(_FakeHandle):
 def _port_with_result(result):
     from fk_auto.ros_ss import RosSsPort
     port = object.__new__(RosSsPort)
-    port._version, port._phase, port._status_ms = '5', 'IDLE', 12345.0
+    port._version, port._phase, port._status_ms = '6', 'IDLE', 12345.0
     port._results, port._cleanups = [], []
     port._issued, port._handles, port._pending_cancel = set(), {}, set()
     client = _FakeClient()
@@ -384,7 +397,7 @@ def _port_with_result(result):
         return f
     client.send_goal_async = send
     port._client = client
-    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0)
+    rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
     assert rid
     # 受け付けの返事が届く（_on_goal_sent → get_result_async の callback が登録される）
     port._on_goal_sent(rid, _CompletedFuture(handle))
@@ -437,9 +450,9 @@ def test_ros_ss_port_maps_lug_point_to_ss_lug_height_only_when_measured():
 
 
 def test_ros_ss_port_maps_ring_yaw_only_when_known():
-    """版 5: ring_yaw_known が真なら向きとばらつきを詰め、偽なら None（値が入っていても）。"""
+    """版 6: ring_yaw_known が真なら向きとばらつきを詰め、偽なら None（値が入っていても）。"""
     from fk_auto.ros_ss import SS_INTERFACE_VERSION
-    assert SS_INTERFACE_VERSION == "5"
+    assert SS_INTERFACE_VERSION == "6"
     result = _lug_result('completed', [
         _lug(1.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=True, ring_yaw_std_deg=3.0),
         _lug(2.0, 0.5, ring_yaw_rad=0.7, ring_yaw_known=False, ring_yaw_std_deg=3.0)])

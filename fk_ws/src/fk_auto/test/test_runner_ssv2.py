@@ -33,19 +33,19 @@ def test_deadline_falls_back_to_fixed_timeout_from_wait_start(res_ms, limit):
 
 def test_fake_ss_puts_cleanup_limit_in_results():
     ss = FakeSs(cleanup_delay_ms=3000, default=SsResponse("completed"))
-    ss.request(0, 1, 0, 10)
+    ss.request(0, 1, 0, 10, 2.35, 0.135, 0.025)
     ss.advance(1000)
     assert ss.poll_results()[0].cleanup_limit_s == pytest.approx(3.0)     # 既定は遅れ / 1000
     ss2 = FakeSs(default=SsResponse("completed", cleanup_limit_s=100.0))
-    ss2.request(0, 1, 0, 10)
+    ss2.request(0, 1, 0, 10, 2.35, 0.135, 0.025)
     ss2.advance(1000)
     assert ss2.poll_results()[0].cleanup_limit_s == 100.0
     ss3 = FakeSs(default=SsResponse("human_override", cleanup_limit_s=100.0))
-    ss3.request(0, 1, 0, 10)
+    ss3.request(0, 1, 0, 10, 2.35, 0.135, 0.025)
     ss3.advance(1000)
     assert ss3.poll_results()[0].cleanup_limit_s == 0.0
     ss4 = FakeSs(cleanup_delay_ms=2000, default=SsResponse("completed"))
-    rid = ss4.request(0, 1, 0, 10)
+    rid = ss4.request(0, 1, 0, 10, 2.35, 0.135, 0.025)
     ss4.cancel(rid)
     ss4.advance(100)
     r = ss4.poll_results()[0]

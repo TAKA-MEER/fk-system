@@ -1,4 +1,5 @@
 """WP-AUTO-12 状態機械（§2.9）。金具の台帳で回す。"""
+import dataclasses
 import math
 
 from fk_auto.core import Grid, Params
@@ -23,8 +24,9 @@ def make_grid(rects=((2.0, -0.6, 4.0, 0.6),)):
     return Grid(res, ox, oy, w, h, data)
 
 
-def lug_world(hide_back=True, with_height=True, max_distance_m=None, false_lugs=()):
-    w = World([], params=LUG_PARAMS)
+def lug_world(hide_back=True, with_height=True, max_distance_m=None, false_lugs=(),
+              params=LUG_PARAMS):
+    w = World([], params=params)
     w.th.model.grid = make_grid()
     w.ss.responder = scene_lug_responder(w.pose, PANEL, hide_back=hide_back,
                                          with_height=with_height, max_distance_m=max_distance_m,
@@ -319,3 +321,17 @@ def test_survey_without_height_still_builds_layout():
     layout = w.runner.get_layout()
     assert len(layout.panels) == 1
     assert layout.panels[0].top_height_m == 2.35
+
+
+def test_ss_request_records_non_default_top_height_and_insets():
+    # ss の依頼に top_height_m・lug_front_inset_m・lug_side_inset_m が載る
+    # 3 つとも既定でない値にして、設定から来ることと取り違えが無いことを縛る
+    w = lug_world(hide_back=True, with_height=False,
+                  params=dataclasses.replace(LUG_PARAMS, top_height_default_m=2.2,
+                                             lug_front_inset_m=0.2, lug_side_inset_m=0.04))
+    w.to_select()
+    assert len(w.ss.requests) == 1
+    rec = w.ss.requests[0]
+    assert rec.top_height_m == 2.2
+    assert rec.lug_front_inset_m == 0.2
+    assert rec.lug_side_inset_m == 0.04

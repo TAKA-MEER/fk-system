@@ -1068,6 +1068,9 @@ class SsRequestRecord:
     max_distance_m: float
     time_limit_s: float
     at_ms: float
+    top_height_m: float = 0.0
+    lug_front_inset_m: float = 0.0
+    lug_side_inset_m: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1146,13 +1149,15 @@ class FakeSs(SsPort):
         state = "RUNNING" if (self.external_busy and self._state == "IDLE") else self._state
         return core.SsStatus(read_ms=self._status_ms, state=state)
 
-    def request(self, azimuth_from_rad, azimuth_span_rad, max_distance_m, time_limit_s):
+    def request(self, azimuth_from_rad, azimuth_span_rad, max_distance_m, time_limit_s,
+                top_height_m, lug_front_inset_m, lug_side_inset_m):
         if self.reject_requests or self._state != "IDLE" or self.external_busy:
             return None
         self._seq += 1
         rid = f"s{self._seq}"
         rec = SsRequestRecord(rid, azimuth_from_rad, azimuth_span_rad, max_distance_m,
-                              time_limit_s, self._now)
+                              time_limit_s, self._now, top_height_m, lug_front_inset_m,
+                              lug_side_inset_m)
         self.requests.append(rec)
         if self.responses:
             resp = self.responses.popleft()
