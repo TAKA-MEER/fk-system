@@ -158,6 +158,7 @@ class Params:
     panel_clear_retry_ms: float = 3000.0  # 腕の範囲の問い合わせの答えを待つ間。越えたら新しい id で出し直す（WP-PANEL-12）
 
     def __post_init__(self):
+        # 低いと盤前で腕を上げる高さが足りなくなる。2.9 超は ss が依頼を拒否する
         v = self.top_height_default_m
         if not math.isfinite(v) or v <= 0.0 or v > 2.9:
             raise ValueError(f"top_height_default_m={v}: 有限・0 より大きい・2.9 以下でなければならない")

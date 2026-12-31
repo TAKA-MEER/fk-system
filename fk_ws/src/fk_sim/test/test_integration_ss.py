@@ -42,7 +42,7 @@ def ids_of(h):
 class SsHarness:
     """auto_runner (ros_ss=True) と fake_th と fake_ss を別スレッドで回し、probe で見る。"""
 
-    def __init__(self, ss_version='5', survey_depth=0.6, recheck_depth=None,
+    def __init__(self, ss_version='6', survey_depth=0.6, recheck_depth=None,
                  recheck_measured=True, reject=False, result_delay_ms=200,
                  cleanup_delay_ms=200, fake_params=None, panels=None, runner_params=None):
         self.errors = []
@@ -213,7 +213,7 @@ def test_foreign_cleanup_done_does_not_finish_the_request(make_ss_harness):
     assert len(ids_of(h)) == 1
 
 
-@pytest.mark.parametrize('ver', ['4', '3'])
+@pytest.mark.parametrize('ver', ['5', '4'])
 def test_ss_version_not_6_does_not_send_the_request(make_ss_harness, ver):
     """fake_ss の版が "6" でない → 依頼を出さない（gate_reason が state_unreadable）。"""
     h = make_ss_harness(ss_version=ver)
@@ -262,6 +262,7 @@ def test_ros_ss_port_itself_discards_foreign_cleanup(make_ss_harness):
         assert wait_until(lambda: port.status().state == 'IDLE', LONG_S), port.status()
         rid = port.request(-math.pi, 2 * math.pi, 0.0, 10.0, 2.35, 0.135, 0.025)
         assert rid and len(rid) == 32
+        assert wait_until(lambda: len(h.ssnode.fake.requests) == 1, LONG_S)
         h.publish_foreign_cleanup()
         time.sleep(0.5)
         assert port.poll_cleanups() == []       # 他人の完了は溜めない
@@ -273,6 +274,18 @@ def test_ros_ss_port_itself_discards_foreign_cleanup(make_ss_harness):
         t.join(timeout=2.0)
         ex.shutdown()
         node.destroy_node()
+
+
+def test_request_carries_panel_dimensions_over_ros(make_ss_harness):
+    """版 6: 設定の天面の高さと縁の寸法が、auto_runner の設定から ROS の依頼まで取り違えずに届く。"""
+    h = make_ss_harness(runner_params=dict(top_height_default_m=2.2, lug_front_inset_m=0.2,
+                                           lug_side_inset_m=0.04))
+    h.enter_auto()
+    begin(h)
+    assert wait_until(lambda: len(h.ssnode.fake.requests) >= 1, LONG_S), h.state
+    rec = h.ssnode.fake.requests[0]
+    assert (rec.top_height_m, rec.lug_front_inset_m, rec.lug_side_inset_m) == \
+        pytest.approx((2.2, 0.2, 0.04))
 
 
 def test_survey_finish_cancels_ss_and_cleanup_arrives(make_ss_harness):

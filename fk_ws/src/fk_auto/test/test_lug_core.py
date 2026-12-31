@@ -535,18 +535,17 @@ def test_estimate_height_default_without_ring_height():
 def test_estimate_height_default_with_custom_top_height_default_m():
     # top_height_default_m を変えると、リング高さがないときの既定の高さが変わる
     p2 = dataclasses.replace(P, top_height_default_m=2.2)
-    panels = estimate_panels(FRONT_LUGS, make_grid(PANEL_OCC), [], p2)
-    assert panels[0].top_height_m == 2.2
+    for lugs, measured in ((FRONT_LUGS, False), (FRONT_LUGS + BACK_LUGS, True)):
+        panels = estimate_panels(lugs, make_grid(PANEL_OCC), [], p2)
+        assert panels[0].depth_measured is measured
+        assert panels[0].top_height_m == 2.2
 
 
 def test_top_height_default_m_validation():
     # 有限・0 より大きい・2.9 以下でなければ ValueError
-    with pytest.raises(ValueError, match="top_height_default_m"):
-        Params(top_height_default_m=0.0)
-    with pytest.raises(ValueError, match="top_height_default_m"):
-        Params(top_height_default_m=float("nan"))
-    with pytest.raises(ValueError, match="top_height_default_m"):
-        Params(top_height_default_m=3.0)
+    for bad in (0.0, -2.35, float("nan"), float("inf"), 2.91):
+        with pytest.raises(ValueError, match="top_height_default_m"):
+            Params(top_height_default_m=bad)
     # 2.9 は通り、2.35 は通り
     assert Params(top_height_default_m=2.9).top_height_default_m == 2.9
     assert Params().top_height_default_m == 2.35
