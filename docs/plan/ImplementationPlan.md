@@ -4,9 +4,8 @@
 
 - 何を作るかは [仕様書](spec/README.md)（正本）と [詳細設計書](detailed/README.md) にある。
   ここはその**順番と進み具合**だけを扱う。
-- 進め方（§2）は th-system の [ImplementationPlan.md](../../../th-system/docs/plan/ImplementationPlan.md) §2 を
-  2026-10-30 時点で写したもの。**以後はこちらが正**で、th-system 側の改定は自動では入らない
-  （th-system が手法の先を行くので、改定に気づいたら取り込む）。
+- 進め方（§2）のうち、TM の各リポジトリで共通の手順は **`dev-process`**（非公開の `TAKA-MEER/dev-process`。`CLAUDE.md`「作業の前に読むもの」）が正本（2027-01-02 に取り込んだ）。
+  §2 には fk-system 固有のことだけを書く。
 
 ---
 
@@ -41,129 +40,37 @@
 
 | # | 原則 | 補足 |
 | --- | --- | --- |
-| 1 | **実装は codex → DeepAI → opencode → Sonnet のサブエージェントの順に投げる**（2026-11-18 ユーザー決定。上が枠切れ・使えないときに次へ）。codex・opencode の窓口は herdr か orca（いま開いている方を使う） | 体数は固定しない。必要なだけ増やす（下記 §2.1） |
+| 1 | **小さな修正は直接直し、それより大きい実装は実装エージェントに投げる**（2027-01-02 ユーザー決定） | 投げる順・体数は §2.1 |
 | 2 | **順番は「段階」ではなく「用途」で決める** | 実際の運用で先に要るもの・安全にかかわる穴から埋める（§6）。段階は作業のまとまりで、実施順ではない（th-system で段階順の原則がデモで破れた経緯から） |
 | 3 | **検証は必ず実装管理担当（人＋Claude）が自分で行う** | **実装エージェントの「テストが緑」報告は信用しない。**下記 §2.2 |
 | 4 | **完成の判定は実行できるコマンドで行う** | 「できたと思う」で先に進まない |
 
-### 2.1 実装エージェントの動かし方（herdr ／ orca ＋ codex ／ opencode）
+### 2.1 実装エージェントの動かし方
 
-**1 作業パケット ＝ 1 ブリーフ ＝ 1 エージェント**。並行数は作業の独立性で決める。
+**手順の正本は `dev-process` の `tm-dispatch`**（投げる順・ブリーフ・orca／herdr の操作・落とし穴）。小さな修正の条件と手順は `tm-small-fix`。fk-system 固有のことだけをここに書く。
 
-**どのエージェントに投げるか**（th-system 2026-10-26 ユーザー決定に揃えた）: **まず codex。利用枠の上限が来たら opencode。**
-**2026-11-18 ユーザー決定: 優先順は codex → DeepAI → opencode → Sonnet のサブエージェント**（上が枠切れ・使えないときに次へ）。**2026-12-04 ユーザー決定: DeepAI が繋がっていない（MCP の接続が切れている）ときは、opencode に落とす前にユーザーに `/mcp` で繋いでもらう**（opencode は最近枠が狭く、作業をしきれない）。
-**DeepAI**（DeepAI Code の無制限の無料モデル `deepai/muse-ember`）の手順はスキル `deepai-code-dispatch`（`deepai_thread_launch` で worktree `~/.deepai-code/worktrees/fk-system/<ブランチ>` を切らせ、`runtimeMode: full-access`）。**worktree がリポジトリの外にできるので、ブリーフは本体の `.briefs/` に置いて絶対パスで渡し、`import_th.sh`・`import_ss.sh` は `TH_REPO`・`SS_REPO` に絶対パスを渡させる。**「対応します」の 1 行だけで止まることがあるので、止まったら同じスレッドへ続きを送る（WP-AUTO-06 で 1 回）。差し戻しも同じスレッドへ送れば文脈を引き継ぐ。
-**Sonnet のサブエージェント**のとき: worktree は実装管理担当が `git worktree add` で th-system と同じ階層（`../fk-system-<パケット>`。`../th-system` を同じ相対パスで引けるように）に切り、ブリーフで場所とブランチを渡す。ブリーフ・一時ファイル・コミット・push の決まりは下の herdr の表と同じ。
-
-| 項目 | codex | opencode |
-| --- | --- | --- |
-| 起動（orca） | `--agent codex` | `--agent opencode` |
-| 指示ファイル | リポジトリ直下の `AGENTS.md`（「`CLAUDE.md` を読め」とだけ書いてある） | `CLAUDE.md` |
-| 利用枠 | ChatGPT の **無料プラン・30 日単位の枠**。**使い切ると約 1 か月戻らない。th-system・hve-system・ss-system と共有** | 無料枠。上限に達すると idle のまま進まなくなる |
-| 枠の確かめ方 | codex の画面で `/status`、または `~/.codex/sessions/` の最新ログの `rate_limits.primary.used_percent` | — |
-| 試用状況 | th-system で orca から通した（2026-10-29。実装 1 回＋差し戻し 2 回、各 2〜4 分で枠を 8% 使った）。fk-system では未使用 | th-system・hve-system で実績あり |
-
-**どちらの中で動いているかは環境変数で見分ける。**
-
-```bash
-env | grep -E '^(TERM_PROGRAM|ORCA_TERMINAL_HANDLE|HERDR_PANE_ID|HERDR_ENV)='
-```
-
-| 見えるもの | いる場所 | 使う手順 |
-| --- | --- | --- |
-| `TERM_PROGRAM=Orca` ／ `ORCA_TERMINAL_HANDLE=term_…` | **orca** | 下の「orca の場合」 |
-| `HERDR_PANE_ID` ／ `HERDR_ENV` | **herdr** | 下の「herdr の場合」。**※変数名は herdr 0.8.2 の実行ファイルから拾ったもので、ペイン内での実在は未確認**（th-system の注記のまま） |
-| どちらも無い | 素の端末 | どちらかのコマンド（`orca status` ／ `herdr status`）が通る方を使う |
-
-#### herdr の場合
-
-```bash
-herdr tab list                                    # ImplementAgent タブの tab_id を確認
-herdr pane split --pane <既存pane> --direction right   # 体を増やすときはペインを分ける
-herdr agent list                                  # pane が agent="opencode" として自動検出されたか確認
-herdr agent rename <pane_id> <name>               # 名前を付ける（start ではなく rename）
-herdr agent prompt <name> "指示書は .briefs/brief-<ID>.md。全文を読み前提誤りを指摘、無ければ最後まで実装"
-herdr agent get <name>                            # agent_status を 10 秒間隔でポーリングして監視
-```
-
-| 項目 | 決まりごと | 理由 |
-| --- | --- | --- |
-| ブリーフの置き場 | **`.briefs/`（リポジトリ内・gitignore 済み）** | リポジトリ外に置くと opencode が「外部ディレクトリアクセス許可」で毎ターン止まる |
-| 一時ファイル | **`.briefs/tmp/`。`/tmp` を使わせない** | 同上。「Allow always」を選んでもターンを跨いで再発する |
-| 既に opencode が動いているペイン | **`agent start` を打たない。`agent rename` だけ**で登録する | `start` はシェルプロンプト待ちを期待するため、動作中のセッションに文字列を打ち込んで壊す |
-| 並行させるとき | **片方を `git worktree` に隔離する** | 同じファイルを 2 体が触ると衝突する。`herdr worktree` が helper を持つ |
-| 監視 | `herdr agent get` のポーリング | `herdr agent wait --until` は状態の遷移を取りこぼす |
-| 承認プロンプト | `herdr agent send-keys <name> Left Left Right Enter` で「Allow always」 | カーソル位置が読めないので左端へ寄せてから 1 つ右 |
-| コミット | **細かく切らせる** | **無料枠・クォータで途中で止まる前提。**opencode は上限に達すると idle のまま進まなくなる |
-| `git push` | **投げない。実装管理担当が検証してから押す** | — |
-
-#### orca の場合
-
-**fk-system はまだ orca に登録していない**（`~/orca/workspaces/` に無い）。最初に投げるときに登録する。
-
-```bash
-orca worktree create --name <n> --no-parent --setup skip --agent codex --json      # worktree 作成と codex 起動を 1 回で（枠切れなら --agent opencode）
-git -C <worktreeのpath> branch -m <git ユーザー名>/<n> <種別>/<主題>     # orca はブランチ名を <git ユーザー名>/<n> にする（th-system 2026-10-29 時点）ので付け替える
-mkdir -p <worktreeのpath>/.briefs/tmp                    # .briefs は gitignore なので新しい worktree には無い。ブリーフもここに置く
-orca terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000 --json   # satisfied:true を確かめてから送る
-orca terminal send --terminal <handle> --text "指示書は .briefs/brief-<ID>.md。…" --enter --json
-orca terminal read --terminal <handle> --limit 60        # 監視。画面に `esc interrupt`（codex は `esc to interrupt`）があれば作業中
-orca worktree rm --worktree id:<repoId>::<path> --force --json   # 片付け。フォルダ・ターミナル・ローカルブランチまで消える
-```
-
-| 項目 | 決まりごと | 理由 |
-| --- | --- | --- |
-| `worktree create` | **`--setup skip` を必ず付ける** | repo 設定のセットアップ hook が `pnpm install`（既定で実行）で、リポジトリ直下に `package.json` が無いと失敗する |
-| worktree の置き場 | `~/orca/workspaces/fk-system/<n>`（リポジトリの外） | — |
-| 投入の確認 | `terminal send` の結果ではなく**画面を読んで**確かめる | opencode は `provider: unsupported` で、ターンが始まったことを orca が証明できない |
-| 監視 | `terminal read` を 30 秒間隔で読むスクリプトを Monitor で回す（`esc (to )?interrupt` が 2 回続けて無ければ停止） | ターン終了の通知が無い。**codex の表示は `esc to interrupt` で、`esc interrupt` では拾えない** |
-| codex の起動直後 | 「Update available」の選択画面で止まることがある。`--text $'\x1b'` で飛ばす（更新はしない） | グローバルの npm パッケージを黙って入れ替えない |
-| codex の権限 | `permissions: YOLO mode` で動き、承認プロンプトは出ない。監視で `permission` を拾うと起動画面のこの行に毎回反応するので拾わない | 範囲はブリーフで縛るしかない |
-| 承認プロンプト（opencode） | `orca terminal send --text "" --enter` で既定の「Allow once」が通る。「Allow always」は `CLAUDE.md`「環境の癖」の手順。中断は `--text $'\x1b'` を 2 回 | worktree 外の読み取り（パスの書き間違い・`/tmp`）で出ることが多い |
-| 片付けの前 | Docker を使ったなら、残した root 所有ファイルを `chown` で戻しておく | root 所有のファイルが残ると `git worktree remove` が Permission denied で失敗する |
-
-ブリーフ・一時ファイル・コミット・`git push` の決まりごとは herdr の表と同じ。
+- **投げる順は `tm-dispatch` のとおり**（codex の使用率で先頭を入れ替える。2027-01-02 ユーザー決定。2026-11-18 の順を改めた）。fk-system では最後の Sonnet のサブエージェントまで使う。
+- **走行の指示・昇降・腕・押し当て・停止・状態遷移・他システムとの通信にかかわるものは「小さな修正」にしない。**
+- ブリーフの「触ってはいけないもの」に、**th-system・hve-system・ss-system のリポジトリ**を必ず入れる。
+- **DeepAI・無料 AI リレー**: worktree がリポジトリの外にできる（DeepAI は `~/.deepai-code/worktrees/fk-system/<ブランチ>`）。ブリーフは本体の `.briefs/` に置いて絶対パスで渡し、`import_th.sh`・`import_ss.sh` には `TH_REPO`・`SS_REPO` を絶対パスで渡させる。DeepAI は「対応します」の 1 行だけで止まることがあるので、同じスレッドへ続きを送る（WP-AUTO-06）。差し戻しも同じスレッドへ送る。
+- **Sonnet のサブエージェント**（`Agent` の `model: sonnet`）: worktree は実装管理担当が `git worktree add` で `../fk-system-<パケット>` に切る（`../th-system` を同じ相対パスで引けるように）。ブリーフで場所とブランチを渡す。
+- worktree に無いものは `.claude/skills/fk-testing/SKILL.md`「worktree」。
+- orca の承認プロンプト・`connected: false`・opencode の質問画面と無料枠の癖は、hve-system [ImplementationPlan.md](../../../hve-system/docs/plan/ImplementationPlan.md) §2.1 にまとまっている（同じ道具なのでここでも起きる）。
 
 ### 2.2 受け入れ検査（実装管理担当がやること）
 
-**実装は信用してよい。テストは絶対に信用しない。**（th-system で、通るだけで何も検出しないテストが繰り返し出てきた）
+**手順の正本は `dev-process` の `tm-accept`。**fk-system では次を足す。
 
-1. 試験（使う道具が決まったら、そのコマンドを `CLAUDE.md`「ビルドとテスト」に書く）を**自分で回す**
-2. **変異チェックを 1〜2 件は自分で再実行する** — 実装ファイルを `sed` で壊し、該当テストが赤くなるか。
-   **Python は毎回 `__pycache__` を消し、`python3 -B -m pytest -p no:cacheprovider` で回す**（同じ秒の中で同じ長さに書き換えて戻すと古い `.pyc` が使われ、赤・緑が入れ替わる。th-system 2026-10-29）。
-   エージェント自身の変異は純関数側だけのことが多い。**呼び出し側（CLI の配線・ノード本体）を壊す変異を自分で足す**（th-system 2026-10-29 の codex でも配線の変異が 2 回すり抜けた）
-3. `git show <commit>` で差分がブリーフの範囲内かを目視する
-4. 起動まで要るものは、起動スモークまで自分で
+- 試験はコンテナの `scripts/test.sh` で全部、ファームは `pio test` で自分で回す（コマンドは `.claude/skills/fk-testing/SKILL.md`）。
+- 変異チェックは、**停止・ウォッチドッグ・リミットの判定では、純関数だけでなく呼び出し側を壊す変異も入れる。**
 
 ### 2.3 git の運用（実装管理担当が持つ）
 
-**ブランチ・マージ・push・掃除はすべて実装管理担当の責任。**
-実装エージェントは**自分の作業ブランチにコミットするところまで**で、それ以外の git 操作はしない。
+**ブランチ・マージ・push・掃除はすべて実装管理担当の責任。**実装エージェントは自分の作業ブランチにコミットするところまで。
+命名・`--no-ff`・コミットメッセージ・掃除の手順は `dev-process` の `tm-accept`「git」。
 
-| 操作 | 誰が | 備考 |
-| --- | --- | --- |
-| ブランチを切る | **実装管理担当** | ブリーフを渡す前に切り、エージェントにはブランチ名を伝える |
-| コミットする | 実装エージェント | **細かく切らせる**（クォータで途中停止する前提。§2.1） |
-| `main` へマージ | **実装管理担当** | §2.2 の受け入れ検査を通してから |
-| `git push` | **実装管理担当** | エージェントには投げさせない。**`main` へのコミット（文書の直接コミット・マージ）のたびに push する**（2026-10-31 ユーザー決定） |
-| ブランチの掃除 | **実装管理担当** | 下記「掃除」 |
-
-#### ブランチ
-
-- 命名は **`<種別>/<主題>`**。種別は `feat` / `fix` / `docs` / `tune` / `chore` / `test`。
-  作業パケット単位なら記号を入れる（例: `feat/wp-base-01-skeleton`）。
-- **1 作業パケット ＝ 1 ブランチ。**複数のパケットを 1 本に混ぜない
-  （混ぜると片方だけ差し戻せない。`git add -p` が使えない環境なので後から分割もできない）。
-- **文書だけの修正は `main` へ直接コミットしてよい。**コードを含むものは必ずブランチを切る。
-- **並行させるときは片方を `git worktree` に隔離する**（§2.1）。同じファイルを 2 体が触ると衝突する。
-
-#### マージ
-
-- **`--no-ff` でマージする。**作業の単位が履歴に残る。
-- **squash しない。**`EXCEPTION-LEDGER.md` や設計文書がコミットハッシュを名指しで参照するため、
-  潰すと追跡が切れる。
-- マージコミットの本文に**検証の結果を数字で書く**（例: pytest 910 passed、e2e 208 passed）。
-  後から「何を根拠にマージしたか」を追えるようにする。
+- ブランチ名には作業パケットの記号を入れる（例: `feat/wp-base-01-skeleton`）。複数のパケットを 1 本に混ぜない。
+- 放置されたブランチは四半期ごとに棚卸しする。長期保管するブランチは、いまは無い。
 
 #### 計画書を都度更新する
 
@@ -182,28 +89,6 @@ th-system では 14 回マージしたのに計画書に反映されたのは 1 
 - 直したら §1 の「最終同期」の日付を更新する。
 - **§6 から次の作業を選ぶ前に**、`git log --merges --since=<最終同期日> main` と突き合わせる。
   食い違っていたら、選ぶ前に計画書を直す。
-
-#### コミットメッセージ
-
-`<種別>(<範囲>): <日本語の 1 行>` ＋ 本文に**何をなぜ**（どう直したかは差分を見れば分かる）。
-末尾の帰属行は会話の指示に従う。
-
-#### 掃除
-
-- **マージしたブランチはその場で消す**（ローカル・`origin` とも）。溜めない。
-- **放置されたブランチは四半期ごとに棚卸しする。**`main` が大きく動いたあとは、古いブランチの
-  土台が古すぎて rebase より作り直しが速いことが多い。
-- 消したブランチの SHA は、棚卸しのコミットメッセージに残す（`git branch <name> <sha>` で復元できるように）。
-
-#### 長期保管するブランチ（`main` には統合しない）
-
-いまは無い。展示用など、本来の機能ではないが残したいものができたらここに載せる（掃除の対象外になる）。
-
-#### `CLAUDE.md` と重複させない
-
-作業前の `git status` 確認、自分が変更したファイルだけをステージする、`git add -A` を使わない、
-`git add -p` が使えないので 1 ファイルに複数の関心事を混ぜない ── これらは
-`CLAUDE.md`「作業開始前のルール」が正。ここには書かない。
 
 ### 2.4 他システムの実装管理担当への指示
 
@@ -314,4 +199,4 @@ th-system では 14 回マージしたのに計画書に反映されたのは 1 
 | [`spec/README.md`](spec/README.md) | 仕様書。何が・どう振る舞うべきか |
 | [`detailed/README.md`](detailed/README.md) | 詳細設計書。各作業単位の実装内容と完了条件 |
 | [`EXCEPTION-LEDGER.md`](EXCEPTION-LEDGER.md) | デモ特例で省略・バイパスしたままの事項 |
-| th-system [`ImplementationPlan.md`](../../../th-system/docs/plan/ImplementationPlan.md) §2 | 進め方の手本。改定に気づいたら §2 へ取り込む |
+| `dev-process`（`../dev-process`。非公開） | TM 共通の委任・受け入れ検査・git の手順 |
