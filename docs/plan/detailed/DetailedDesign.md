@@ -2,9 +2,7 @@
 
 [仕様書](../spec/Spec.md) を実装できる形に落とす。読み方は [README.md](README.md)。
 
-> **2026-10-30 時点で骨格のみ。**仕様書の対象と構成の問い（[Spec-open.md](../spec/Spec-open.md) `FK-S1`・`FK-A1`・`FK-A2`）が決まるまで、
-> 設計方針（§1）のほかは何も書かない。
-> **2026-11-04: 自律測定の移動に関わる部分は決まった**（`FK-A1` の移動・`FK-A2` の PC 側）。測定機構の確定を待たずに、ここから書き始める。
+> ここは設計方針と、領域をまたぐ決まりだけを置く。中身は領域ごとのファイル（[README.md](README.md) §2）にある。
 
 ---
 
@@ -18,8 +16,8 @@
 
 ## 2. 全体構成
 
-全体はまだ書かない（`FK-A1` の昇降機・画像認識と、`FK-A2` のアームの制御器のファームが未定）。決まったものだけ置く。
-**自律測定の移動は [-auto.md](DetailedDesign-auto.md)**（2026-11-04 初版。案）。**自律測定の盤前の作業（5 点測定）は [-panel.md](DetailedDesign-panel.md)**（2026-12-09 初版）。
+全体をまとめた図はまだ無い。領域をまたいで決まったものだけ置く。
+**自律測定の移動は [-auto.md](DetailedDesign-auto.md)**（2026-11-11 確定）。**自律測定の盤前の作業（5 点測定）は [-panel.md](DetailedDesign-panel.md)**（2026-12-09 初版）。
 
 | 項目 | 決まり | 出どころ |
 | --- | --- | --- |
@@ -30,5 +28,5 @@
 
 ## 3. 段階と作業パケット
 
-**自律測定の移動は [-auto.md](DetailedDesign-auto.md) §7（`WP-AUTO-01`〜`06`）。**ほかは未定。仕様書の章ができたら、th-system と同じく**各段階の終わりに必ず「動くもの」が残る**ように切り、
-`WP-<領域>-<番号>` で番号を振る。一覧と状態は [ImplementationPlan.md](../ImplementationPlan.md) §4 に置く。
+作業パケットは領域ごとのファイルにある（[-auto.md](DetailedDesign-auto.md) §7・[-arm.md](DetailedDesign-arm.md) §10・[-witness.md](DetailedDesign-witness.md) §7・[-panel.md](DetailedDesign-panel.md)・[-sim.md](DetailedDesign-sim.md)）。
+番号は `WP-<領域>-<番号>`。**各段階の終わりに必ず「動くもの」が残る**ように切る。一覧と状態は [ImplementationPlan.md](../ImplementationPlan.md) §4・§6 に置く。

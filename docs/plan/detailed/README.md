@@ -3,7 +3,7 @@
 [仕様書](../spec/README.md)（`docs/plan/spec/`）を入力とし、**実装できる形に落とした設計書。**
 
 **本体は [DetailedDesign.md](DetailedDesign.md)。**
-**2026-10-30 時点で骨格のみ。**仕様書の対象と構成の問い（[Spec-open.md](../spec/Spec-open.md) `FK-S1`・§2.2）が決まってから書く。
+領域ごとのファイルと状態は §2。
 
 ---
 
@@ -13,7 +13,7 @@
 | --- | --- |
 | `docs/plan/spec/` | **完成形の正本。**確定した方針はここが正 |
 | **`docs/plan/detailed/`（ここ）** | **詳細設計書。**ノード名・トピック名・ピン・ファイル構成・アルゴリズム・作業パケット |
-| `docs/architecture.md` | **現状実装**の保守・拡張ガイド（as-built）。実装開始時に作る |
+| `docs/architecture.md` | **現状実装**の保守・拡張ガイド（as-built）。まだ作っていない |
 
 実装に入る前に `CLAUDE.md`「方針変更時のルール」に従い、**先に `docs/plan/spec/` を更新する。**
 **仕様書を詳細設計書に合わせて書き換えることはしない。**仕様書が上流である。
@@ -33,18 +33,19 @@
 
 | ファイル | 内容 | 状態 |
 | --- | --- | --- |
-| **[DetailedDesign.md](DetailedDesign.md)** | **本体。**設計方針・全体構成・作業パケットの一覧・目次 | 骨格 |
-| [DetailedDesign-names.md](DetailedDesign-names.md) | **名前辞書。**この文書に無い名前を実装で作ってはいけない | 自律測定の移動の分（案。2026-11-04） |
-| [DetailedDesign-open.md](DetailedDesign-open.md) | 未確定・申し送り・レビュー指摘管理表 | 初版 |
+| **[DetailedDesign.md](DetailedDesign.md)** | **本体。**設計方針・全体構成・作業パケットの一覧・目次 | 決まったものだけ記載 |
+| [DetailedDesign-names.md](DetailedDesign-names.md) | **名前辞書。**この文書に無い名前を実装で作ってはいけない | 運用中（画面 `fk_web` の分は案） |
+| [DetailedDesign-open.md](DetailedDesign-open.md) | 未確定・申し送り・レビュー指摘管理表 | 運用中 |
 | [DetailedDesign-auto.md](DetailedDesign-auto.md) | 自律測定の移動（構成・状態機械・純関数・関門・試験・作業パケット） | 確定（2026-11-11 ユーザー） |
-| [DetailedDesign-arm.md](DetailedDesign-arm.md) | アームの制御器のファーム（腕を起こす・格納する。ドラムの制御・止める条件・腕の画面・昇降部の確かめ・試験・作業パケット。§11 付いている機器・§12 先端・§13 本システムからの指示と測定の流れ） | 案（2026-12-04） |
-| [DetailedDesign-witness.md](DetailedDesign-witness.md) | ss が無い間のお立会試験の仮の流れ（本システムの側。状態機械・関門・腕の制御器の口・仮の画面。`W-2`） | 案（2026-12-06） |
-| [DetailedDesign-tipcam.md](DetailedDesign-tipcam.md) | 先端のカメラの試し撮りのファーム | 初版（2026-12-31） |
-| [DetailedDesign-sim.md](DetailedDesign-sim.md) | 自律測定のシミュレーション環境（シーンの記述・生成器・描画サービス・模擬の昇降機とカメラ・起動・現場再現版の守り・作業パケット） | 案（2026-11-22） |
+| [DetailedDesign-arm.md](DetailedDesign-arm.md) | アームの制御器のファーム（腕を起こす・格納する。ドラムの制御・止める条件・腕の画面・昇降部の確かめ・試験・作業パケット。§11 付いている機器・§12 先端・§13 本システムからの指示と測定の流れ・§15 無線の更新・§16 警告の音） | 実装済み（`WP-ARM-01`〜`13`。多くは実機未確認） |
+| [DetailedDesign-witness.md](DetailedDesign-witness.md) | ss が無い間のお立会試験の仮の流れ（本システムの側。状態機械・関門・腕の制御器の口・仮の画面。`W-2`） | 実装済み・実機未確認（`WP-WIT-01`〜`05`） |
+| [DetailedDesign-panel.md](DetailedDesign-panel.md) | 自律測定の盤前の作業（5 点測定） | 実装済み・実機未確認（`WP-PANEL-01`〜`17`。sim で 5 点を測れた） |
+| [DetailedDesign-tipcam.md](DetailedDesign-tipcam.md) | 先端のカメラの試し撮りのファーム | 実装済み・実機未確認（2026-12-31） |
+| [DetailedDesign-sim.md](DetailedDesign-sim.md) | 自律測定のシミュレーション環境（シーンの記述・生成器・描画サービス・模擬の昇降機とカメラ・起動・現場再現版の守り・作業パケット） | 実装済み（段 1〜4。`WP-SIM-01`〜`18`） |
 | [DetailedDesign-web.md](DetailedDesign-web.md) | 測定機能の画面（自律測定。th から取り込む部品・配置・段ごとの表示・配置図・帯とウィンドウ・文言・試験）。見た目の正は [mockup/index.html](mockup/index.html) | 案（2026-11-12） |
 
-領域ごとのファイル（`DetailedDesign-<領域>.md`）と作業パケットの一覧（`DetailedDesign-packets.md`）は、
-仕様書の対応する章ができてから足す。
+領域ごとのファイル（`DetailedDesign-<領域>.md`）は、仕様書の対応する章ができてから足す。
+作業パケットの一覧は [ImplementationPlan.md](../ImplementationPlan.md) §4・§6。
 
 ---
 

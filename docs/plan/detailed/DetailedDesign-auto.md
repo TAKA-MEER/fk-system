@@ -21,7 +21,7 @@
 | 機能側 | **ROS 2 のノード 1 つ（`auto_runner`）が、順序を回す状態機械・th とのやり取り・生存確認をまとめて持つ。**判定はすべて純関数（`fk_auto.core`。`DD-2`） |
 | 安全の効き目 | **th への指示と昇降機への命令は、必ず 1 つの関門（§4.1）を通してから送る。**走っている間の見張り（§4.2）も純関数 |
 | 生存確認 | **状態機械と同じ実行器のタイマーから出す**（§1.2）。判断が止まれば生存確認も止まり、th が一時停止に落とす |
-| 相手との境目 | 4 つの口（th・昇降機・ss・測定機構）に分ける（§1.3）。**th の口は th の名前のまま。昇降機・ss の口は名前が決まるまで抽象のまま**（偽物で試験する） |
+| 相手との境目 | 4 つの口（th・昇降機・ss・測定機構）に分ける（§1.3）。**th の口は th の名前のまま。昇降機の口は §2.8、ss の口は §2.5**（試験は偽物で回す） |
 | 測定機構なしで動かせる | 測定機構が付いていなければ、移動して盤前の作業を「測定機構が付いていない」で飛ばす（[Spec-auto.md](../spec/Spec-auto.md) §7）。**最初に動かせるものはこの道** |
 | 画面 | ブラウザ。本システムの rosbridge（別ポート）で機能側とやり取りし、th の rosbridge で在席・非常停止・ヘッダーを送受する（§1.1） |
 
@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 機能側（`fk_auto`） | th と同じ PC の**別コンテナ `fk_robot`**。`--network host`・`ROS_DOMAIN_ID` 10・FastDDS は UDP だけ | th とは ROS 2 で直接（th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md) §1）。**UDP だけのプロファイルと型は th のリポジトリ（`../th-system`）のものをコンテナに入れて使い、写さない** |
 | 画面（`fk_web`） | 同じコンテナから静的に配信（ポートは -names.md §6） | **本システムの rosbridge**（別ポート）: 機能側への指示・状態・配置図・結果。**th の rosbridge（9090）**: 在席 `/ui/active_screen`・非常停止 `/safety/estop_ui`・ヘッダーと異常ウィンドウ（th DetailedDesign-measure.md §4）・配置図に重ねる機体の位置と地図。一覧は [-web.md](DetailedDesign-web.md) §1.1 |
-| 昇降機（hve-system の昇降部） | — | **カメラモジュールと同じ WS の口に、名前 `fk` で繋ぐ**（hve が書き本システムが確かめる。2026-11-05。案は hve-system [DetailedDesign-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md)）。**hve の実装が入るまで案の名前で実装しない。今の昇降部は本システムの接続の上昇に天井を見ないので、それまで上昇させない** |
+| 昇降機（hve-system の昇降部） | — | **カメラモジュールと同じ WS の口に、名前 `fk` で繋ぐ**（hve が書き本システムが確かめる。2026-11-05。正は hve-system [DetailedDesign-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md)）。hve の実装は入った（`WP-LIFT-13`・`14`）。上昇は、昇降部がカメラモジュールの距離計で天井を見る（§2.8） |
 | ss-system | 同じ PC の ss のコンテナ | **ROS 2 で直接**（設定は本システムと同じ。2026-11-05 ss のユーザー決定）。ss のアクション（依頼・取り消し・結果）・後片付けの完了・状態の 3 つ。**名前と形は ss が書き、2026-11-05 に確かめた**（版 2 は 2026-11-16。[-names.md](DetailedDesign-names.md) §1）。**ss の状態が `IDLE` でない間は、本システム以外の依頼でも ss が動かしているとみなす**（§4.1） |
 
 **機能側は PC の起動と同時に立ち上げ、止めない。**th は自律測定へ入るときに生存確認を見る（th `SM-3.1.2-120`）。「許可する」を押す前から生存確認が出ている必要がある。
@@ -206,7 +206,7 @@ th の 8-g の受け手（th `feat/era3-measure` `41e253b0`）と偽の th を�
 | 項目 | 決まり |
 | --- | --- |
 | つなぎ先 | `ws://<lift_host>:<lift_port>/ws/module`。名前 `fk`・`role: control`・`operator: auto`・`ceiling_sensor: false` |
-| **送るもの** | **下げる（`hold` の `dir: down`・`speed` は `lift_lower_speed_mmps`）と止める（新しい `press` の `dir: stop` のあと `release`）だけ。上げる・`goto` は入れない**（実機の制限。CLAUDE.md。hve の知らせを待つ） |
+| **送るもの** | **移動の側（この文書）は、下げる（`hold` の `dir: down`・`speed` は `lift_lower_speed_mmps`）と止める（新しい `press` の `dir: stop` のあと `release`）だけ。**上げる `goto` は後から同じ口に足した。使うのは盤前の作業だけ（[-witness.md](DetailedDesign-witness.md)・[-panel.md](DetailedDesign-panel.md)） |
 | 周期 | 下げている間 `lift_cmd_period_ms` ごとに送る（600 ms 途切れると昇降部が止める）。下端に着いたら `release` で離す |
 | **奪わない** | `state.owner` が無いか、持ち主の名前が `fk` のときだけ押す。人・ss・アームの制御器が持っている間は押さずに待つ（人のときは状態機械が §2.2 で `PAUSED` にする。ss のときは関門が ss の様子で止めている）。持ち主がいる間に `press` を増やさない |
 | `press` | 持ち主が無い間に下げ始めるときだけ増やす（同じ `press` は持ち主を失ったあと取り返せない）。数は接続ごと |
@@ -216,7 +216,7 @@ th の 8-g の受け手（th `feat/era3-measure` `41e253b0`）と偽の th を�
 | 起動 | `auto_runner` の本番の起動で `WsLiftPort` を作る |
 
 - **試験**: 写し方の純関数（JSON → `LiftStatus`）をホストで。結合は hve の偽物 `tools/fake_lift_server.py` を試験の中で起こして通す（下げる・下端・人の割り込み・ss が持っている間は押さない・偽物の再起動で繋ぎ直す）。**hve の偽物は下端を自分で立てない**ので、試験の側で高さが 0 になったら `POST /api/fake` で `bottom` を立てる（hve へ申し送る。[Spec-open.md](../spec/Spec-open.md) §1.2）。
-- 実機につなぐのは hve の知らせのあと。それまでも下げると止めるだけ。
+- 実機の昇降部での確認は `docs/試験項目.md`。
 
 ### 2.9 吊り金具から盤を推定する（2026-12-02 ユーザー確定。[Spec.md](../spec/Spec.md) `FD-15`・[Spec-auto.md](../spec/Spec-auto.md) §1〜§3・§8）
 
@@ -405,11 +405,11 @@ th の 8-g（th 側の実装）が入ったら、`fake_th` との差を本物の
 
 | WP | 中身 | 依存 | 終わりに残るもの |
 | --- | --- | --- | --- |
-| **WP-AUTO-01** 土台 | コンテナ `fk_robot`・th の型と UDP プロファイルの取り込み・`fk_msgs`・`auto_runner` の骨（生存確認・状態の購読・版の照合）・`fake_th` | **th の型**（th の作業ブランチ `feat/era3-measure` の `a33dd9a`） | `fake_th` 相手に、生存確認が届き、版が食い違えば拒否される。**変異: 状態機械が止まったかの確かめ（`runner_stall_ms`）を壊すと、生存確認が止まらず試験が落ちる** |
+| **WP-AUTO-01** 土台 | コンテナ `fk_robot`・th の型と UDP プロファイルの取り込み・`fk_msgs`・`auto_runner` の骨（生存確認・状態の購読・版の照合）・`fake_th` | **th の型**（`fk_ws/th_ref` のコミット） | `fake_th` 相手に、生存確認が届き、版が食い違えば拒否される。**変異: 状態機械が止まったかの確かめ（`runner_stall_ms`）を壊すと、生存確認が止まらず試験が落ちる** |
 | **WP-AUTO-02** 純関数 | §3・§4 の関数と試験 | — | ホストで全関数の試験が通る |
 | **WP-AUTO-03** 状態機械 | §2 を偽の口で。測定機構なしの道で 1 盤・複数盤・飛ばす・止める・一時停止・入り直し | 01・02 | `fake_th` 相手に、選んだ盤を回り切って結果の一覧が出る。**変異: 関門を通さずに送る道・表に無い指示を出す道・`drive_watch` の結果を捨てる道を作ると、試験が落ちる** |
 | **WP-AUTO-04** 画面 | 配置図と地図の表示・盤の選択と「開始」・「停止」「走行」「中止」「もう一度探す」「終了」（腕の確認つき）・結果の一覧・在席（S-60）・非常停止・ヘッダー。**詳しくは [-web.md](DetailedDesign-web.md)**（2026-11-12 案。お立会試験の `S-21` は測定機構の設計のあと）。**画面のほか `fk_msgs`（`AutoState`・`Layout` に欄を足す）・`runner`・`auto_runner`・`fk_sim`（試験用の起動）・Dockerfile（rosbridge）にも手を入れる** | 03 | ブラウザから `fake_th` 相手に一通り操作できる（[-web.md](DetailedDesign-web.md) §7） |
-| **WP-AUTO-05** 昇降機の口 | §2.8（`WsLiftPort`） | 01・07（2026-11-24 ユーザー決定: hve の `WP-LIFT-14` 相手に今作る。実機は hve の知らせのあと） | hve の偽物相手に、状態を読み、下端まで下げられる。人・ss が持っている間は押さない |
+| **WP-AUTO-05** 昇降機の口 | §2.8（`WsLiftPort`） | 01・07（2026-11-24 ユーザー決定: hve の `WP-LIFT-14` 相手に作る） | hve の偽物相手に、状態を読み、下端まで下げられる。人・ss が持っている間は押さない |
 | **WP-AUTO-07** 測定機構なしの道を設定で入る | §2.3（`mechanism_bypass`・`WAIVER(demo): W-1`） | 03 | 既定で今までどおり回り切る。`false` ではアームの制御器と通信できない間なにも動かさない |
 | **WP-AUTO-11** 本物の th とのずれ | §2.7（`ESTOP`・`CARRY` で抜けない・`command_id` の接頭辞・偽の th を本物に合わせる） | 03 | 偽の th 相手に、非常停止・手押し・見失い・起動し直しの結合試験が通る |
 | **WP-AUTO-06** ss の口 | §2.5（`SsPort` の本物 `RosSsPort`・ss の型の取り込み・`depth_measured`・ROS 2 の偽の ss `fake_ss`） | 01・09（ss の型は ss `fa2593c` で版 3） | `fake_ss` 相手に ROS 2 を通して配置図ができる（本物の ss とは、ss が実機で動いてから） |
@@ -446,4 +446,4 @@ th の 8-g（th 側の実装）が入ったら、`fake_th` との差を本物の
 | **WP-AUTO-46** ss の口の版 6（2026-12-31） | §2.5 の「依頼の盤の寸法」、§2.9 段 9、[-names.md](DetailedDesign-names.md) の `top_height_default_m`・`SS_INTERFACE_VERSION`・`fk_ws/ss_ref` | 45 | 設定を変えると依頼の 3 つと高さの既定（金具の高さが無い盤・盤前で上げる高さ）が変わる。版 5 の ss は「読めない」。`top_height_default_m` が 0 以下・有限でない・2.9 超なら起動しない。今ある試験がすべて通る |
 | **WP-AUTO-09** ss の口の版 2 | §2.4（後片付けの待ち方・理由 2 つ）を状態機械と偽の ss に入れる | 03 | 偽の ss 相手に、後片付けの上限が長い依頼でも止まらず、`camera_pose_unknown` で一時停止して「走行」で戻る |
 
-**05 は hve が実機に入れたと知らせるまで着手しない。**01〜04・06 は今から進められる（06 は 01 のあと）。**01 が取り込む th の型は、th の作業ブランチ `feat/era3-measure` にある**（2026-11-11 に型だけ先に入れてもらった。[Spec-open.md](../spec/Spec-open.md) §1.2。th の `main` へのマージは確認期の試験のあと）。**`../th-system` の作業ツリーの今のブランチに頼らず、コミット（`a33dd9a`）を固定して取り込む**（th は確認期の試験と測定期の作業でブランチを切り替えるので、作業ツリーの中身は時によって変わる）。
+状態は [ImplementationPlan.md](../ImplementationPlan.md) §4・§6（04 の画面だけ未着手）。**th の型は `../th-system` の作業ツリーの今のブランチに頼らず、`fk_ws/th_ref` に書いたコミットを固定して取り込む**（作業ツリーの中身は時によって変わる）。

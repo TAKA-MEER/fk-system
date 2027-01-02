@@ -11,11 +11,11 @@
 
 | フォルダ・ファイル | 役割 | 現状 |
 | --- | --- | --- |
-| [`spec/`](spec/README.md) | **仕様書＝完成形の正本。**詳細設計・実装計画はここを入力にして書く | **骨格のみ（2026-10-30〜）** |
-| [`detailed/`](detailed/README.md) | **詳細設計書。**ノード名・トピック名・ピン・作業パケット | 空（spec の後） |
+| [`spec/`](spec/README.md) | **仕様書＝完成形の正本。**詳細設計・実装計画はここを入力にして書く | 本体・測定機構・自律測定・シミュレーションを記載。未定は [Spec-open.md](spec/Spec-open.md) §2 |
+| [`detailed/`](detailed/README.md) | **詳細設計書。**ノード名・トピック名・ピン・作業パケット | 自律測定・腕・お立会試験の仮の流れ・シミュレーションなど（状態は [README](detailed/README.md) §2） |
 | [`source/`](source/README.md) | spec に統合する前の原典・先行試作・関連リポジトリへの参照 | 参照専用 |
-| [`ImplementationPlan.md`](ImplementationPlan.md) | 実装の進め方と進み具合 | 進め方（§2）のみ確定 |
-| [`EXCEPTION-LEDGER.md`](EXCEPTION-LEDGER.md) | デモ特例で省略・バイパスした事項の台帳 | 空 |
+| [`ImplementationPlan.md`](ImplementationPlan.md) | 実装の進め方と進み具合 | 運用中（状態は §1・§4・§6） |
+| [`EXCEPTION-LEDGER.md`](EXCEPTION-LEDGER.md) | デモ特例で省略・バイパスした事項の台帳 | 運用中（未クローズは台帳の冒頭） |
 | [`arm.md`](arm.md) | 測定器を天面に押し当てる機構の案（検討メモ） | 仮の構成（2026-11-01。2026-11-14 にドラムの位置と伸縮を変更） |
 | [`sim-render.md`](sim-render.md) | 軽い描画（R-PY・R-GZ）で ss の検出器が働くか（`FK-E1` のスパイク。詳細は [`sim-render-results.md`](sim-render-results.md)） | 結論済み（2026-11-22: どちらも Cycles と同等） |
 | [`conflicts.md`](conflicts.md) | 関連システムとの衝突のうち、ユーザーに決めてもらうこと（相手の実装管理担当の見解は [`conflicts-th.md`](conflicts-th.md)・[`conflicts-hve.md`](conflicts-hve.md)） | 照会済み（2026-11-01） |

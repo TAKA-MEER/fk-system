@@ -59,15 +59,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 相手 | 決まり |
 | --- | --- |
 | th-system（走行） | 走行の指示は本システムが出し、**人と同等の権限を持つ**（`FD-2`・`FD-12`）。**本システムは目的地・経路再計算などの判断、th-system は経路計画・走行制御・停止。**口の名前と形は th-system が書き（th [DetailedDesign-measure.md](../th-system/docs/plan/detailed/DetailedDesign-measure.md)）、本システムは確かめる |
-| hve-system（昇降機・カメラ） | 走行を指示する権限は持たない。**hve-system と th-system を直接つなぐ設計を持ち込まない**（hve `HD-1`）。口の名前と形は hve-system が書く（hve の実装が入るまで、案の名前で実装しない） |
+| hve-system（昇降機・カメラ） | 走行を指示する権限は持たない。**hve-system と th-system を直接つなぐ設計を持ち込まない**（hve `HD-1`）。口の名前と形は hve-system が書き、本システムは確かめる |
 | ss-system（画像認識） | 渡すのは方向の範囲、返るのはその範囲の盤の位置（ローカル座標系）。**カメラの操作は ss-system、測る点を決めるのは本システム**（`FD-9`・`FD-10`）。仕様は本システムの設計が決めるが、**本システム専用の都合を持ち込まない** |
 
 - **相手の名前や形をこちらで発明しない。**読むのは自由。写さずにリンクする。
 - **昇降機は本システムと ss-system の両方が動かす**（`FD-11`）。**ss-system が動かしている間は本システムから動かさない。気をつけるのは本システムで、ss-system の配慮に頼らない。**移動の前に下げるのも本システム（`FD-14`）。
 - **走行と昇降の排他を破る実装を入れない**（ss-system が昇降させる場合も同じ）。昇降機が下端でなければ走らせない・下端から離れたら「停止」・ss-system の後片付けが終わるまで動かさない（[Spec-auto.md](docs/plan/spec/Spec-auto.md) §3〜§5）。お立会試験は、昇降機を測定前の高さへ戻してから「測定を終えた」を返す（[Spec.md](docs/plan/spec/Spec.md) §1.1.1）。
-- **本システムが昇降機を上げるのは、お立会試験の仮の流れ（[Spec-arm.md](docs/plan/spec/Spec-arm.md) §5）だけ**（2026-12-06。理由は `fk-real-robot`）。
+- **本システムが昇降機を上げるのは、盤前の測定だけ**（お立会試験の仮の流れと、自律測定の 5 点測定。[Spec-arm.md](docs/plan/spec/Spec-arm.md) §2・§5）。どちらも上昇は実機未確認（注意は `fk-real-robot`）。
 - **相手のリポジトリは、ユーザーの指示があるときだけ直接編集する**（そのリポジトリの `CLAUDE.md` に従う）。要る変更は [Spec-open.md](docs/plan/spec/Spec-open.md) §1.2 に申し送りとして貯め、相手の実装管理担当へ送る。**相手側では毎回、ユーザーが続行承認を出してから進む。**
-  ss-system だけは、実装が始まるまで直接書いてよい（2026-11-01 ユーザー許可。ss の決定の記録に、誰が書いたかを残す）。
 
 ## 実装作業の進め方
 

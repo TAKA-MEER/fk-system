@@ -13,7 +13,7 @@ description: fk-system の実機（アームの制御器の ESP32・昇降機・
 
 ## 昇降機
 
-- **上げてよいのは、お立会試験の仮の流れ（`docs/plan/spec/Spec-arm.md` §5）だけ**（2026-12-06）。本システム（`ceiling_sensor: false`）の上昇は、昇降部がカメラモジュールの距離計の天井で判定する。カメラモジュールが繋がっていない・値が古いと `CEILING_STALE` で拒まれる（hve `WP-LIFT-13`。配線済み・実機未確認）。
+- **上げてよいのは盤前の測定だけ**（お立会試験の仮の流れと、自律測定の 5 点測定。`docs/plan/spec/Spec-arm.md` §2・§5。5 点測定は `mechanism_bypass: false` のときだけ動く）。本システム（`ceiling_sensor: false`）の上昇は、昇降部がカメラモジュールの距離計の天井で判定する。カメラモジュールが繋がっていない・値が古いと `CEILING_STALE` で拒まれる（hve `WP-LIFT-13`。配線済み・実機未確認）。
 - **自分の `goto` の結果かは `by` と `press` で見分ける。**`state.goto` は最後の `goto` を残すので、ほかの人の結果と取り違える（WP-ARM-05 で起きた）。
 
 ## th-system との通信

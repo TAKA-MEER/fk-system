@@ -2,7 +2,7 @@
 
 spec [Spec-arm.md](../spec/Spec-arm.md) §5 の実装。アームの制御器の側は [-arm.md](DetailedDesign-arm.md) §13。
 **状態: 2026-12-06 初版。**ss-system の調整が終わるまでの仮（[EXCEPTION-LEDGER.md](../EXCEPTION-LEDGER.md) `W-2`）。コードの該当箇所に `WAIVER(demo): W-2` を置く。
-th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md)（作業ブランチ `feat/era3-measure`。停止命令 P2・旋回 P3・腕の範囲 P4 が入っている。**実機の th をこのブランチで動かすこと**）。昇降部の名前と形は hve [DetailedDesign-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md)。
+th の名前と形は th [DetailedDesign-measure.md](../../../../th-system/docs/plan/detailed/DetailedDesign-measure.md)（停止命令 P2・旋回 P3・腕の範囲 P4。2026-12-06 に th の `main` へ入った）。昇降部の名前と形は hve [DetailedDesign-protocol-modules.md](../../../../hve-system/docs/plan/detailed/DetailedDesign-protocol-modules.md)。
 
 ---
 

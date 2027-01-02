@@ -1,5 +1,3 @@
-# 使う道具（言語・ファーム・画面）が決まったら、その生成物をここに足す（th-system・hve-system の .gitignore が手本）
-
 # Python
 __pycache__/
 *.pyc
